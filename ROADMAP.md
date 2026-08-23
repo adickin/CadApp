@@ -47,8 +47,8 @@ Nothing else in the doc changed. §1–13 and §15 stand as written.
 - [x] `CHANGELOG.md` started.
 - [ ] Xcode project skeleton (SwiftUI app target + a static-library/xcframework
       target for the kernel bridge). First task of Phase 1.
-- [ ] Pick and register the document file extension + UTI (§3.5 leaves this
-      TBD) — see Open decisions.
+- [x] Document file extension picked: `.icad` (§3.5 left this TBD). Full UTI
+      registration deferred to Phase 6 — see Open decisions.
 
 ## Phase 1 — Tracer bullet (walking skeleton)
 
@@ -228,10 +228,12 @@ Everything the design doc's Non-Goals (§1) and §11/§12 explicitly push out:
 
 ## Open decisions (need your call before/soon after Phase 1 starts)
 
-1. **Document file extension/UTI** — §3.5 leaves this `.???`/TBD. No default
-   chosen yet; needs a name before `UIDocumentBrowserViewController`/UTI
-   registration in Phase 6, but doesn't block Phase 1 (a share-sheet export
-   doesn't need a registered UTI).
+1. ~~**Document file extension/UTI**~~ — decided: `.icad`. §3.5 left this
+   `.???`/TBD; full UTI registration (Info.plist exported type, icon,
+   `conforms-to public.json`, `UIDocumentBrowserViewController` document
+   types) is still Phase 6 work, but the extension string itself is fixed now
+   since Phase 1's document JSON round-trip tests reference it. Renameable
+   later if needed — no fixtures depend on it yet.
 2. **App license** — §13 suggests MPL-2.0 or Apache-2.0, marked TBD. Needed
    before Phase 1 ships anything, since planegcs's LGPL obligation is
    satisfied by publishing full app source, which implies the app's own

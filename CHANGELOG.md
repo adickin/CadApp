@@ -24,7 +24,13 @@ have releases yet.
   depth.
 - This changelog.
 
+### Decided
+- Document file extension: `.icad`. Full UTI registration (Info.plist
+  exported type, icon, `conforms-to`, `UIDocumentBrowserViewController`
+  document types) stays deferred to Phase 6; only the extension string was
+  needed now, for Phase 1's document JSON round-trip tests.
+
 ### Notes
-- Three open decisions flagged for review, not yet resolved: document file
-  extension/UTI, app license (MPL-2.0 vs Apache-2.0), OCCT version pin
-  confirmation. See "Open decisions" at the bottom of `ROADMAP.md`.
+- Two open decisions still flagged for review: app license (MPL-2.0 vs
+  Apache-2.0), OCCT version pin confirmation. See "Open decisions" at the
+  bottom of `ROADMAP.md`.
