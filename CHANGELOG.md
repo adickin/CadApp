@@ -5,6 +5,24 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 1: on-device smoke test on Adam's iPhone
+
+### Added
+- `project.yml`: `CODE_SIGN_STYLE: Automatic` + `DEVELOPMENT_TEAM: S2S63V4EZ9`,
+  needed for any physical-device build (iPad included) going forward.
+
+### Verified
+- Built, installed, and launched successfully on Adam's iPhone (a physical
+  device, connected over Wi-Fi via `devicectl`) — confirmed the process
+  stays running post-launch (no immediate crash). This was a one-off
+  temporary widen of `TARGETED_DEVICE_FAMILY` to `"1,2"` for the test build
+  only; the committed `project.yml` stays iPad-only (`"2"`) per
+  cad-app-design.md's target. Real iPad hardware still hasn't been tested —
+  this only confirms the OCCT xcframework's device (arm64, non-simulator)
+  slice links and runs correctly on real hardware, which iPad and iPhone
+  share, and rules out any code-signing/provisioning problems for physical
+  deployment going forward.
+
 ## [Unreleased] — Phase 1: Tracer bullet (implemented, pending on-device validation)
 
 ### Added

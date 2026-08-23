@@ -134,13 +134,16 @@ plus the thinnest possible slice of M2/M3/M6 — not the full milestones.
   BRepCheck_Analyzer validity (implicitly, inside `k_fillet_all_edges`),
   STEP/STL export producing non-trivial files, and the excessive-radius
   failure path.
-- [ ] *Manual, on an actual iPad:* **not done — needs you.** Build via
-  `xcodegen generate` + Xcode, install on a physical iPad, add a box, set a
-  fillet radius by typing, export, and confirm the `.step` opens cleanly in
-  FreeCAD or Fusion 360 with selectable faces and measurable geometry. This
-  environment has no physical iPad and no FreeCAD/Fusion install, so this
-  half of the gate is genuinely untested — everything above is strong
-  evidence but isn't a substitute for it.
+- [~] *Manual, on an actual device:* partially done. Built, installed, and
+  launched successfully on Adam's iPhone over Wi-Fi (`devicectl`), confirmed
+  running post-launch — this validates the OCCT xcframework's real-hardware
+  (arm64, non-simulator) slice and physical-device code signing/provisioning,
+  which iPad and iPhone share. **Still not done:** the same test on an
+  actual iPad (this app is iPad-only per §1; the iPhone run was a one-off
+  temporary `TARGETED_DEVICE_FAMILY` widen for the physical-device slice
+  smoke test, not a permanent scope change — see CHANGELOG.md), and opening
+  an exported `.step` in FreeCAD or Fusion 360 to confirm selectable faces
+  and measurable geometry. This environment has no FreeCAD/Fusion install.
 
 Do not start Phase 2 until both pass. This is the pause point the roadmap is
 built around — small failures here are cheap to fix; the same failures found
