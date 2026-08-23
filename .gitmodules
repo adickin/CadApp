@@ -1,0 +1,3 @@
+[submodule "Vendor/OCCT"]
+	path = Vendor/OCCT
+	url = https://github.com/Open-Cascade-SAS/OCCT.git
