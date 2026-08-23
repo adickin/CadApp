@@ -234,10 +234,12 @@ Everything the design doc's Non-Goals (§1) and §11/§12 explicitly push out:
    types) is still Phase 6 work, but the extension string itself is fixed now
    since Phase 1's document JSON round-trip tests reference it. Renameable
    later if needed — no fixtures depend on it yet.
-2. **App license** — §13 suggests MPL-2.0 or Apache-2.0, marked TBD. Needed
-   before Phase 1 ships anything, since planegcs's LGPL obligation is
-   satisfied by publishing full app source, which implies the app's own
-   license terms should be settled early.
+2. ~~**App license**~~ — decided: Apache-2.0. `LICENSE` added at repo root.
+   §13 marked this TBD (MPL-2.0 or Apache-2.0 suggested); went with
+   Apache-2.0 over LGPL for the app's own code since LGPL's relink /
+   reverse-engineering obligations are meant for libraries and add nothing
+   here — planegcs's plain-LGPL obligation is already satisfied by
+   publishing full app source regardless of what license that source carries.
 3. **OCCT version pin** — defaulted to `V8_0_1` (latest stable tag as of
    2026-08-23) since the design doc didn't specify one. Flag if you want a
    different version.
