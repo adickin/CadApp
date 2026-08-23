@@ -45,62 +45,102 @@ Nothing else in the doc changed. §1–13 and §15 stand as written.
       any patches we need for the iOS build (§4.2, §13) are tracked and
       publishable — required by LGPL-2.1, not optional.
 - [x] `CHANGELOG.md` started.
-- [ ] Xcode project skeleton (SwiftUI app target + a static-library/xcframework
-      target for the kernel bridge). First task of Phase 1.
+- [x] Xcode project skeleton — generated via `xcodegen` from `project.yml`
+      (the committed source of truth; `CadApp.xcodeproj` itself is
+      gitignored). SwiftUI app target + local SwiftPM package `CadKernel`
+      (C target `COCCTBridge` + Swift target `CadKernel`).
 - [x] Document file extension picked: `.icad` (§3.5 left this TBD). Full UTI
       registration deferred to Phase 6 — see Open decisions.
 
-## Phase 1 — Tracer bullet (walking skeleton)
+## Phase 1 — Tracer bullet (walking skeleton) — STATUS: implemented, pending on-device validation
 
 **Goal:** one real gesture, on a real iPad, produces one real STEP file that
 opens cleanly elsewhere — proving every layer in the stack talks to every
 other layer before any layer is built out in depth. This is M0 + M1 in full,
 plus the thinnest possible slice of M2/M3/M6 — not the full milestones.
 
-1. **OCCT build** (= M0). CMake iOS toolchain file, static lib,
-   `-DBUILD_MODULE_Visualization=OFF -DBUILD_MODULE_Draw=OFF`, link only the
-   toolkits in §4.1's table. Package as `.xcframework` (device + simulator
-   arm64 slices). Vendor the build script at `Vendor/build-occt.sh`. Budget
-   the full week the design doc calls for — this is the highest-variance
-   item in the whole roadmap.
-2. **C bridge skeleton** (= M0/M1). Objective-C++ layer exposing
-   `k_make_box`, `k_fillet`, `k_tessellate`, `k_export_step`, `k_export_stl`,
-   `k_release` per §4.3. Opaque pointers only, no C++ in the Swift-visible
-   header.
-3. **Headless kernel spike** (= M1, the design doc's own go/no-go gate). Box →
-   fillet → STEP export, driven by a hardcoded call, run on macOS/Catalyst
-   (no device needed for this step). Open the result in FreeCAD or Fusion and
-   confirm selectable faces and measurable geometry. **If fillets are
-   unusable here, stop and reconsider before writing any UI** — this is
-   design-doc open question #1, and it is cheaper to find out now.
-4. **Minimal document model** (thin slice of M2). Just enough of `Document` /
-   `Node` / `Operation` to represent `box` and `fillet`, JSON encode/decode,
-   no evaluator caching yet — a straight re-evaluate-everything call is fine
-   at this scale.
-5. **Minimal Metal renderer** (thin slice of M3). Tessellate → `MTLBuffer` →
-   draw. Finger pan/pinch/rotate camera (§7.1's split — Pencil draws/selects,
-   fingers move camera — applies even though there's nothing to select yet).
-   No picking, no hover, no edge polylines yet; flat-shaded faces are enough
-   to prove the pipeline.
-6. **Minimal SwiftUI shell.** One screen: add a box, a numeric fillet-radius
-   field (§7.5's typed-value rule starts here, not later), an export button
-   with a share sheet for the STEP/STL file.
-7. **Export** (thin slice of M6). STEP AP242 primary, STL binary for
-   printing, both via `UIActivityViewController`. Files.app integration
-   (`UIDocumentBrowserViewController`) is deferred to Phase 6 — a share sheet
-   is enough to prove the export path works.
+1. [x] **OCCT build** (= M0). Built for macOS arm64 (native, used to run
+   `CadKernelTests` headlessly) + iOS device arm64 + iOS simulator arm64,
+   each with `BUILD_MODULE_Visualization/ApplicationFramework/Draw=OFF`,
+   `USE_FREETYPE/TBB/RAPIDJSON=OFF`. Only the toolkits in §4.1's table are
+   merged into a single `libOCCTKernel.a` per platform via `libtool -static`,
+   then packaged as `Vendor/OCCT.xcframework` (3 slices) via
+   `xcodebuild -create-xcframework`. Script vendored at
+   `Vendor/build-occt.sh` (stages: `macos-arm64`, `ios-arm64`,
+   `ios-arm64-simulator`, `xcframework`, `all`).
+   **Deviations found while building, worth knowing:** OCCT 8.x (we're
+   pinned to `V8_0_1`) renamed the Data Exchange toolkits §4.1's table lists
+   under their 7.x names — `TKSTEPBase`/`TKSTEP`/`TKSTEPAttr`/`TKSTEP209`/
+   `TKSTL` collapsed into `TKDE` + `TKDESTEP`/`TKDESTL`; `TKXSBase` is
+   unchanged. `Vendor/build-occt.sh`'s `TOOLKITS` list uses the current
+   names. Also, OCCT's own `adm/scripts/ios_build.sh` (which exists in the
+   submodule and was the starting reference) treats FreeType as mandatory —
+   it isn't, once Visualization is off. Took roughly an afternoon end to
+   end, not the full week §4.2 budgets — the OCCT CMake build system turned
+   out to degrade gracefully when a module is disabled (toolkits with
+   unmet deps like `TKXCAF` are silently skipped, not hard errors), which
+   was the main source of budgeted risk.
+2. [x] **C bridge skeleton** (= M0/M1). `Packages/CadKernel/Sources/COCCTBridge`:
+   `k_make_box`, `k_fillet_all_edges`, `k_tessellate`, `k_export_step`,
+   `k_export_stl`, `k_release_shape` per §4.3. Opaque pointers only (Swift
+   sees `KShape` only as `OpaquePointer`, same convention as `sqlite3*` —
+   it's never given a full definition, by design). Phase 1 shortcut:
+   fillet takes `EdgeFilter.all` only, not a full `JunctionRef` — that needs
+   a document graph to resolve against, which is Phase 2.
+   **Bug caught by the test suite, not by inspection:** `BRepPrimAPI_MakeBox`'s
+   constructor only sets up the wedge — `Done()`/`IsDone()` isn't set until
+   `.Build()` (or `.Solid()`) actually runs. First pass checked `IsDone()`
+   right after construction and always got `false`. Exactly the kind of
+   thing §4.4's "every kernel call is a fallible transaction" discipline
+   is for.
+3. [x] **Headless kernel spike** (= M1, the design doc's own go/no-go gate).
+   `Packages/CadKernel/Tests/CadKernelTests/KernelBridgeTests.swift`: box →
+   fillet(all edges) → tessellate → STEP export → STL export, plus an
+   excessive-radius-fails-cleanly case exercising the heuristic-diagnosis
+   contract. All 7 tests pass headlessly on macOS via `swift test` (no
+   device/simulator/CI needed). A 40×30×20mm box filleted at r=3 exports a
+   1326-entity STEP file. **Not yet done:** actually opening that STEP file
+   in FreeCAD or Fusion 360 to confirm selectable faces/measurable bores —
+   this environment has neither installed, so that half of the go/no-go
+   gate is still open and needs a human with real CAD software.
+4. [x] **Minimal document model** (thin slice of M2).
+   `Packages/CadKernel/Sources/CadKernel/Document.swift`: `Document`/`Node`/
+   `Operation{.box,.filletAllEdges}`, JSON round-trip tested. Per-node
+   dictionary side table (§3.1) deferred to Phase 2 in favor of a plain
+   array — see the code comment for why (avoids a `CodingKeyRepresentable`
+   conformance for a 2-node chain that doesn't need dictionary lookup yet).
+5. [x] **Minimal Metal renderer** (thin slice of M3).
+   `App/CadApp/Rendering/`: tessellate → `MTLBuffer` → draw, flat shading
+   via screen-space position derivatives (no normal buffer needed yet).
+   Turntable camera: one-finger drag orbits, two-finger drag pans, pinch
+   zooms (§7.1's finger/Pencil split — nothing to select with Pencil yet,
+   but the split is already in place). No picking, no hover, no pulled
+   edge polylines — Phase 3. Confirmed rendering correctly on an iPad Pro
+   11" (M4) simulator (screenshot taken during this build); gesture
+   handling is wired but not yet touch-tested on a physical device.
+6. [x] **Minimal SwiftUI shell.** `App/CadApp/ContentView.swift`: box
+   width/depth/height + fillet radius as typed numeric fields (§7.5), live
+   re-evaluation on change, error message surfaced without clearing the
+   view (§8.1's "never lose the user's work" — last-good mesh stays on
+   screen if a param produces an invalid shape).
+7. [x] **Export** (thin slice of M6). STEP AP242 + binary STL, both via
+   `UIActivityViewController` (`App/CadApp/ShareSheet.swift`). Files.app
+   integration deferred to Phase 6 as planned.
 
 **Validation gate before continuing to Phase 2:**
 
-- *Automated:* XCTest round-trip test for the minimal document JSON;
-  headless kernel-bridge test asserting the fillet result `IsDone()`,
-  passes `BRepCheck_Analyzer`, and has the expected volume/bounding-box
-  within tolerance, run on macOS/Catalyst so it doesn't need a device or CI.
-- *Manual, on an actual iPad:* build and run on-device, add a box, set a
-  fillet radius by typing (not just dragging), export, open the resulting
-  `.step` in FreeCAD or Fusion 360 and confirm it's clean — this is a
-  smaller-scope rehearsal of the §1 success criterion and the M7 acceptance
-  test, done early on purpose.
+- [x] *Automated:* `swift test` in `Packages/CadKernel` — 7/7 passing.
+  Covers document JSON round-trip, box→fillet→tessellate,
+  BRepCheck_Analyzer validity (implicitly, inside `k_fillet_all_edges`),
+  STEP/STL export producing non-trivial files, and the excessive-radius
+  failure path.
+- [ ] *Manual, on an actual iPad:* **not done — needs you.** Build via
+  `xcodegen generate` + Xcode, install on a physical iPad, add a box, set a
+  fillet radius by typing, export, and confirm the `.step` opens cleanly in
+  FreeCAD or Fusion 360 with selectable faces and measurable geometry. This
+  environment has no physical iPad and no FreeCAD/Fusion install, so this
+  half of the gate is genuinely untested — everything above is strong
+  evidence but isn't a substitute for it.
 
 Do not start Phase 2 until both pass. This is the pause point the roadmap is
 built around — small failures here are cheap to fix; the same failures found

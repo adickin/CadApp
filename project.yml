@@ -1,0 +1,30 @@
+name: CadApp
+options:
+  bundleIdPrefix: dev.adamdickin
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  CadKernel:
+    path: Packages/CadKernel
+targets:
+  CadApp:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App/CadApp
+    dependencies:
+      - package: CadKernel
+        product: CadKernel
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.adamdickin.cadapp
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "2"   # iPad only (cad-app-design.md target)
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+        INFOPLIST_KEY_UIRequiresFullScreen: true
+        INFOPLIST_KEY_UISupportedInterfaceOrientations~ipad: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"

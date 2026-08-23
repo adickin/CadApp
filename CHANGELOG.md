@@ -5,6 +5,72 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 1: Tracer bullet (implemented, pending on-device validation)
+
+### Added
+- `Vendor/build-occt.sh`: builds OCCT for macOS arm64 (native) + iOS device
+  arm64 + iOS simulator arm64, each trimmed to the toolkits in
+  cad-app-design.md §4.1, merged into one `libOCCTKernel.a` per platform and
+  packaged as `Vendor/OCCT.xcframework` (gitignored build output; the script
+  is the checked-in artifact per §4.2).
+- `Packages/CadKernel`: local SwiftPM package.
+  - `COCCTBridge` (C/Objective-C++ target): `KernelBridge.h`/`.mm` — the
+    hand-written C API from §4.3 (`k_make_box`, `k_fillet_all_edges`,
+    `k_tessellate`, `k_export_step`, `k_export_stl`, `k_release_shape`),
+    linked against the OCCT xcframework as a binaryTarget.
+  - `CadKernel` (Swift target): `Shape`, `Mesh`, `KernelError` wrapping the C
+    API; `Document`/`Node`/`Operation` (Phase 1 scope: box + fillet only);
+    `Evaluator` (straight re-evaluate, no memoization yet).
+  - `CadKernelTests`: 7 tests, all passing headlessly via `swift test` on
+    macOS — document JSON round-trip, box→fillet→tessellate→STEP/STL export,
+    and an excessive-fillet-radius failure case. This is the automated half
+    of the design doc's M1 go/no-go gate.
+- `App/CadApp`: SwiftUI app target (iPad-only). Metal renderer
+  (tessellate→`MTLBuffer`→draw, flat shading via screen-space derivatives,
+  finger-only turntable camera per §7.1), `ContentView` with typed numeric
+  fields for box size and fillet radius (§7.5), STEP/STL export via the
+  system share sheet.
+- `project.yml` (xcodegen spec, source of truth for the generated
+  `CadApp.xcodeproj`, which is gitignored) and `README.md` with build steps.
+
+### Verified
+- Full app builds and runs on an iPad Pro 11" (M4) simulator: a filleted
+  40×30×20mm box renders correctly via the real OCCT→Metal pipeline, with
+  working typed parameter fields.
+- `swift test` in `Packages/CadKernel`: 7/7 passing, headless, no
+  device/simulator/CI needed.
+
+### Notes / deviations from the design doc found while building
+- OCCT 8.x (pinned version `V8_0_1`) renamed the Data Exchange toolkits
+  §4.1's table lists under 7.x names —
+  `TKSTEPBase`/`TKSTEP`/`TKSTEPAttr`/`TKSTEP209`/`TKSTL` collapsed into
+  `TKDE` + `TKDESTEP`/`TKDESTL`. `TKXSBase` unchanged.
+  `Vendor/build-occt.sh` uses the current names.
+- `BRepPrimAPI_MakeBox`'s constructor doesn't build the shape —
+  `Done()`/`IsDone()` isn't set until `.Build()` runs. Caught by
+  `CadKernelTests`, not by inspection; exactly the failure mode §4.4's
+  "every kernel call is a fallible transaction" discipline exists for.
+- `typedef struct KShape KShape;` (an intentionally-opaque C struct) imports
+  into Swift as `OpaquePointer`, not `UnsafeMutablePointer<KShape>` — same
+  convention as `sqlite3*`. `KShape` itself isn't a nameable Swift type.
+- Xcode 26's Metal compiler is a separately-downloaded component
+  (`xcodebuild -downloadComponent MetalToolchain`, ~690MB) — not bundled by
+  default.
+- OCCT's own build system degrades gracefully when a module is disabled
+  (e.g. `TKXCAF` is silently skipped when `ApplicationFramework` is off,
+  rather than a hard configure error) — the trimmed-module build worked on
+  the first real attempt, which was the main source of budgeted risk in
+  §4.2's "budget a full week."
+
+### Not yet done
+- On-device validation (ROADMAP.md's Phase 1 validation gate, manual half):
+  running on a physical iPad, and opening the exported `.step` in FreeCAD or
+  Fusion 360 to confirm selectable faces and measurable geometry. This
+  environment has neither a physical iPad nor CAD software installed.
+- Touch-testing the camera gestures (orbit/pan/zoom) on a physical device —
+  wired and confirmed *not to crash* in the simulator, but simulator mouse
+  input doesn't exercise real multi-touch.
+
 ## [Unreleased] — Phase 0: Repo & toolchain bootstrap
 
 ### Added
