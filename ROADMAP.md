@@ -35,6 +35,41 @@ Nothing else in the doc changed. §1–13 and §15 stand as written.
 
 ---
 
+## Platform target: iOS + iPadOS
+
+**Decision (2026-08-23):** ship on both iPhone and iPad, sharing one UI and
+one interaction codebase — not a separate iPhone build. `cad-app-design.md`
+now reflects this (title, target line, §1 Goals, new §7.6, §11 risks, §15
+open question #7); this section is the "why" and the practical implications
+for the roadmap below.
+
+- **Why now:** the Phase 1 tracer bullet already runs unmodified on a
+  physical iPhone (CHANGELOG.md) — the document model, kernel bridge,
+  evaluator, and Metal renderer have no iPad-specific assumptions in them.
+  The only real gap is the interaction layer, because no iPhone has ever
+  supported Apple Pencil.
+- **What actually changes:** `project.yml`'s `TARGETED_DEVICE_FAMILY` is
+  `"1,2"` (was `"2"`, iPad-only) going forward, plus an iPhone orientation
+  key alongside the existing iPad one. The SwiftUI views are unchanged —
+  same `ContentView`, same `MetalView` — per the instruction to keep the UI
+  identical between the two.
+- **What doesn't change:** iPad + Pencil stays the primary, flagship
+  experience and the §1 success criterion's formal gate (Phase 7). iPhone
+  parity is a secondary check, not a second v1.
+- **The one substantive new piece of scope:** a finger-only interaction
+  fallback (design doc §7.6) for any device without a Pencil in play —
+  every iPhone, and an iPad with none paired. Camera navigation is already
+  finger-driven and needs no change; what's missing is tool-mode-gated
+  draw/select for one-finger touch, since there's no touch-type signal to
+  fall back on the way §7.1 relies on. This lands in **Phase 4**, alongside
+  Pencil inference tuning, not before — Phases 2/3/5/6 are input-agnostic
+  and need no changes for this.
+- **Left open, on purpose:** minimum supported iPhone / screen size (design
+  doc §15 open question #7). Settle it empirically once Phase 4's sketch UI
+  exists to actually test on a small screen, not by guessing a cutoff now.
+
+---
+
 ## Phase 0 — Repo & toolchain bootstrap
 
 - [x] `git init`, no remote.
@@ -54,7 +89,7 @@ Nothing else in the doc changed. §1–13 and §15 stand as written.
 
 ## Phase 1 — Tracer bullet (walking skeleton) — STATUS: implemented, pending on-device validation
 
-**Goal:** one real gesture, on a real iPad, produces one real STEP file that
+**Goal:** one real gesture, on a real device, produces one real STEP file that
 opens cleanly elsewhere — proving every layer in the stack talks to every
 other layer before any layer is built out in depth. This is M0 + M1 in full,
 plus the thinnest possible slice of M2/M3/M6 — not the full milestones.
@@ -136,14 +171,12 @@ plus the thinnest possible slice of M2/M3/M6 — not the full milestones.
   failure path.
 - [~] *Manual, on an actual device:* partially done. Built, installed, and
   launched successfully on Adam's iPhone over Wi-Fi (`devicectl`), confirmed
-  running post-launch — this validates the OCCT xcframework's real-hardware
-  (arm64, non-simulator) slice and physical-device code signing/provisioning,
-  which iPad and iPhone share. **Still not done:** the same test on an
-  actual iPad (this app is iPad-only per §1; the iPhone run was a one-off
-  temporary `TARGETED_DEVICE_FAMILY` widen for the physical-device slice
-  smoke test, not a permanent scope change — see CHANGELOG.md), and opening
-  an exported `.step` in FreeCAD or Fusion 360 to confirm selectable faces
-  and measurable geometry. This environment has no FreeCAD/Fusion install.
+  running post-launch — now that iPhone is an actual target (see "Platform
+  target" above), this counts as real per-device validation, not just a
+  slice smoke test. **Still not done:** the same test on an actual iPad,
+  and opening an exported `.step` in FreeCAD or Fusion 360 to confirm
+  selectable faces and measurable geometry. This environment has no
+  physical iPad and no FreeCAD/Fusion install.
 
 Do not start Phase 2 until both pass. This is the pause point the roadmap is
 built around — small failures here are cheap to fix; the same failures found
@@ -180,15 +213,29 @@ in Phase 0 — no need to carry it through the tracer bullet). Sketch entities
 glyphs and shake-to-reject), raw `UITouch` Pencil handling (§7.2 —
 `coalescedTouches`, `predictedTouches`, explicitly not PencilKit).
 
+**Also in this phase, not deferred:** the finger-only interaction fallback
+(§7.6) for iPhone and any Pencil-less iPad — tool-mode-gated one-finger
+draw/select, camera navigation moved to two-finger gestures when a tool is
+active. This is real scope added by the "ship on iOS + iPadOS" decision
+above, not a nice-to-have; it needs its own feel-tuning pass, separate from
+Pencil inference tuning, because there's no hover equivalent and touch
+selection precision is inherently worse.
+
 This is the design doc's own largest single chunk (3–4 weeks estimated) and
 the one most likely to blow its estimate — inference quality is a feel
 problem, not a correctness problem, and feel problems don't converge on a
-schedule.
+schedule. The finger-only fallback makes this bigger than the original
+estimate; budget accordingly rather than squeezing it into the same window.
 
 *Automated:* planegcs constraint-solve unit tests (known input → expected
 solved positions) run headless. *Manual:* inference-feel checklist per
 entity type, on-device with an actual Pencil — this cannot be judged in a
-simulator.
+simulator — **plus** a separate finger-only checklist on an iPhone (or a
+Pencil-less iPad): does the tool-mode switch feel discoverable, does
+two-finger navigation stay usable mid-sketch, is selection precision
+tolerable without hover. Also where Phase 4's manual testing should settle
+the open "smallest supported iPhone" question (design doc §15 #7) — try it
+on the smallest current iPhone available, not just whatever's at hand.
 
 ## Phase 5 — Full operations & failure UX (= M5 + §8, in full)
 
@@ -214,7 +261,9 @@ registration replacing the Phase 1 share-sheet-only flow, acknowledgements
 screen with full OCCT/planegcs/Eigen license texts (§13 — this is a
 compliance requirement, not a nice-to-have), Pencil Pro affordances (squeeze
 → contextual palette, barrel roll → plane rotation/dimension scrub, haptics
-on snap, double-tap → last two tools).
+on snap, double-tap → last two tools). Pencil Pro items are additive polish
+on Pencil-capable iPads only — nothing here blocks or changes the iPhone/
+Pencil-less-iPad fallback from Phase 4.
 
 ## Phase 7 — v1 acceptance: the L-bracket test (= M7)
 
@@ -223,6 +272,13 @@ holes, under five minutes, Pencil-only, STEP opens clean in Fusion 360 with
 selectable faces and measurable bores. This is the actual v1 ship gate, not
 Phase 1's rehearsal of it. If it takes longer or the STEP is dirty, iterate
 before adding anything from the backlog below.
+
+**Companion check, not part of the gate:** the same document/kernel/export
+stack producing a correct result on a simpler part via the finger-only
+fallback on an iPhone. Per design doc §1, iPad + Pencil stays the formal v1
+success criterion — this is a lighter parity check confirming the shared
+codebase actually holds up on the secondary target, not a second bar v1 has
+to clear.
 
 ---
 
@@ -259,11 +315,14 @@ Everything the design doc's Non-Goals (§1) and §11/§12 explicitly push out:
   these can run locally on every change even before there's a CI runner.
 - **planegcs constraint solving:** headless input→solved-position tests,
   same rationale.
-- **Rendering, picking, hover, Pencil gestures, inference feel, haptics:**
-  cannot be automated meaningfully. Each phase above ends with a manual
-  on-device checklist instead of a test suite; these checklists should live
-  as PR/changelog entries (what was tested, on which iPad, pass/fail), not
-  be treated as satisfied by the automated suite passing.
+- **Rendering, picking, hover, Pencil gestures, finger-only-fallback
+  gestures, inference feel, haptics:** cannot be automated meaningfully.
+  Each phase above ends with a manual on-device checklist instead of a test
+  suite; these checklists should live as PR/changelog entries (what was
+  tested, on which device, pass/fail), not be treated as satisfied by the
+  automated suite passing. From Phase 4 on, "on which device" should cover
+  both a Pencil-capable iPad and an iPhone/Pencil-less iPad — they exercise
+  different code paths (§7.1 vs §7.6).
 - **No CI is configured yet** — there's no remote to hang it off. Once one
   exists, the macOS/Catalyst-headless tests (document model, kernel bridge,
   planegcs) are the ones worth putting in CI; the manual checklists stay

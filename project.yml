@@ -26,7 +26,13 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: S2S63V4EZ9
-        TARGETED_DEVICE_FAMILY: "2"   # iPad only (cad-app-design.md target)
+        TARGETED_DEVICE_FAMILY: "1,2"   # iPhone + iPad, shared UI (see ROADMAP.md "Platform target")
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_UIRequiresFullScreen: true
-        INFOPLIST_KEY_UISupportedInterfaceOrientations~ipad: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        # A single non-suffixed key applies to every idiom uniformly -- tried
+        # idiom-suffixed keys (~ipad/~iphone) first, but GENERATE_INFOPLIST_FILE
+        # silently drops them (verified: neither the suffixed nor a plain
+        # UISupportedInterfaceOrientations key showed up in the built
+        # Info.plist). Fine here anyway since iPad and iPhone want the same
+        # landscape-only restriction.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"

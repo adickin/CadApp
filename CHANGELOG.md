@@ -5,6 +5,37 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Platform target: ship on iOS + iPadOS, shared UI
+
+### Changed
+- **Decision:** ship on both iPhone and iPad going forward, sharing one UI
+  and one interaction codebase rather than a separate iPhone build.
+  `cad-app-design.md` updated: title, target line, §1 Goals, new §7.6
+  ("Devices without a Pencil"), §11 risks (two new rows), §15 open question
+  #7 (minimum supported iPhone, left open on purpose). `ROADMAP.md` gained a
+  "Platform target" section explaining the decision and folded the
+  finger-only interaction fallback into Phase 4 as required scope, not a
+  deferred nice-to-have. iPad + Pencil remains the primary, flagship
+  experience and the formal §1 success-criterion gate (Phase 7); iPhone is a
+  secondary parity check.
+- `project.yml`: `TARGETED_DEVICE_FAMILY` is now `"1,2"` permanently (was
+  `"2"`, iPad-only). Landscape-only orientation now applies via a single
+  non-suffixed `INFOPLIST_KEY_UISupportedInterfaceOrientations` — tried
+  idiom-suffixed keys (`~ipad`/`~iphone`) first, but `GENERATE_INFOPLIST_FILE`
+  silently dropped them (verified via `plutil` on the built Info.plist: no
+  orientation key at all showed up). A single key is correct here anyway
+  since both idioms want the same restriction.
+
+### Verified
+- Builds successfully for both an iPad and an iPhone simulator with the
+  widened device family.
+- Landscape-only restriction actually takes effect on iPhone: confirmed by
+  screenshot showing the app's UI rotated into landscape within the
+  simulator's (unrotated) portrait hardware framebuffer — the rotated text
+  labels are the proof, not a rendering bug.
+- Same `ContentView`/`MetalView` code renders sensibly at iPhone dimensions
+  with no per-idiom UI branching, per the "keep the UI the same" intent.
+
 ## [Unreleased] — Phase 1: on-device smoke test on Adam's iPhone
 
 ### Added

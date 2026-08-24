@@ -1,7 +1,12 @@
-# iPadOS Pencil-First CAD — Design & Specification
+# iOS/iPadOS Pencil-First CAD — Design & Specification
 
-**Status:** Draft v0.1
-**Target:** iPadOS 17+, Apple Silicon iPads (M1 and later)
+**Status:** Draft v0.2
+**Target:** iOS/iPadOS 17+. Apple Silicon iPads (M1 and later) are the
+primary, Pencil-optimized target. iPhone ships the same UI and the same
+document/kernel/rendering stack, with a finger-only interaction fallback
+(§7.6) — no iPhone has ever supported Apple Pencil, so it cannot use §7.1–7.4
+as written. See ROADMAP.md's "Platform target" section for the decision
+history.
 **Kernel:** Open CASCADE Technology (OCCT), LGPL-2.1 + OCCT Exception
 **License intent:** Fully open source, App Store distributable
 
@@ -11,7 +16,10 @@
 
 ### Goals
 
-- Direct-modeling solid CAD on iPad, driven primarily by Apple Pencil.
+- Direct-modeling solid CAD on iOS/iPadOS, one UI and one interaction
+  codebase shared across iPad and iPhone. Driven primarily by Apple Pencil
+  on Pencil-capable iPads; a finger-only fallback (§7.6) covers iPhone and
+  any iPad without a paired Pencil.
 - Core operation set: sketch → extrude → revolve → boolean → chamfer → fillet.
 - Exact B-rep internally; STEP export that a machine shop can actually use.
 - No subscription, no account, no cloud dependency. Files are local and open-format.
@@ -30,6 +38,12 @@
 A user can model a filleted L-bracket with two counterbored holes in under five
 minutes using only the Pencil, and export a STEP file that opens cleanly in
 Fusion 360 with selectable faces and measurable bores.
+
+This stays the flagship gate — it's the Pencil-optimized experience the
+product is designed around, and iPad + Pencil is the primary target. iPhone
+parity is a secondary, lighter check: the same document/kernel/export stack
+producing a correct (if slower to reach, given the smaller screen and
+finger-only input) result on a simpler part, using §7.6's fallback.
 
 ---
 
@@ -418,6 +432,12 @@ This is Shapr3D's central UX insight and it is worth copying wholesale. It
 removes all mode ambiguity and it means the user never has to put the Pencil
 down.
 
+This rule assumes a Pencil is present. It is the whole interaction model for
+§7.2–7.5. On a device with no Pencil in the picture — every iPhone, or an
+iPad with none paired — there is no touch-type signal to disambiguate
+"navigate" from "draw/select," so this rule cannot apply as written. §7.6
+covers what replaces it there.
+
 ### 7.2 Input plumbing
 
 - Raw `UITouch` with `type == .pencil`. **Not PencilKit** — that is a handwriting
@@ -454,6 +474,42 @@ committing to it. Design the whole selection model around this.
 Every operation with a scalar must accept a typed value. Drag to approximate,
 then a numeric field appears near the cursor for the exact number. Never make the
 user drag to hit 18.00mm.
+
+### 7.6 Devices without a Pencil (iPhone, and any Pencil-less iPad)
+
+§7.1's rule — Pencil draws/selects, fingers navigate — needs a touch-type
+signal that doesn't exist here. Replace it with an explicit tool mode instead
+of an implicit one:
+
+- **A persistent tool state** (which sketch/select/modify tool is active, if
+  any) decides what a one-finger touch does. No active tool → one finger
+  orbits, matching the camera behavior already built in Phase 1. An active
+  sketch/select tool → one finger draws or selects, and camera navigation
+  moves entirely to **two-finger gestures**: two-finger drag pans, pinch
+  zooms, two-finger twist orbits. The renderer's existing camera code
+  (`Camera.orbit/pan/zoom`) is reused unchanged — only which gesture drives
+  which camera method changes when a tool is active.
+- This is a mode switch the Pencil-equipped path never needs, so it is a
+  genuinely different interaction, not a re-skin. It needs its own feel
+  pass, not just a recompile — budget real time for it in Phase 4 alongside
+  Pencil inference tuning, not as an afterthought once Pencil sketching
+  works.
+- Hover (§7.3) has no equivalent — touch has no hover state. Selection
+  feedback on touch-only devices has to happen after contact, not before;
+  expect selection precision to be measurably worse than on a Pencil-hover
+  iPad, and lean harder on generous snap radius and undo being cheap (§10)
+  to compensate.
+- Everything below §7.6 — the document model, kernel, evaluator, renderer,
+  export — is identical on every device. Only the input layer branches on
+  "is a Pencil in play right now," and that branch point should be as narrow
+  as possible: one place that decides which gesture means what, not
+  parallel code paths through the UI.
+- Screen size is a real open question, not a solved one. A sketch that's
+  comfortable to edit on an 11" iPad is cramped on an iPhone SE. No minimum
+  supported iPhone is fixed yet — treat this as something Phase 4's manual
+  testing settles empirically (does sketch editing actually work on the
+  smallest current iPhone, or does it need a "view and light param edits
+  only" fallback tier on very small screens), not something to guess at now.
 
 ---
 
@@ -542,6 +598,8 @@ Import is v2. STEP read via `STEPControl_Reader` is straightforward, but
 | **Binary size** | Low | Aggressive toolkit trimming, dead-strip, check download limits. |
 | **Selection precision on touch** | Medium | ID-buffer picking + hover preview + generous snap radius. |
 | **Memory / jetsam** | Low | Discard tessellation for off-screen nodes; document itself is tiny. |
+| **No-Pencil interaction on iPhone (and Pencil-less iPads)** | Medium–High | Explicit tool-mode switch replacing touch-type disambiguation (§7.6). No hover equivalent — selection precision will be worse than Pencil+hover. Needs its own feel-tuning pass in Phase 4, not just a recompile of the Pencil path. |
+| **iPhone screen size for sketch editing** | Medium | Unresolved — no minimum supported iPhone is fixed. Settle empirically during Phase 4 manual testing; fall back to a view/light-edit-only tier on very small screens if full sketching proves unusable. |
 
 ---
 
@@ -609,7 +667,9 @@ highlight.
 
 **M4 — Sketching (3–4 weeks)**
 planegcs integration, sketch entities, constraint inference, Pencil stroke
-handling. The biggest single chunk.
+handling, and the finger-only fallback for devices without a Pencil (§7.6).
+The biggest single chunk, and the fallback is a second feel-tuning pass, not
+a footnote on the first.
 
 **M5 — Operations (2–3 weeks)**
 Extrude, revolve, boolean, fillet, chamfer wired end-to-end with failure UX.
@@ -637,3 +697,6 @@ is dirty, iterate before adding anything new.
 5. Sketch-on-face at all in v1? It requires referencing a face, which reintroduces
    the naming problem we carefully avoided. Possibly datum-planes-only for v1.
 6. Binary size after trimming — measure at M0, before it is expensive to change.
+7. What's the oldest/smallest iPhone worth supporting? No floor is set yet
+   (§7.6, §11). Full sketching may simply not work below some screen size —
+   settle this empirically in Phase 4, not by picking a number now.
