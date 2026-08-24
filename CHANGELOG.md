@@ -5,6 +5,26 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 1 validation gate closed; OCCT version locked in
+
+### Decided
+- **Phase 1 validation gate: closed.** Adam confirmed the on-device manual
+  test — built, installed, launched, and exported STEP/STL on a physical
+  device — with export producing a file as the accepted bar for now
+  ("the fact that it exports is all I care about atm"). Two threads stay
+  explicitly open, not resolved: opening the exported `.step` in FreeCAD/
+  Fusion 360 to check fidelity (deferred, Adam will check later), and the
+  same physical test specifically on an iPad (only iPhone tested so far;
+  not blocking, since iPad/iPhone share the validated binary and code
+  paths). Phase 2 is unblocked.
+- **OCCT version pin: locked in.** `V8_0_1` confirmed by Adam, no longer
+  just a default. A future version bump is a deliberate, scoped decision —
+  it needs re-validating the toolkit-name/API deviations already logged
+  below (Data Exchange toolkit renames, the `BRepPrimAPI_MakeBox` timing
+  bug) against whatever version replaces it.
+- All three Phase 0 "open decisions" (file extension, app license, OCCT
+  version) are now resolved.
+
 ## [Unreleased] — Platform target: ship on iOS + iPadOS, shared UI
 
 ### Changed

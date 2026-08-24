@@ -169,18 +169,22 @@ plus the thinnest possible slice of M2/M3/M6 — not the full milestones.
   BRepCheck_Analyzer validity (implicitly, inside `k_fillet_all_edges`),
   STEP/STL export producing non-trivial files, and the excessive-radius
   failure path.
-- [~] *Manual, on an actual device:* partially done. Built, installed, and
-  launched successfully on Adam's iPhone over Wi-Fi (`devicectl`), confirmed
-  running post-launch — now that iPhone is an actual target (see "Platform
-  target" above), this counts as real per-device validation, not just a
-  slice smoke test. **Still not done:** the same test on an actual iPad,
-  and opening an exported `.step` in FreeCAD or Fusion 360 to confirm
-  selectable faces and measurable geometry. This environment has no
-  physical iPad and no FreeCAD/Fusion install.
+- [x] *Manual, on an actual device:* accepted by Adam (2026-08-23) —
+  built, installed, launched, and exported STEP/STL on a physical device.
+  "The fact that it exports is all I care about atm" — the export producing
+  a file is the bar for closing this gate; a deeper fidelity check is
+  **explicitly deferred, not skipped**:
+  - [ ] Opening the exported `.step` in FreeCAD or Fusion 360 to confirm
+    selectable faces and measurable geometry — Adam will check this later.
+    Until that happens, treat STEP export as "produces a file" rather than
+    "produces a *correct* file" — the distinction matters once Phase 5's
+    fuzzy-retry-ladder work starts leaning on export fidelity as a signal.
+  - [ ] The same smoke test on an actual iPad specifically (only iPhone has
+    been physically tested so far) — not blocking, since iPad and iPhone
+    share the same binary and code paths validated in Phase 1.
 
-Do not start Phase 2 until both pass. This is the pause point the roadmap is
-built around — small failures here are cheap to fix; the same failures found
-after sketching and full operations are built on top are not.
+Gate closed — Phase 2 can start. The two sub-items above are real open
+threads, not resolved; they're just not blocking anymore by Adam's call.
 
 ## Phase 2 — Document model & evaluator (= M2, in full)
 
@@ -342,6 +346,14 @@ Everything the design doc's Non-Goals (§1) and §11/§12 explicitly push out:
    reverse-engineering obligations are meant for libraries and add nothing
    here — planegcs's plain-LGPL obligation is already satisfied by
    publishing full app source regardless of what license that source carries.
-3. **OCCT version pin** — defaulted to `V8_0_1` (latest stable tag as of
-   2026-08-23) since the design doc didn't specify one. Flag if you want a
-   different version.
+3. ~~**OCCT version pin**~~ — confirmed by Adam (2026-08-23): `V8_0_1`,
+   locked in. This is a real commitment, not just a default anymore —
+   moving off it later means re-validating every toolkit-name/API deviation
+   already logged in CHANGELOG.md (the OCCT 8.x Data Exchange toolkit
+   renames, the `BRepPrimAPI_MakeBox` `Build()` timing) against whatever
+   version replaces it, so treat a future version bump as a deliberate,
+   scoped decision, not a routine dependency update.
+
+All three open decisions from Phase 0 are now resolved. Future decisions
+needing your input will show up here as they arise, not because the list
+was pre-seeded with the eventual full set.
