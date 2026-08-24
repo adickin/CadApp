@@ -5,9 +5,13 @@
 // no C++ types here. The implementation (KernelBridge.mm) is Objective-C++
 // and does the real work against OCCT's C++ API.
 //
-// Phase 1 (tracer bullet) scope only: box -> fillet-all-edges -> tessellate
-// -> export STEP/STL. JunctionRef-based edge selection (cad-app-design.md
-// SS3.4), the full Operation enum, and the memoized evaluator are Phase 2.
+// Phase 2 (ROADMAP.md): full Operation enum, JunctionRef/EdgeFilter
+// resolution (cad-app-design.md SS3.4) against real OCCT topology. Every
+// edge-selection function below (k_classify_edge_convexity,
+// k_edges_parallel_to, k_nearest_edge_to_point, k_tangent_chain_from) and
+// every edge-consuming function (k_fillet_edges, k_chamfer_edges) enumerate
+// a shape's edges the same deterministic way (TopExp_Explorer order), so an
+// index returned by one is a valid input to another for the same KShape.
 
 #ifndef CADAPP_KERNEL_BRIDGE_H
 #define CADAPP_KERNEL_BRIDGE_H
@@ -41,19 +45,95 @@ typedef struct {
     uint32_t indexCount;
 } KMeshOut;
 
+/// A list of edge indices (see the enumeration-order note above). Populated
+/// by the k_* edge-selection functions, released by k_free_index_list.
+typedef struct {
+    uint32_t* indices;
+    uint32_t count;
+} KIndexList;
+
+typedef enum {
+    K_BOOLEAN_UNION = 0,
+    K_BOOLEAN_SUBTRACT = 1,
+    K_BOOLEAN_INTERSECT = 2,
+} KBooleanOp;
+
 /// Creates a box with one corner at the origin. Never fails.
 KShape* k_make_box(double dx, double dy, double dz);
 
-/// Fillets every edge of `shape` at `radius`. Phase 1 shortcut: this is the
-/// `EdgeFilter.all` case only (cad-app-design.md SS3.4) -- full JunctionRef
-/// resolution (between/selection/nearPoint) is Phase 2 work, once there is a
-/// document graph to resolve references against.
+/// Creates a cylinder with its base centered at (baseX,baseY,baseZ) and its
+/// axis along (axisX,axisY,axisZ) (need not be unit length). Never fails for
+/// a nonzero axis and positive radius/height.
+KShape* k_make_cylinder(double baseX, double baseY, double baseZ,
+                         double axisX, double axisY, double axisZ,
+                         double radius, double height);
+
+/// Applies a general affine transform (row-major 4x4, 16 doubles: row r,
+/// col c at matrix[r*4+c], last row conventionally [0,0,0,1]) to `shape`.
+/// General (not just rigid) per cad-app-design.md SS3.3's `Matrix4` --
+/// implemented via BRepBuilderAPI_GTransform, so it also backs box/cylinder
+/// datum placement rather than needing a separate bespoke placement path.
+KResult k_transform_shape(const KShape* shape, const double matrix[16], KShape** outShape);
+
+/// Combines `target` and `tool` with the given boolean op. Per
+/// cad-app-design.md SS4.4 step 4, always runs ShapeUpgrade_UnifySameDomain
+/// on the result before returning -- skipping it is the most common root
+/// cause of a fillet that "worked yesterday."
 ///
-/// On success, `*outShape` is a newly allocated KShape the caller owns and
-/// must release; `shape` is left untouched (never mutated in place, matching
-/// the "clean rebuild for free" approach in SS8.2). On failure, `*outShape`
-/// is left NULL and the caller keeps using its last-known-good shape.
-KResult k_fillet_all_edges(const KShape* shape, double radius, KShape** outShape);
+/// `outSectionEdges` (may be NULL if the caller doesn't need it) is always
+/// populated with the indices, into the *result* shape's own edge
+/// enumeration, of edges BRepAlgoAPI_BooleanOperation reports as generated
+/// by the intersection of target and tool -- this is JunctionRef.between's
+/// "edges shared between the boundaries of nodes A and B"
+/// (cad-app-design.md SS3.4). Release with k_free_index_list.
+KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op,
+                   KShape** outShape, KIndexList* outSectionEdges);
+
+/// Number of edges in `shape`, in the same enumeration order every other
+/// edge-indexed function here uses. Lets the Swift side build "every edge"
+/// (EdgeFilter.all) without a dedicated bridge case for it.
+uint32_t k_edge_count(const KShape* shape);
+
+/// Classifies every edge of `shape` as convex or concave (dihedral angle
+/// between its two adjacent faces) into outConvex/outConcave. Edges with
+/// other than exactly two adjacent faces (e.g. a free/non-manifold edge)
+/// are omitted from both lists. Release both with k_free_index_list.
+KResult k_classify_edge_convexity(const KShape* shape, KIndexList* outConvex, KIndexList* outConcave);
+
+/// Edges of `shape` whose tangent direction is parallel (within
+/// `angleToleranceDegrees`) to (dx,dy,dz). Release with k_free_index_list.
+KResult k_edges_parallel_to(const KShape* shape, double dx, double dy, double dz,
+                             double angleToleranceDegrees, KIndexList* out);
+
+/// The index of the edge of `shape` nearest to (px,py,pz) -- the resolution
+/// step behind JunctionRef.nearPoint (cad-app-design.md SS3.4: "we record
+/// the 3D point they tapped... on re-evaluation we find the nearest edge to
+/// that point").
+KResult k_nearest_edge_to_point(const KShape* shape, double px, double py, double pz,
+                                 uint32_t* outIndex);
+
+/// Walks outward from edge `seedIndex`, following tangent-continuous (G1,
+/// within angleToleranceDegrees at the shared vertex) neighboring edges.
+/// Includes the seed itself. Release with k_free_index_list.
+KResult k_tangent_chain_from(const KShape* shape, uint32_t seedIndex,
+                              double angleToleranceDegrees, KIndexList* out);
+
+/// Fillets the given edges of `shape` at `radius`. On success, `*outShape`
+/// is a newly allocated KShape the caller owns; `shape` is left untouched.
+KResult k_fillet_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_t edgeCount,
+                        double radius, KShape** outShape);
+
+/// Chamfers the given edges of `shape`. If `hasAngle` is false, a symmetric
+/// `distance` chamfer is used; if true, a distance+angle chamfer measured
+/// from one of the edge's two adjacent faces (chosen internally -- v1 has no
+/// UI for picking which face the angle is measured from).
+KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_t edgeCount,
+                         double distance, bool hasAngle, double angleDegrees, KShape** outShape);
+
+/// Frees the buffers inside a KIndexList previously filled by one of the
+/// functions above. Does not free `list` itself -- caller-owned, matching
+/// k_free_mesh's convention.
+void k_free_index_list(KIndexList* list);
 
 /// Tessellates `shape` at the given linear deflection (mm) into `out`.
 /// `out` must be released with k_free_mesh when no longer needed.
@@ -71,8 +151,8 @@ KResult k_export_step(const KShape* shape, const char* path);
 /// Writes `shape` to `path` as binary STL, tessellated at `deflection` (mm).
 KResult k_export_stl(const KShape* shape, double deflection, const char* path);
 
-/// Releases a KShape returned by k_make_box or k_fillet_all_edges. Safe to
-/// call with NULL.
+/// Releases a KShape returned by any k_make_*/k_transform_shape/k_boolean/
+/// k_fillet_edges/k_chamfer_edges. Safe to call with NULL.
 void k_release_shape(KShape* shape);
 
 #ifdef __cplusplus

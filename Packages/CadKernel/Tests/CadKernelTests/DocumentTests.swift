@@ -3,10 +3,19 @@ import XCTest
 
 final class DocumentTests: XCTestCase {
     func testJSONRoundTrip() throws {
-        let boxNode = Node(operation: .box(size: Vector3(x: 40, y: 30, z: 20)))
-        let filletNode = Node(operation: .filletAllEdges(input: boxNode.id, radius: 3))
-        var document = Document(nodes: [boxNode, filletNode])
-        document.root = filletNode.id
+        let boxNode = Node(operation: .box(
+            origin: Point3(x: 0, y: 0, z: 0),
+            size: Vector3(x: 40, y: 30, z: 20),
+            datum: BuiltInDatum.worldXY
+        ))
+        let filletNode = Node(operation: .fillet(
+            junction: .selection(node: boxNode.id, filter: .all),
+            radius: 3
+        ))
+
+        var document = Document()
+        document.add(boxNode, addAsRoot: false)
+        document.add(filletNode)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
@@ -15,31 +24,105 @@ final class DocumentTests: XCTestCase {
         let decoded = try JSONDecoder().decode(Document.self, from: data)
 
         XCTAssertEqual(decoded, document)
-        XCTAssertEqual(decoded.root, filletNode.id)
+        XCTAssertEqual(decoded.roots, [filletNode.id])
         XCTAssertEqual(decoded.nodes.count, 2)
-        XCTAssertEqual(decoded.node(boxNode.id)?.operation, .box(size: Vector3(x: 40, y: 30, z: 20)))
+        XCTAssertEqual(decoded.node(boxNode.id)?.operation, boxNode.operation)
+        XCTAssertEqual(decoded.datums, BuiltInDatum.all)
+        XCTAssertTrue(decoded.sketches.isEmpty)
     }
 
-    func testEvaluatesBoxAndFilletChain() throws {
-        let boxNode = Node(operation: .box(size: Vector3(x: 40, y: 30, z: 20)))
-        let filletNode = Node(operation: .filletAllEdges(input: boxNode.id, radius: 3))
-        var document = Document(nodes: [boxNode, filletNode])
-        document.root = filletNode.id
+    func testEveryOperationCaseRoundTripsThroughJSON() throws {
+        let a = NodeID()
+        let b = NodeID()
+        let sketch = SketchID()
 
-        let shape = try Evaluator.evaluateRoot(document)
+        let operations: [CadKernel.Operation] = [
+            .box(origin: Point3(x: 1, y: 2, z: 3), size: Vector3(x: 4, y: 5, z: 6), datum: BuiltInDatum.worldXY),
+            .cylinder(base: Point3(x: 0, y: 0, z: 0), axis: Vector3(x: 0, y: 0, z: 1), radius: 5, height: 10),
+            .extrude(sketch: sketch, distance: 12, direction: .symmetric),
+            .revolve(sketch: sketch, axis: .datum(BuiltInDatum.worldXZ), angle: 90),
+            .boolean(op: .subtract, target: a, tool: b),
+            .fillet(junction: .between(a, b), radius: 2),
+            .fillet(junction: .selection(node: a, filter: .nearPoint(Point3(x: 1, y: 1, z: 1), tolerance: 0.5)), radius: 1),
+            .chamfer(junction: .selection(node: a, filter: .tangentChainFrom(seedPoint: .zero)), distance: 1, angle: 30),
+            .chamfer(junction: .selection(node: a, filter: .parallelTo(Vector3(x: 0, y: 0, z: 1))), distance: 1, angle: nil),
+            .transform(node: a, matrix: .identity),
+        ]
+
+        for operation in operations {
+            let node = Node(operation: operation)
+            let data = try JSONEncoder().encode(node)
+            let decoded = try JSONDecoder().decode(Node.self, from: data)
+            XCTAssertEqual(decoded.operation, operation)
+        }
+    }
+
+    func testNodeInputsDerivedFromOperation() {
+        let a = NodeID()
+        let b = NodeID()
+
+        XCTAssertEqual(Node(operation: .boolean(op: .union, target: a, tool: b)).inputs, [a, b])
+        XCTAssertEqual(Node(operation: .fillet(junction: .between(a, b), radius: 1)).inputs, [a, b])
+        XCTAssertEqual(Node(operation: .fillet(junction: .selection(node: a, filter: .all), radius: 1)).inputs, [a])
+        XCTAssertEqual(Node(operation: .transform(node: a, matrix: .identity)).inputs, [a])
+        XCTAssertEqual(Node(operation: .box(origin: .zero, size: Vector3(x: 1, y: 1, z: 1), datum: BuiltInDatum.worldXY)).inputs, [])
+    }
+
+    func testEvaluatesBoxAndFilletChain() async throws {
+        let boxNode = Node(operation: .box(
+            origin: Point3(x: 0, y: 0, z: 0),
+            size: Vector3(x: 40, y: 30, z: 20),
+            datum: BuiltInDatum.worldXY
+        ))
+        let filletNode = Node(operation: .fillet(
+            junction: .selection(node: boxNode.id, filter: .all),
+            radius: 3
+        ))
+
+        var document = Document()
+        document.add(boxNode, addAsRoot: false)
+        document.add(filletNode)
+
+        let evaluator = Evaluator()
+        let shape = try await evaluator.evaluate(document, node: filletNode.id)
         let mesh = try shape.tessellated(deflection: 0.1)
 
         XCTAssertGreaterThan(mesh.vertexCount, 0)
         XCTAssertGreaterThan(mesh.triangleCount, 0)
     }
 
-    func testMissingRootThrows() {
+    func testMissingNodeThrows() async {
         let document = Document()
-        XCTAssertThrowsError(try Evaluator.evaluateRoot(document)) { error in
-            guard case EvaluationError.noRoot = error else {
-                XCTFail("expected .noRoot, got \(error)")
+        let evaluator = Evaluator()
+        do {
+            _ = try await evaluator.evaluate(document, node: NodeID())
+            XCTFail("expected missingNode to throw")
+        } catch let error as EvaluationError {
+            guard case .missingNode = error else {
+                XCTFail("expected .missingNode, got \(error)")
                 return
             }
+        } catch {
+            XCTFail("expected EvaluationError, got \(error)")
+        }
+    }
+
+    func testExtrudeIsNotYetImplemented() async {
+        let node = Node(operation: .extrude(sketch: SketchID(), distance: 10, direction: .positive))
+        var document = Document()
+        document.add(node)
+
+        let evaluator = Evaluator()
+        do {
+            _ = try await evaluator.evaluate(document, node: node.id)
+            XCTFail("expected .notYetImplemented to throw")
+        } catch let error as EvaluationError {
+            guard case .notYetImplemented = error else {
+                XCTFail("expected .notYetImplemented, got \(error)")
+                return
+            }
+        } catch {
+            XCTFail("expected EvaluationError, got \(error)")
         }
     }
 }

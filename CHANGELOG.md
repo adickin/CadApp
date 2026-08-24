@@ -5,6 +5,83 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 2 validation gate closed
+
+### Decided
+- **Phase 2 validation gate: closed.** Automated: 29/29 `swift test` passing
+  (headless, macOS). Manual: Adam built, installed, and hand-tested the app
+  on his physical iPhone (14 Pro, via `devicectl`) — changed box/fillet
+  parameters, exercised Undo/Redo, exported a file. "Yep it worked." Phase 3
+  is unblocked.
+- Along the way, `ContentView`'s sidebar was made scrollable
+  (`ScrollView` wrapping the parameter/button `VStack`) — on a small screen
+  in landscape, the fixed-width sidebar's content (box fields, fillet field,
+  Undo/Redo, export buttons) could exceed the available height and clip the
+  lower controls.
+
+## [Unreleased] — Phase 2: Document model & evaluator
+
+### Added
+- `Packages/CadKernel/Sources/CadKernel`: the real multi-root DAG `Document`
+  (§3.1), full `Operation` enum (§3.3, minus backlog-only `shell`),
+  `JunctionRef`/`EdgeFilter` (§3.4), `Datum`/`Sketch`/`Matrix4`/`Point3`
+  support types, `JunctionResolver`, and `DocumentHistory` (undo/redo with
+  drag-coalescing support, §10). `Evaluator` rewritten as an actor with
+  Merkle-style content-hash memoization (§4.6) — was a stateless
+  re-evaluate-everything `enum` in Phase 1.
+- `Packages/CadKernel/Sources/COCCTBridge`: `k_make_cylinder`,
+  `k_transform_shape` (general affine, also backs box/cylinder datum
+  placement), `k_boolean` (with mandatory `ShapeUpgrade_UnifySameDomain`,
+  §4.4 step 4), edge-query functions for every `EdgeFilter` case
+  (convexity, parallel-to, nearest-to-point, tangent-chain), `k_fillet_edges`/
+  `k_chamfer_edges` on explicit edge-index lists (replacing Phase 1's
+  all-edges-only `k_fillet_all_edges`).
+- `App/CadApp`: `AppModel` now runs through the real `Document`/`Evaluator`/
+  `DocumentHistory` stack (async evaluation off the main thread) instead of
+  Phase 1's synchronous rebuild-the-chain shortcut; autosaves to a sandboxed
+  `Autosave.icad` after every evaluation and restores parameter values on
+  next launch. `ContentView` gained Undo/Redo buttons.
+- 21 new tests (`EvaluatorTests`, `DocumentHistoryTests`,
+  `JunctionResolutionTests`, expanded `KernelBridgeTests`/`DocumentTests`) —
+  29/29 passing headlessly on macOS.
+
+### Fixed (found by the test suite, not by inspection)
+- Edge enumeration via a plain `TopExp_Explorer` walk double-counted every
+  edge (once per adjacent face) — a box reported 24 edges, not 12. Fixed by
+  switching to `TopExp::MapShapes` (an indexed map, dedupes by `TShape`
+  identity).
+- Convexity classification: a cross-product-of-normals approach was
+  antisymmetric in face order, and OCCT's per-edge ancestor-face list order
+  isn't canonical, so it silently flipped convex/concave for an arbitrary
+  subset of edges. A second attempt (probe along the *sum* of the two
+  outward normals) was order-independent but structurally wrong — that
+  direction always lands in the one quadrant that's empty *by definition*
+  of "outward," regardless of actual convexity, so it always said "convex."
+  Fixed by probing along the normals' *difference* instead (the "mixed"
+  quadrant that actually differs between a 90°-material/convex and a
+  270°-material/concave edge), validated against both a plain box (12/12
+  convex) and a two-box "chimney" fixture with genuine concave step edges.
+
+### Notes
+- `.between`'s resolution via `BRepAlgoAPI_BooleanOperation::SectionEdges()`
+  — flagged as this phase's single highest-uncertainty item when planned —
+  worked on the first real attempt once matched back onto the returned
+  (post-`UnifySameDomain`) shape by geometric midpoint proximity rather than
+  `TopoDS_Shape` identity.
+- Two boxes with matching cross-sections, shifted along only one axis, fuse
+  into a plain box with *no* surviving seam at all (`UnifySameDomain` merges
+  the now-coplanar shared faces away entirely) — not a usable fixture for
+  exercising concave-edge/section-edge detection. The "chimney" fixture
+  (mismatched footprints) used throughout `JunctionResolutionTests` exists
+  because of this.
+- `extrude`/`revolve` type-check (full `Operation` enum per §3.3) but throw
+  `EvaluationError.notYetImplemented` — no sketch geometry exists until
+  Phase 4 vendors planegcs.
+- Autosave restores parameter *values* only, not node identity — the
+  current two-field UI has nothing that depends on a `NodeID` surviving a
+  relaunch. Full Files.app-backed documents with real persistent identity
+  are Phase 6 scope.
+
 ## [Unreleased] — Phase 1 validation gate closed; OCCT version locked in
 
 ### Decided

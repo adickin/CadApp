@@ -6,7 +6,7 @@ public struct NodeID: Hashable, Codable, Sendable {
     public init(uuid: UUID) { self.uuid = uuid }
 }
 
-public struct Vector3: Codable, Equatable, Sendable {
+public struct Vector3: Codable, Hashable, Sendable {
     public var x: Double
     public var y: Double
     public var z: Double
@@ -15,43 +15,105 @@ public struct Vector3: Codable, Equatable, Sendable {
         self.y = y
         self.z = z
     }
-}
 
-/// Phase 1 scope only: box -> fillet. The full Operation enum (extrude,
-/// revolve, boolean, chamfer, shell, transform -- cad-app-design.md SS3.3)
-/// is Phase 2.
-public enum Operation: Codable, Equatable {
-    case box(size: Vector3)
-    case filletAllEdges(input: NodeID, radius: Double)
-}
+    public static let zero = Vector3(x: 0, y: 0, z: 0)
 
-public struct Node: Codable, Equatable {
-    public let id: NodeID
-    public var operation: Operation
+    public var magnitude: Double { (x * x + y * y + z * z).squareRoot() }
 
-    public init(id: NodeID = NodeID(), operation: Operation) {
-        self.id = id
-        self.operation = operation
+    public var normalized: Vector3 {
+        let m = magnitude
+        guard m > 0 else { return self }
+        return Vector3(x: x / m, y: y / m, z: z / m)
+    }
+
+    public func cross(_ other: Vector3) -> Vector3 {
+        Vector3(
+            x: y * other.z - z * other.y,
+            y: z * other.x - x * other.z,
+            z: x * other.y - y * other.x
+        )
     }
 }
 
-/// Phase 1 shortcut: `nodes` is an ordered array, not the `[NodeID: Node]`
-/// side table cad-app-design.md SS3.1 specifies -- a two-node box->fillet
-/// chain doesn't need dictionary lookup, and avoiding a custom
-/// CodingKeyRepresentable conformance keeps this simple to get right now.
-/// Phase 2 upgrades this to the real multi-root DAG.
-public struct Document: Codable, Equatable {
-    public var formatVersion: Int
-    public var nodes: [Node]
-    public var root: NodeID?
+/// A position, distinct from `Vector3` (a direction/size) -- cad-app-design.md
+/// SS3.3 uses both (e.g. `box(origin: Point3, size: Vector3, ...)`).
+public struct Point3: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var z: Double
+    public init(x: Double, y: Double, z: Double) {
+        self.x = x
+        self.y = y
+        self.z = z
+    }
 
-    public init(formatVersion: Int = 1, nodes: [Node] = [], root: NodeID? = nil) {
+    public static let zero = Point3(x: 0, y: 0, z: 0)
+}
+
+/// cad-app-design.md SS3.1: only option in v1.
+public enum Unit: String, Codable, Sendable {
+    case millimeters
+}
+
+public struct Node: Codable, Equatable, Sendable {
+    public let id: NodeID
+    public var operation: Operation
+    public var isSuppressed: Bool
+
+    public init(id: NodeID = NodeID(), operation: Operation, isSuppressed: Bool = false) {
+        self.id = id
+        self.operation = operation
+        self.isSuppressed = isSuppressed
+    }
+
+    /// The design doc (SS3.1) has this stored on `Node`. Kept computed here
+    /// instead -- `operation` already carries every upstream `NodeID` it
+    /// depends on (fillet's `JunctionRef`, boolean's `target`/`tool`, etc.),
+    /// so a second stored copy would just be a second place for the two to
+    /// drift out of sync.
+    public var inputs: [NodeID] { operation.referencedNodeIDs }
+}
+
+/// The real multi-root DAG per cad-app-design.md SS3.1. Phase 1's
+/// array-based, single-root `Document` is gone -- every node is now looked
+/// up by `NodeID`, `roots` lists the nodes not consumed by another node, and
+/// `datums`/`sketches` are the side tables SS3.1 specifies.
+public struct Document: Codable, Equatable, Sendable {
+    public var formatVersion: Int
+    public var units: Unit
+    public var nodes: [NodeID: Node]
+    public var roots: [NodeID]
+    public var datums: [DatumID: Datum]
+    public var sketches: [SketchID: Sketch]
+
+    public init(
+        formatVersion: Int = 1,
+        units: Unit = .millimeters,
+        nodes: [NodeID: Node] = [:],
+        roots: [NodeID] = [],
+        datums: [DatumID: Datum] = BuiltInDatum.all,
+        sketches: [SketchID: Sketch] = [:]
+    ) {
         self.formatVersion = formatVersion
+        self.units = units
         self.nodes = nodes
-        self.root = root
+        self.roots = roots
+        self.datums = datums
+        self.sketches = sketches
     }
 
     public func node(_ id: NodeID) -> Node? {
-        nodes.first { $0.id == id }
+        nodes[id]
+    }
+
+    /// Adds `node` to the document. `addAsRoot` controls whether it's also
+    /// appended to `roots` -- pass false when the caller is about to
+    /// reference it from another node's operation (e.g. as a fillet's
+    /// input), since a node consumed by another node isn't a root.
+    public mutating func add(_ node: Node, addAsRoot: Bool = true) {
+        nodes[node.id] = node
+        if addAsRoot {
+            roots.append(node.id)
+        }
     }
 }

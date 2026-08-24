@@ -11,38 +11,48 @@ struct ContentView: View {
             MetalView(mesh: model.mesh)
                 .ignoresSafeArea()
 
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Box").font(.headline)
-                labeledField("Width (X)", value: $model.boxSize.x)
-                labeledField("Depth (Y)", value: $model.boxSize.y)
-                labeledField("Height (Z)", value: $model.boxSize.z)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Box").font(.headline)
+                    labeledField("Width (X)", value: $model.boxSize.x)
+                    labeledField("Depth (Y)", value: $model.boxSize.y)
+                    labeledField("Height (Z)", value: $model.boxSize.z)
 
-                Divider()
+                    Divider()
 
-                Text("Fillet").font(.headline)
-                labeledField("Radius (all edges)", value: $model.filletRadius)
+                    Text("Fillet").font(.headline)
+                    labeledField("Radius (all edges)", value: $model.filletRadius)
 
-                if let errorMessage = model.errorMessage {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let errorMessage = model.errorMessage {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Divider()
+
+                    HStack {
+                        Button("Undo") { model.undo() }
+                            .disabled(!model.canUndo)
+                        Button("Redo") { model.redo() }
+                            .disabled(!model.canRedo)
+                    }
+
+                    Divider()
+
+                    Button("Export STEP") { export(model.exportSTEP) }
+                    Button("Export STL") { export(model.exportSTL) }
+
+                    if let exportError {
+                        Text(exportError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
-
-                Divider()
-
-                Button("Export STEP") { export(model.exportSTEP) }
-                Button("Export STL") { export(model.exportSTL) }
-
-                if let exportError {
-                    Text(exportError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-
-                Spacer()
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding()
             .frame(width: 260)
             .background(.regularMaterial)
         }

@@ -186,16 +186,110 @@ plus the thinnest possible slice of M2/M3/M6 — not the full milestones.
 Gate closed — Phase 2 can start. The two sub-items above are real open
 threads, not resolved; they're just not blocking anymore by Adam's call.
 
-## Phase 2 — Document model & evaluator (= M2, in full)
+## Phase 2 — Document model & evaluator (= M2, in full) — STATUS: implemented
 
 Full `Operation` enum (§3.3), `JunctionRef`/`EdgeFilter` resolution (§3.4),
 memoized `Evaluator` (§4.6) with per-node dirty-subtree re-evaluation off the
 main thread, undo/redo as document-value restoration (§10), autosave on every
 committed operation.
 
-*Automated:* evaluator memoization tests (touch a leaf, confirm only the
-dirty subtree re-evaluates); undo/redo round-trip tests; `JunctionRef`
-resolution tests against a shape with known edges.
+1. [x] **Document model rewrite** (`Document.swift`, `Datum.swift`,
+   `Sketch.swift`, `Matrix4.swift`, `JunctionRef.swift`, `Operation.swift`).
+   Real `[NodeID: Node]`/`roots` multi-root DAG per §3.1, replacing Phase 1's
+   array/single-root shortcut. Full `Operation` enum per §3.3 **minus
+   `shell`** (backlog per §11, not scheduled — left out of the type
+   entirely rather than added dead). `extrude`/`revolve` type-check but
+   throw `EvaluationError.notYetImplemented` — no sketch geometry exists
+   until Phase 4 vendors planegcs. Three built-in world-plane datums
+   (XY/XZ/YZ, fixed IDs) seed every `Document`, per §15 Q5's
+   datum-planes-only steer — no general custom-datum UX in v1.
+   `Node.inputs` (§3.1 has it stored) is a **computed** property derived
+   from `Operation.referencedNodeIDs` instead, to avoid a second place for
+   upstream references to drift out of sync with the operation's own
+   embedded `NodeID`s.
+   **Modeling decision the design doc left open:** `fillet`/`chamfer` has
+   no separate "input shape" field beyond `JunctionRef` itself, so
+   `.between(a, b)` is resolved as "fuse A and B, then round the seam" in
+   one node (see `JunctionResolver`), not a reference to some other node
+   that already joined them.
+2. [x] **C bridge extensions** (`KernelBridge.h`/`.mm`): `k_make_cylinder`,
+   `k_transform_shape` (general affine via `BRepBuilderAPI_GTransform`/
+   `gp_GTrsf` — also backs box/cylinder datum placement, no separate
+   placement path), `k_boolean` (`BRepAlgoAPI_Fuse`/`Cut`/`Common` +
+   mandatory `ShapeUpgrade_UnifySameDomain` per §4.4 step 4), edge-query
+   functions backing every `EdgeFilter` case (convexity classification,
+   parallel-to, nearest-to-point, tangent-chain walk), `k_fillet_edges`/
+   `k_chamfer_edges` on an explicit edge-index list (replacing Phase 1's
+   `k_fillet_all_edges` special case).
+   **Two real bugs the test suite caught, not inspection:**
+   - Edge enumeration via a plain `TopExp_Explorer` walk revisits every
+     edge once per adjacent face — a box reported 24 "edges," not 12.
+     Fixed by switching to `TopExp::MapShapes` (an indexed map, dedupes by
+     `TShape` identity).
+   - Convexity classification's first attempt (cross product of the two
+     adjacent face normals) is antisymmetric in face order, and
+     `TopExp::MapShapesAndAncestors`'s per-edge face list order isn't
+     canonical — silently flipped convex/concave for an arbitrary subset
+     of edges. Second attempt (probe along the *sum* of the two outward
+     normals, ask `BRepClass3d_SolidClassifier` in/out) is order-independent
+     but structurally wrong: that probe direction always lands in the one
+     quadrant that's empty *by definition* of "outward normal," regardless
+     of convexity, so it always said "convex." The fix probes along the
+     face normals' *difference* instead — the "mixed" quadrant that
+     actually differs between a 90°-material (convex) and 270°-material
+     (concave/reflex) edge. Validated by two fixtures: a plain box (must be
+     12/12 convex, 0 concave) and a "chimney" — two boxes with mismatched
+     footprints unioned, which has genuine concave step edges (a same-
+     cross-section box pair degenerates to a plain box with *no* surviving
+     seam at all once fused, which is why that shape doesn't work as a
+     concave-edge fixture).
+   - `.between`'s resolution via `BRepAlgoAPI_BooleanOperation::
+     SectionEdges()` — the single highest-uncertainty item flagged when
+     this phase was planned — worked on the first real attempt once
+     matched back onto the returned (post-`UnifySameDomain`) shape by
+     geometric midpoint proximity rather than `TopoDS_Shape` identity.
+3. [x] **Swift kernel layer**: `JunctionResolver` (`JunctionRef` →
+   concrete edge indices), `Evaluator` rewritten as an **actor** (was a
+   stateless Phase 1 `enum`) holding a `[NodeID: (contentHash, Shape)]`
+   cache — a Merkle-style content hash per node (own params folded with
+   every upstream node's hash) gives dirty-subtree memoization without a
+   separate marking pass. `evaluate(_:) async` runs off the main thread by
+   construction (actor isolation).
+4. [x] **`DocumentHistory`** (`DocumentHistory.swift`): undo/redo over
+   `Document` values per §10, with a `beginCoalescing()`/`update(_:)`/
+   `endCoalescing()` mode for collapsing a drag into one undo entry — not
+   yet exercised by any real gesture (typed fields are still the only UI),
+   but the primitive is in place for Phase 4.
+5. [x] **Autosave + app wiring** (`AppModel.swift`, `ContentView.swift`):
+   `AppModel` now builds the real `Document`, owns a `DocumentHistory`, and
+   autosaves JSON (§3.5 settings) to a sandboxed `Autosave.icad` after every
+   evaluation, restoring parameter values (not node identity — the two-field
+   UI has nothing yet that depends on identity surviving a relaunch) on
+   next launch. `ContentView` gained Undo/Redo buttons. Confirmed on an
+   iPad Pro 11" (M4) simulator: default 40×30×20mm/r3 box renders correctly
+   through the new async evaluator path, and `Autosave.icad` is written to
+   the app's sandboxed Documents directory with the expected JSON shape.
+6. [x] **Tests**: 21 new tests across `EvaluatorTests` (memoization: cache
+   reuse via `Shape` object identity across two `evaluate()` calls, upstream
+   changes invalidate downstream, unrelated siblings unaffected),
+   `DocumentHistoryTests` (undo/redo round-trip, redo-stack clearing,
+   coalescing), `JunctionResolutionTests` (`.convex`/`.concave`/
+   `.parallelTo`/`.tangentChainFrom`/`.between` against the box and
+   "chimney" fixtures), plus new `KernelBridgeTests` cases (cylinder,
+   transform, boolean+section-edges, chamfer) and updated `DocumentTests`
+   (every `Operation` case round-trips through JSON). Phase 1's original
+   box→fillet→export tests still pass, updated for the new API.
+
+**Validation gate:**
+
+- [x] *Automated:* `swift test` in `Packages/CadKernel` — 29/29 passing,
+  headless on macOS, no device needed (same pattern as Phase 1's gate).
+- [x] *Manual, on an actual device:* accepted by Adam (2026-08-23) — built,
+  installed, and launched on his physical iPhone (a 14 Pro, over
+  `devicectl`), then hand-tested there: changed box/fillet parameters,
+  Undo/Redo, and export all worked. "Yep it worked."
+
+Gate closed — Phase 3 can start.
 
 ## Phase 3 — Renderer completion (= M3, in full)
 
