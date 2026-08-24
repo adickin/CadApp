@@ -1,32 +1,68 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// Must match Renderer.swift's `Uniforms` field-for-field (size/order/type) --
+// see that file's comment for why a hand-matched layout is safe here.
 struct Uniforms {
     float4x4 modelViewProjection;
+    float4 eye;          // xyz used, w padding
+    float2 viewportSize; // drawable size, pixels
+    float lineWidthPx;
+    uint highlightId;    // 0 = none; otherwise a face/edge id per the
+                          // encoding documented on Renderer.pickIdFlag
 };
 
-struct VertexIn {
+// Edge ids are flagged with the top bit so the same [[color(1)]] id-buffer
+// texel can hold either a face id or an edge id (cad-app-design.md SS6.2:
+// "picking is a single texel read") -- must match Renderer.edgeIdFlag.
+constant uint kEdgeIdFlag = 0x80000000u;
+
+// ---- Faces -----------------------------------------------------------
+
+struct FaceVertexIn {
     float3 position [[attribute(0)]];
+    uint faceId [[attribute(1)]];
 };
 
-struct VertexOut {
+struct FaceVertexOut {
     float4 clipPosition [[position]];
     float3 worldPosition;
+    uint faceId [[flat]];
 };
 
-vertex VertexOut vertex_main(VertexIn in [[stage_in]],
-                              constant Uniforms& uniforms [[buffer(1)]]) {
-    VertexOut out;
+struct FaceFragmentOut {
+    float4 color [[color(0)]];
+    uint id [[color(1)]];
+};
+
+vertex FaceVertexOut vertex_main(FaceVertexIn in [[stage_in]],
+                                  constant Uniforms& uniforms [[buffer(1)]]) {
+    FaceVertexOut out;
     out.worldPosition = in.position;
     out.clipPosition = uniforms.modelViewProjection * float4(in.position, 1.0);
+    out.faceId = in.faceId;
     return out;
 }
 
 // Matte, low-specular shading per cad-app-design.md SS6.2 ("reflective CAD
-// models are unreadable"). No normal buffer yet (Phase 1 scope) -- flat
-// per-triangle shading is derived from screen-space derivatives of world
-// position, a standard trick that avoids needing per-vertex normals at all.
-fragment float4 fragment_main(VertexOut in [[stage_in]]) {
+// models are unreadable"). No normal buffer -- flat per-triangle shading
+// derived from screen-space derivatives of world position (works because
+// OCCT triangulation gives every triangle a well-defined flat normal even
+// on a curved face).
+//
+// The same per-triangle normal also drives a view-dependent rim darkening:
+// a fragment whose normal is nearly perpendicular to the view direction is
+// on the model's outline as seen right now. This is SS6.2's "silhouette
+// edges for readability on curved surfaces" -- deliberately done as a
+// fragment-shader rim effect rather than a separate silhouette-geometry
+// pass (which would need a whole new kernel-bridge surface: shared
+// mesh-edge adjacency + per-triangle normals, recomputed every frame the
+// camera moves). A cylinder's rounded side has no BREP edge on its visible
+// silhouette contour, and grazing-angle darkening lands exactly there --
+// same readability win, far less machinery. Worth revisiting only if manual
+// testing shows the rim reads as "shading," not "outline."
+fragment FaceFragmentOut fragment_main(FaceVertexOut in [[stage_in]],
+                                        constant Uniforms& uniforms [[buffer(1)]]) {
     float3 dx = dfdx(in.worldPosition);
     float3 dy = dfdy(in.worldPosition);
     float3 normal = normalize(cross(dx, dy));
@@ -36,6 +72,90 @@ fragment float4 fragment_main(VertexOut in [[stage_in]]) {
     float ambient = 0.35;
 
     float3 baseColor = float3(0.72, 0.74, 0.78);
-    float3 color = baseColor * (ambient + diffuse * 0.65);
-    return float4(color, 1.0);
+
+    uint encodedId = in.faceId + 1;
+    if (uniforms.highlightId == encodedId) {
+        baseColor = mix(baseColor, float3(1.0, 0.65, 0.15), 0.55);
+    }
+
+    float3 viewDir = normalize(uniforms.eye.xyz - in.worldPosition);
+    float grazing = 1.0 - abs(dot(normal, viewDir));
+    float rim = smoothstep(0.75, 0.98, grazing);
+
+    float3 shaded = baseColor * (ambient + diffuse * 0.65);
+    float3 withRim = mix(shaded, float3(0.05, 0.05, 0.06), rim * 0.6);
+
+    FaceFragmentOut out;
+    out.color = float4(withRim, 1.0);
+    out.id = encodedId;
+    return out;
+}
+
+// ---- Edges -------------------------------------------------------------
+//
+// Metal has no line width (cad-app-design.md SS6.2), so each polyline
+// segment is expanded into a screen-space quad here: every vertex carries
+// its own endpoint plus the segment's *other* endpoint and a +-1 side, and
+// the perpendicular offset is computed in an aspect-corrected pseudo-pixel
+// space (NDC scaled by half the viewport size) rather than true framebuffer
+// pixels -- that avoids needing to know Metal's NDC y-orientation at all,
+// since the same scale-and-unscale is applied symmetrically to both
+// endpoints and inverted afterward.
+
+struct EdgeVertexIn {
+    float3 ownPosition [[attribute(0)]];
+    float3 otherPosition [[attribute(1)]];
+    float side [[attribute(2)]];
+    uint edgeId [[attribute(3)]];
+};
+
+struct EdgeVertexOut {
+    float4 clipPosition [[position]];
+    uint edgeId [[flat]];
+};
+
+struct EdgeFragmentOut {
+    float4 color [[color(0)]];
+    uint id [[color(1)]];
+};
+
+vertex EdgeVertexOut vertex_edge(EdgeVertexIn in [[stage_in]],
+                                  constant Uniforms& uniforms [[buffer(1)]]) {
+    float4 clipOwn = uniforms.modelViewProjection * float4(in.ownPosition, 1.0);
+    float4 clipOther = uniforms.modelViewProjection * float4(in.otherPosition, 1.0);
+
+    float2 ndcOwn = clipOwn.xy / max(clipOwn.w, 1e-5);
+    float2 ndcOther = clipOther.xy / max(clipOther.w, 1e-5);
+
+    float2 halfViewport = uniforms.viewportSize * 0.5;
+    float2 screenOwn = ndcOwn * halfViewport;
+    float2 screenOther = ndcOther * halfViewport;
+
+    float2 dir = screenOther - screenOwn;
+    float dirLen = length(dir);
+    float2 dirN = dirLen > 1e-5 ? dir / dirLen : float2(1.0, 0.0);
+    float2 normal = float2(-dirN.y, dirN.x);
+
+    float2 screenPos = screenOwn + normal * (uniforms.lineWidthPx * 0.5) * in.side;
+    float2 ndcPos = screenPos / halfViewport;
+
+    EdgeVertexOut out;
+    // Nudge toward the camera in clip space so a wide-line edge quad wins
+    // the depth test against the adjacent face triangles it's coincident
+    // with -- otherwise it z-fights with the surface it's drawn on top of.
+    out.clipPosition = float4(ndcPos * clipOwn.w, clipOwn.z - 0.0002 * clipOwn.w, clipOwn.w);
+    out.edgeId = in.edgeId;
+    return out;
+}
+
+fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
+                                        constant Uniforms& uniforms [[buffer(1)]]) {
+    uint encodedId = kEdgeIdFlag | (in.edgeId + 1);
+    bool highlighted = (uniforms.highlightId == encodedId);
+    float3 color = highlighted ? float3(1.0, 0.65, 0.15) : float3(0.05, 0.05, 0.06);
+
+    EdgeFragmentOut out;
+    out.color = float4(color, 1.0);
+    out.id = encodedId;
+    return out;
 }

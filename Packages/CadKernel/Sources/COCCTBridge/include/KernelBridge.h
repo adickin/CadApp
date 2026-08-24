@@ -34,16 +34,38 @@ typedef struct {
     char errorMessage[256];
 } KResult;
 
-/// Flat triangle mesh + edge polylines for the Metal renderer. Phase 1 keeps
-/// this minimal (no separately-pulled edge polylines yet -- that refinement
-/// is SS6.1's "biggest visual-quality lever" and lands in the renderer-polish
-/// phase). Populated by k_tessellate, released by k_free_mesh.
+/// Flat triangle mesh for the Metal renderer. `faceIds[i]` is the face index
+/// (see k_tessellate's doc comment) that vertex `i` belongs to -- OCCT never
+/// shares triangulation nodes across two different TopoDS_Faces, so a
+/// per-vertex face id is exactly a per-triangle face id (all 3 vertices of a
+/// triangle always carry the same value), which is what the renderer's
+/// ID-buffer picking pass (cad-app-design.md SS6.2) wants. Populated by
+/// k_tessellate, released by k_free_mesh.
 typedef struct {
     float* vertices;       // xyz, tightly packed: 3 floats per vertex
     uint32_t vertexCount;
     uint32_t* indices;     // 3 indices per triangle
     uint32_t indexCount;
+    uint32_t* faceIds;     // one per vertex, parallel to `vertices`
 } KMeshOut;
+
+/// Edge polylines pulled from the face triangulation (cad-app-design.md
+/// SS6.1: "rendering edges as triangle boundaries produces staircased lines
+/// ... the single biggest visual-quality lever"), for wide-line edge
+/// rendering and edge-ID picking. All polylines are concatenated into one
+/// `points` buffer; polyline `i` occupies points
+/// [polylineStart[i], polylineStart[i] + polylineLength[i]) and belongs to
+/// edge index polylineEdgeIndex[i] (same enumeration as every other
+/// edge-indexed function in this header). Populated by k_edge_polylines,
+/// released by k_free_edge_polylines.
+typedef struct {
+    float* points;               // xyz, tightly packed
+    uint32_t pointCount;
+    uint32_t* polylineStart;     // index into points[]/3, not floats
+    uint32_t* polylineLength;    // point count of polyline i
+    uint32_t* polylineEdgeIndex; // owning edge index of polyline i
+    uint32_t polylineCount;
+} KEdgePolylinesOut;
 
 /// A list of edge indices (see the enumeration-order note above). Populated
 /// by the k_* edge-selection functions, released by k_free_index_list.
@@ -135,14 +157,28 @@ KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32
 /// k_free_mesh's convention.
 void k_free_index_list(KIndexList* list);
 
-/// Tessellates `shape` at the given linear deflection (mm) into `out`.
-/// `out` must be released with k_free_mesh when no longer needed.
+/// Tessellates `shape` at the given linear deflection (mm) into `out`. Faces
+/// are enumerated the same deterministic way (TopExp::MapShapes) as edges
+/// are elsewhere in this header, so `out->faceIds` values are stable face
+/// indices for a given KShape. `out` must be released with k_free_mesh when
+/// no longer needed.
 KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out);
 
 /// Frees the buffers inside a KMeshOut previously filled by k_tessellate.
 /// Does not free `out` itself -- it's caller-owned (typically stack or
 /// Swift-struct storage).
 void k_free_mesh(KMeshOut* out);
+
+/// Pulls edge polylines for `shape` at the given linear deflection (mm) --
+/// see KEdgePolylinesOut's doc comment. Meshes `shape` itself if it isn't
+/// already triangulated at this deflection (same as k_tessellate; call
+/// either first, in either order). `out` must be released with
+/// k_free_edge_polylines when no longer needed.
+KResult k_edge_polylines(const KShape* shape, double deflection, KEdgePolylinesOut* out);
+
+/// Frees the buffers inside a KEdgePolylinesOut previously filled by
+/// k_edge_polylines. Does not free `out` itself.
+void k_free_edge_polylines(KEdgePolylinesOut* out);
 
 /// Writes `shape` to `path` as STEP AP242. cad-app-design.md SS9: this is a
 /// dumb solid (exact geometry, no feature history) -- expected and correct.

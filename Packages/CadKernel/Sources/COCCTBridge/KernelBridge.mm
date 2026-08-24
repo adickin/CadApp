@@ -52,12 +52,14 @@
 #include <IFSelect_ReturnStatus.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
+#include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_Failure.hxx>
 #include <StlAPI_Writer.hxx>
+#include <TColStd_Array1OfInteger.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
@@ -108,6 +110,19 @@ std::vector<TopoDS_Edge> enumerateEdges(const TopoDS_Shape& shape) {
         edges.push_back(TopoDS::Edge(edgeMap.FindKey(i)));
     }
     return edges;
+}
+
+/// Same rationale/order as enumerateEdges, at the face level -- used to give
+/// k_tessellate's per-vertex faceIds stable, deterministic values.
+std::vector<TopoDS_Face> enumerateFaces(const TopoDS_Shape& shape) {
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faceMap;
+    TopExp::MapShapes(shape, TopAbs_FACE, faceMap);
+    std::vector<TopoDS_Face> faces;
+    faces.reserve(faceMap.Extent());
+    for (int i = 1; i <= faceMap.Extent(); ++i) {
+        faces.push_back(TopoDS::Face(faceMap.FindKey(i)));
+    }
+    return faces;
 }
 
 KIndexList makeIndexList(const std::vector<uint32_t>& values) {
@@ -746,6 +761,7 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
     out->vertexCount = 0;
     out->indices = nullptr;
     out->indexCount = 0;
+    out->faceIds = nullptr;
 
     if (shape == nullptr) {
         setError(result, "k_tessellate: shape is null");
@@ -760,11 +776,13 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
             return result;
         }
 
+        std::vector<TopoDS_Face> faces = enumerateFaces(s);
         std::vector<float> verts;
         std::vector<uint32_t> idx;
+        std::vector<uint32_t> faceIds;
 
-        for (TopExp_Explorer exp(s, TopAbs_FACE); exp.More(); exp.Next()) {
-            const TopoDS_Face& face = TopoDS::Face(exp.Current());
+        for (uint32_t faceIdx = 0; faceIdx < faces.size(); ++faceIdx) {
+            const TopoDS_Face& face = faces[faceIdx];
             TopLoc_Location loc;
             Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
             if (tri.IsNull()) {
@@ -779,6 +797,7 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
                 verts.push_back(static_cast<float>(p.X()));
                 verts.push_back(static_cast<float>(p.Y()));
                 verts.push_back(static_cast<float>(p.Z()));
+                faceIds.push_back(faceIdx);
             }
 
             bool reversed = (face.Orientation() == TopAbs_REVERSED);
@@ -800,6 +819,8 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
         if (out->vertexCount > 0) {
             out->vertices = static_cast<float*>(std::malloc(verts.size() * sizeof(float)));
             std::memcpy(out->vertices, verts.data(), verts.size() * sizeof(float));
+            out->faceIds = static_cast<uint32_t*>(std::malloc(faceIds.size() * sizeof(uint32_t)));
+            std::memcpy(out->faceIds, faceIds.data(), faceIds.size() * sizeof(uint32_t));
         }
         if (out->indexCount > 0) {
             out->indices = static_cast<uint32_t*>(std::malloc(idx.size() * sizeof(uint32_t)));
@@ -819,10 +840,147 @@ void k_free_mesh(KMeshOut* out) {
     }
     std::free(out->vertices);
     std::free(out->indices);
+    std::free(out->faceIds);
     out->vertices = nullptr;
     out->indices = nullptr;
+    out->faceIds = nullptr;
     out->vertexCount = 0;
     out->indexCount = 0;
+}
+
+KResult k_edge_polylines(const KShape* shape, double deflection, KEdgePolylinesOut* out) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    out->points = nullptr;
+    out->pointCount = 0;
+    out->polylineStart = nullptr;
+    out->polylineLength = nullptr;
+    out->polylineEdgeIndex = nullptr;
+    out->polylineCount = 0;
+
+    if (shape == nullptr) {
+        setError(result, "k_edge_polylines: shape is null");
+        return result;
+    }
+
+    try {
+        TopoDS_Shape s = shape->shape;
+        BRepMesh_IncrementalMesh mesher(s, deflection);
+        if (!mesher.IsDone()) {
+            setError(result, "tessellation did not complete (IsDone() == false)");
+            return result;
+        }
+
+        std::vector<TopoDS_Edge> edges = enumerateEdges(s);
+        EdgeFaceMap edgeFaces;
+        TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+
+        std::vector<float> points;
+        std::vector<uint32_t> polylineStart;
+        std::vector<uint32_t> polylineLength;
+        std::vector<uint32_t> polylineEdgeIndex;
+
+        for (uint32_t edgeIdx = 0; edgeIdx < edges.size(); ++edgeIdx) {
+            const TopoDS_Edge& edge = edges[edgeIdx];
+            if (BRep_Tool::Degenerated(edge)) {
+                continue; // e.g. a cone apex -- zero-length, nothing to draw
+            }
+
+            std::vector<gp_Pnt> pts;
+
+            // Primary path: pull the polyline OCCT already computed against
+            // one adjacent face's triangulation (cad-app-design.md SS6.1) --
+            // this is what keeps the edge line glued to the tessellated
+            // surface instead of drifting off it at high curvature.
+            if (edgeFaces.Contains(edge)) {
+                const NCollection_List<TopoDS_Shape>& faces = edgeFaces.FindFromKey(edge);
+                if (!faces.IsEmpty()) {
+                    TopoDS_Face face = TopoDS::Face(faces.First());
+                    TopLoc_Location loc;
+                    Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+                    if (!tri.IsNull()) {
+                        Handle(Poly_PolygonOnTriangulation) polygon =
+                            BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
+                        if (!polygon.IsNull()) {
+                            const gp_Trsf& trsf = loc.Transformation();
+                            const TColStd_Array1OfInteger& nodes = polygon->Nodes();
+                            pts.reserve(nodes.Length());
+                            for (int i = nodes.Lower(); i <= nodes.Upper(); ++i) {
+                                pts.push_back(tri->Node(nodes.Value(i)).Transformed(trsf));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback: no polygon-on-triangulation available (free edge
+            // with no adjacent face, or a face whose triangulation doesn't
+            // carry one) -- sample the edge's own 3D curve directly so
+            // every edge still produces a drawable polyline.
+            if (pts.size() < 2) {
+                pts.clear();
+                BRepAdaptor_Curve curve(edge);
+                static constexpr int kFallbackSamples = 12;
+                double first = curve.FirstParameter();
+                double last = curve.LastParameter();
+                for (int i = 0; i < kFallbackSamples; ++i) {
+                    double t = first + (last - first) * static_cast<double>(i) / static_cast<double>(kFallbackSamples - 1);
+                    pts.push_back(curve.Value(t));
+                }
+            }
+
+            if (pts.size() < 2) {
+                continue;
+            }
+
+            polylineStart.push_back(static_cast<uint32_t>(points.size() / 3));
+            polylineLength.push_back(static_cast<uint32_t>(pts.size()));
+            polylineEdgeIndex.push_back(edgeIdx);
+            for (const gp_Pnt& p : pts) {
+                points.push_back(static_cast<float>(p.X()));
+                points.push_back(static_cast<float>(p.Y()));
+                points.push_back(static_cast<float>(p.Z()));
+            }
+        }
+
+        out->pointCount = static_cast<uint32_t>(points.size() / 3);
+        out->polylineCount = static_cast<uint32_t>(polylineStart.size());
+
+        if (out->pointCount > 0) {
+            out->points = static_cast<float*>(std::malloc(points.size() * sizeof(float)));
+            std::memcpy(out->points, points.data(), points.size() * sizeof(float));
+        }
+        if (out->polylineCount > 0) {
+            out->polylineStart = static_cast<uint32_t*>(std::malloc(polylineStart.size() * sizeof(uint32_t)));
+            std::memcpy(out->polylineStart, polylineStart.data(), polylineStart.size() * sizeof(uint32_t));
+            out->polylineLength = static_cast<uint32_t*>(std::malloc(polylineLength.size() * sizeof(uint32_t)));
+            std::memcpy(out->polylineLength, polylineLength.data(), polylineLength.size() * sizeof(uint32_t));
+            out->polylineEdgeIndex = static_cast<uint32_t*>(std::malloc(polylineEdgeIndex.size() * sizeof(uint32_t)));
+            std::memcpy(out->polylineEdgeIndex, polylineEdgeIndex.data(), polylineEdgeIndex.size() * sizeof(uint32_t));
+        }
+
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+void k_free_edge_polylines(KEdgePolylinesOut* out) {
+    if (out == nullptr) {
+        return;
+    }
+    std::free(out->points);
+    std::free(out->polylineStart);
+    std::free(out->polylineLength);
+    std::free(out->polylineEdgeIndex);
+    out->points = nullptr;
+    out->polylineStart = nullptr;
+    out->polylineLength = nullptr;
+    out->polylineEdgeIndex = nullptr;
+    out->pointCount = 0;
+    out->polylineCount = 0;
 }
 
 KResult k_export_step(const KShape* shape, const char* path) {

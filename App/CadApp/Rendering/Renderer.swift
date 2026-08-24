@@ -2,24 +2,108 @@ import MetalKit
 import simd
 import CadKernel
 
+/// Layout must match Shaders.metal's `Uniforms` field-for-field. Both sides
+/// are plain, naturally-aligned scalar/vector fields in declaration order,
+/// which Swift and Metal happen to lay out identically for structs this
+/// simple -- same convention Phase 1 already relied on for the single-field
+/// version of this struct.
 struct Uniforms {
     var modelViewProjection: float4x4
+    var eye: SIMD4<Float>          // xyz used, w padding
+    var viewportSize: SIMD2<Float> // drawable size, pixels
+    var lineWidthPx: Float
+    var highlightId: UInt32
 }
 
-/// Phase 1 renderer: tessellate -> MTLBuffer -> draw (cad-app-design.md
-/// SS6.1). No ID-buffer picking, no pulled edge polylines, no adaptive
-/// deflection yet -- those are renderer-polish-phase work (Phase 3).
+/// One expanded vertex of a wide-line edge quad (cad-app-design.md SS6.2).
+/// Every vertex carries its own endpoint, the segment's *other* endpoint,
+/// and a +-1 side -- the vertex shader does the screen-space expansion.
+private struct EdgeVertex {
+    var ownPosition: SIMD3<Float>
+    var otherPosition: SIMD3<Float>
+    var side: Float
+    var edgeId: UInt32
+}
+
+private struct FaceVertex {
+    var position: SIMD3<Float>
+    var faceId: UInt32
+}
+
+/// A pick result decoded from the ID-buffer texel at a screen point
+/// (cad-app-design.md SS6.2: "picking is a single texel read"). `Int`
+/// indices here are the same enumeration every other edge/face-indexed
+/// `Shape` API uses, so a picked edge is already a valid fillet/chamfer
+/// input -- wiring that up to an actual selection UI is Phase 5 scope
+/// (ROADMAP.md), not this phase's.
+enum PickResult: Equatable {
+    case face(Int)
+    case edge(Int)
+
+    fileprivate init?(encodedId: UInt32) {
+        guard encodedId != 0 else { return nil }
+        if encodedId & Renderer.edgeIdFlag != 0 {
+            self = .edge(Int((encodedId & ~Renderer.edgeIdFlag) - 1))
+        } else {
+            self = .face(Int(encodedId - 1))
+        }
+    }
+
+    fileprivate var encodedId: UInt32 {
+        switch self {
+        case .face(let i): return UInt32(i) + 1
+        case .edge(let i): return Renderer.edgeIdFlag | (UInt32(i) + 1)
+        }
+    }
+}
+
+/// Phase 3 renderer (ROADMAP.md "Renderer completion"): ID-buffer picking
+/// via a second MRT color attachment, wide-line edges via vertex-shader
+/// quad expansion, edge polylines pulled from the kernel bridge instead of
+/// triangle boundaries, adaptive tessellation on zoom (via
+/// `onDistanceChanged`), and hover/tap highlight. Silhouette readability on
+/// curved surfaces is a fragment-shader rim effect (see Shaders.metal) --
+/// no separate silhouette geometry.
+@MainActor
 final class Renderer: NSObject, MTKViewDelegate {
+    /// Top bit of an ID-buffer texel marks it as an edge id rather than a
+    /// face id -- must match Shaders.metal's `kEdgeIdFlag`. `nonisolated`
+    /// (it's an immutable constant, safe from any context) so `PickResult`,
+    /// which isn't itself `@MainActor`, can reference it.
+    nonisolated static let edgeIdFlag: UInt32 = 0x8000_0000
+
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
-    private let pipelineState: MTLRenderPipelineState
+    private let facePipelineState: MTLRenderPipelineState
+    private let edgePipelineState: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
 
     private var vertexBuffer: MTLBuffer?
     private var indexBuffer: MTLBuffer?
     private var indexCount = 0
 
+    private var edgeVertexBuffer: MTLBuffer?
+    private var edgeIndexBuffer: MTLBuffer?
+    private var edgeIndexCount = 0
+
+    private var idTexture: MTLTexture?
+    /// Flipped to true in a completed frame's completion handler (marshaled
+    /// onto the main queue, since gesture-driven `pick(at:)` calls and
+    /// frame encoding both happen on the main thread -- see that method).
+    /// A pick is therefore always reading a fully-GPU-written texture, at
+    /// most one frame stale, which is imperceptible at 60fps.
+    private var idTextureReady = false
+
     var camera = Camera()
+    var highlight: PickResult?
+
+    /// Called (at most once per frame) when the camera distance has moved
+    /// enough to warrant re-tessellating at a different deflection
+    /// (cad-app-design.md SS6.2 "adaptive deflection"). The renderer only
+    /// reports the new distance -- it has no `Shape` to re-tessellate with;
+    /// that lives in `AppModel`.
+    var onDistanceChanged: ((Float) -> Void)?
+    private var lastNotifiedDistance: Float?
 
     init(device: MTLDevice) {
         self.device = device
@@ -31,24 +115,50 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let library = device.makeDefaultLibrary() else {
             fatalError("Renderer: could not load default Metal library")
         }
-        let vertexFunction = library.makeFunction(name: "vertex_main")
-        let fragmentFunction = library.makeFunction(name: "fragment_main")
 
-        let vertexDescriptor = MTLVertexDescriptor()
-        vertexDescriptor.attributes[0].format = .float3
-        vertexDescriptor.attributes[0].offset = 0
-        vertexDescriptor.attributes[0].bufferIndex = 0
-        vertexDescriptor.layouts[0].stride = MemoryLayout<Float>.stride * 3
+        let faceVertexDescriptor = MTLVertexDescriptor()
+        faceVertexDescriptor.attributes[0].format = .float3
+        faceVertexDescriptor.attributes[0].offset = 0
+        faceVertexDescriptor.attributes[0].bufferIndex = 0
+        faceVertexDescriptor.attributes[1].format = .uint
+        faceVertexDescriptor.attributes[1].offset = MemoryLayout<SIMD3<Float>>.stride
+        faceVertexDescriptor.attributes[1].bufferIndex = 0
+        faceVertexDescriptor.layouts[0].stride = MemoryLayout<FaceVertex>.stride
 
-        let pipelineDescriptor = MTLRenderPipelineDescriptor()
-        pipelineDescriptor.vertexFunction = vertexFunction
-        pipelineDescriptor.fragmentFunction = fragmentFunction
-        pipelineDescriptor.vertexDescriptor = vertexDescriptor
-        pipelineDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        pipelineDescriptor.depthAttachmentPixelFormat = .depth32Float
+        let facePipelineDescriptor = MTLRenderPipelineDescriptor()
+        facePipelineDescriptor.vertexFunction = library.makeFunction(name: "vertex_main")
+        facePipelineDescriptor.fragmentFunction = library.makeFunction(name: "fragment_main")
+        facePipelineDescriptor.vertexDescriptor = faceVertexDescriptor
+        facePipelineDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        facePipelineDescriptor.colorAttachments[1].pixelFormat = .r32Uint
+        facePipelineDescriptor.depthAttachmentPixelFormat = .depth32Float
+
+        let edgeVertexDescriptor = MTLVertexDescriptor()
+        edgeVertexDescriptor.attributes[0].format = .float3
+        edgeVertexDescriptor.attributes[0].offset = 0
+        edgeVertexDescriptor.attributes[0].bufferIndex = 0
+        edgeVertexDescriptor.attributes[1].format = .float3
+        edgeVertexDescriptor.attributes[1].offset = MemoryLayout<SIMD3<Float>>.stride
+        edgeVertexDescriptor.attributes[1].bufferIndex = 0
+        edgeVertexDescriptor.attributes[2].format = .float
+        edgeVertexDescriptor.attributes[2].offset = MemoryLayout<SIMD3<Float>>.stride * 2
+        edgeVertexDescriptor.attributes[2].bufferIndex = 0
+        edgeVertexDescriptor.attributes[3].format = .uint
+        edgeVertexDescriptor.attributes[3].offset = MemoryLayout<SIMD3<Float>>.stride * 2 + MemoryLayout<Float>.stride
+        edgeVertexDescriptor.attributes[3].bufferIndex = 0
+        edgeVertexDescriptor.layouts[0].stride = MemoryLayout<EdgeVertex>.stride
+
+        let edgePipelineDescriptor = MTLRenderPipelineDescriptor()
+        edgePipelineDescriptor.vertexFunction = library.makeFunction(name: "vertex_edge")
+        edgePipelineDescriptor.fragmentFunction = library.makeFunction(name: "fragment_edge")
+        edgePipelineDescriptor.vertexDescriptor = edgeVertexDescriptor
+        edgePipelineDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        edgePipelineDescriptor.colorAttachments[1].pixelFormat = .r32Uint
+        edgePipelineDescriptor.depthAttachmentPixelFormat = .depth32Float
 
         do {
-            pipelineState = try device.makeRenderPipelineState(descriptor: pipelineDescriptor)
+            facePipelineState = try device.makeRenderPipelineState(descriptor: facePipelineDescriptor)
+            edgePipelineState = try device.makeRenderPipelineState(descriptor: edgePipelineDescriptor)
         } catch {
             fatalError("Renderer: failed to build pipeline state: \(error)")
         }
@@ -71,55 +181,153 @@ final class Renderer: NSObject, MTKViewDelegate {
             indexCount = 0
             return
         }
+        var verts = [FaceVertex]()
+        verts.reserveCapacity(mesh.vertexCount)
+        for i in 0..<mesh.vertexCount {
+            let position = SIMD3<Float>(mesh.vertices[i * 3], mesh.vertices[i * 3 + 1], mesh.vertices[i * 3 + 2])
+            verts.append(FaceVertex(position: position, faceId: mesh.faceIds[i]))
+        }
         vertexBuffer = device.makeBuffer(
-            bytes: mesh.vertices,
-            length: mesh.vertices.count * MemoryLayout<Float>.stride,
-            options: .storageModeShared
-        )
+            bytes: verts, length: verts.count * MemoryLayout<FaceVertex>.stride, options: .storageModeShared)
         indexBuffer = device.makeBuffer(
-            bytes: mesh.indices,
-            length: mesh.indices.count * MemoryLayout<UInt32>.stride,
-            options: .storageModeShared
-        )
+            bytes: mesh.indices, length: mesh.indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
         indexCount = mesh.indices.count
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func update(edges: EdgePolylines) {
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        for polyline in edges.polylines {
+            let pointCount = polyline.pointCount
+            guard pointCount >= 2 else { continue }
+            let points: [SIMD3<Float>] = (0..<pointCount).map {
+                SIMD3<Float>(polyline.points[$0 * 3], polyline.points[$0 * 3 + 1], polyline.points[$0 * 3 + 2])
+            }
+            let edgeId = UInt32(polyline.edgeIndex)
+            for i in 0..<(pointCount - 1) {
+                let p0 = points[i]
+                let p1 = points[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: edgeId))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: edgeId))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: edgeId))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: edgeId))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            edgeVertexBuffer = nil
+            edgeIndexBuffer = nil
+            edgeIndexCount = 0
+            return
+        }
+        edgeVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        edgeIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        edgeIndexCount = indices.count
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r32Uint, width: Int(size.width), height: Int(size.height), mipmapped: false)
+        descriptor.usage = [.renderTarget]
+        descriptor.storageMode = .shared
+        idTexture = device.makeTexture(descriptor: descriptor)
+        idTextureReady = false
+    }
+
+    /// Decodes the ID-buffer texel at `point` (view-coordinate space, same
+    /// as a `UIGestureRecognizer`'s `location(in:)`) against `viewSize` (the
+    /// view's `bounds.size`, i.e. points, not the drawable's pixel size).
+    /// Returns nil if nothing's been rendered yet, the point is outside the
+    /// view, or the texel is background (id 0).
+    func pick(at point: CGPoint, viewSize: CGSize) -> PickResult? {
+        guard idTextureReady, let idTexture, viewSize.width > 0, viewSize.height > 0 else { return nil }
+        let scaleX = Float(idTexture.width) / Float(viewSize.width)
+        let scaleY = Float(idTexture.height) / Float(viewSize.height)
+        let px = Int(Float(point.x) * scaleX)
+        let py = Int(Float(point.y) * scaleY)
+        guard px >= 0, py >= 0, px < idTexture.width, py < idTexture.height else { return nil }
+
+        var value: UInt32 = 0
+        withUnsafeMutableBytes(of: &value) { buffer in
+            idTexture.getBytes(
+                buffer.baseAddress!, bytesPerRow: 4,
+                from: MTLRegionMake2D(px, py, 1, 1), mipmapLevel: 0)
+        }
+        return PickResult(encodedId: value)
+    }
 
     func draw(in view: MTKView) {
         guard
             let drawable = view.currentDrawable,
             let descriptor = view.currentRenderPassDescriptor,
-            let commandBuffer = commandQueue.makeCommandBuffer(),
-            let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor)
+            let idTexture,
+            let commandBuffer = commandQueue.makeCommandBuffer()
         else { return }
 
         descriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0.13, green: 0.14, blue: 0.16, alpha: 1.0)
+        descriptor.colorAttachments[1].texture = idTexture
+        descriptor.colorAttachments[1].loadAction = .clear
+        descriptor.colorAttachments[1].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        descriptor.colorAttachments[1].storeAction = .store
 
-        encoder.setRenderPipelineState(pipelineState)
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
+
+        let aspect = Float(view.drawableSize.width / max(view.drawableSize.height, 1))
+        let projection = MathUtils.perspective(fovYRadians: .pi / 4, aspect: aspect, near: 1, far: 10000)
+        let mvp = projection * camera.viewMatrix
+        let screenScale = Float(view.drawableSize.width / max(view.bounds.width, 1))
+        var uniforms = Uniforms(
+            modelViewProjection: mvp,
+            eye: SIMD4<Float>(camera.eye, 0),
+            viewportSize: SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height)),
+            lineWidthPx: 2.0 * screenScale,
+            highlightId: highlight?.encodedId ?? 0
+        )
+
         encoder.setDepthStencilState(depthState)
-        encoder.setCullMode(.back)
-        encoder.setFrontFacing(.counterClockwise)
 
         if let vertexBuffer, let indexBuffer, indexCount > 0 {
-            let aspect = Float(view.drawableSize.width / max(view.drawableSize.height, 1))
-            let projection = MathUtils.perspective(fovYRadians: .pi / 4, aspect: aspect, near: 1, far: 10000)
-            let mvp = projection * camera.viewMatrix
-            var uniforms = Uniforms(modelViewProjection: mvp)
-
+            encoder.setRenderPipelineState(facePipelineState)
+            encoder.setCullMode(.back)
+            encoder.setFrontFacing(.counterClockwise)
             encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
             encoder.drawIndexedPrimitives(
-                type: .triangle,
-                indexCount: indexCount,
-                indexType: .uint32,
-                indexBuffer: indexBuffer,
-                indexBufferOffset: 0
-            )
+                type: .triangle, indexCount: indexCount, indexType: .uint32,
+                indexBuffer: indexBuffer, indexBufferOffset: 0)
+        }
+
+        if let edgeVertexBuffer, let edgeIndexBuffer, edgeIndexCount > 0 {
+            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setCullMode(.none) // billboard quads -- winding isn't meaningful here
+            encoder.setVertexBuffer(edgeVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: edgeIndexCount, indexType: .uint32,
+                indexBuffer: edgeIndexBuffer, indexBufferOffset: 0)
         }
 
         encoder.endEncoding()
+
+        idTextureReady = false
+        commandBuffer.addCompletedHandler { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in self.idTextureReady = true }
+        }
+
         commandBuffer.present(drawable)
         commandBuffer.commit()
+
+        let distance = camera.distance
+        if lastNotifiedDistance == nil || abs(distance - lastNotifiedDistance!) / distance > 0.15 {
+            lastNotifiedDistance = distance
+            onDistanceChanged?(distance)
+        }
     }
 }

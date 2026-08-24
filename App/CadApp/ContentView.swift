@@ -8,8 +8,13 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            MetalView(mesh: model.mesh)
-                .ignoresSafeArea()
+            MetalView(
+                mesh: model.mesh,
+                edges: model.edges,
+                onPick: { model.handlePick($0) },
+                onCameraDistanceChanged: { model.updateAdaptiveTessellation(cameraDistance: $0) }
+            )
+            .ignoresSafeArea()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -22,6 +27,17 @@ struct ContentView: View {
 
                     Text("Fillet").font(.headline)
                     labeledField("Radius (all edges)", value: $model.filletRadius)
+
+                    Divider()
+
+                    // Phase 3 (ROADMAP.md): tap a face/edge in the viewport
+                    // to confirm ID-buffer picking is wired end to end.
+                    // Not connected to any document mutation yet -- that's
+                    // Phase 5's "full operations" scope.
+                    Text("Selection").font(.headline)
+                    Text(model.selectionLabel ?? "(none)")
+                        .font(.caption)
+                        .foregroundStyle(model.selectionLabel == nil ? .secondary : .primary)
 
                     if let errorMessage = model.errorMessage {
                         Text(errorMessage)

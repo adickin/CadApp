@@ -1,11 +1,12 @@
 import COCCTBridge
 
-/// Flat triangle mesh for the Metal renderer. Phase 1 keeps this as plain
-/// arrays -- no separately-pulled edge polylines yet (cad-app-design.md
-/// SS6.1's "biggest visual-quality lever" is renderer-polish-phase work).
+/// Flat triangle mesh for the Metal renderer. `faceIds[i]` is the face
+/// index (cad-app-design.md SS6.2's ID-buffer picking) that vertex `i`
+/// belongs to -- one entry per vertex, parallel to `vertices`.
 public struct Mesh {
     public let vertices: [Float]   // xyz, 3 floats per vertex
     public let indices: [UInt32]   // 3 indices per triangle
+    public let faceIds: [UInt32]   // one per vertex, parallel to `vertices`
 
     public var vertexCount: Int { vertices.count / 3 }
     public var triangleCount: Int { indices.count / 3 }
@@ -20,6 +21,47 @@ public struct Mesh {
             indices = Array(UnsafeBufferPointer(start: src, count: Int(meshOut.indexCount)))
         } else {
             indices = []
+        }
+        if meshOut.vertexCount > 0, let src = meshOut.faceIds {
+            faceIds = Array(UnsafeBufferPointer(start: src, count: Int(meshOut.vertexCount)))
+        } else {
+            faceIds = []
+        }
+    }
+}
+
+/// Pulled edge polylines for wide-line rendering and edge-ID picking
+/// (cad-app-design.md SS6.1/SS6.2). One `Polyline` per drawable edge of the
+/// shape; `edgeIndex` is the same enumeration every other edge-indexed
+/// `Shape` API uses (`classifyEdgeConvexity`, `filleted(edges:)`, etc.), so
+/// an edge picked off screen is already a valid `EdgeFilter`/fillet input.
+public struct EdgePolylines {
+    public struct Polyline {
+        public let points: [Float]   // xyz, tightly packed
+        public let edgeIndex: Int
+
+        public var pointCount: Int { points.count / 3 }
+    }
+
+    public let polylines: [Polyline]
+
+    init(copying out: KEdgePolylinesOut) {
+        guard out.polylineCount > 0, let pointsSrc = out.points,
+              let startSrc = out.polylineStart, let lengthSrc = out.polylineLength,
+              let edgeIndexSrc = out.polylineEdgeIndex else {
+            polylines = []
+            return
+        }
+        let allPoints = UnsafeBufferPointer(start: pointsSrc, count: Int(out.pointCount) * 3)
+        let starts = UnsafeBufferPointer(start: startSrc, count: Int(out.polylineCount))
+        let lengths = UnsafeBufferPointer(start: lengthSrc, count: Int(out.polylineCount))
+        let edgeIndices = UnsafeBufferPointer(start: edgeIndexSrc, count: Int(out.polylineCount))
+
+        polylines = (0..<Int(out.polylineCount)).map { i in
+            let start = Int(starts[i]) * 3
+            let length = Int(lengths[i]) * 3
+            let points = Array(allPoints[start..<(start + length)])
+            return Polyline(points: points, edgeIndex: Int(edgeIndices[i]))
         }
     }
 }

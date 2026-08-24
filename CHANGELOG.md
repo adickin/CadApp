@@ -5,6 +5,91 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 3: Renderer completion
+
+### Added
+- `Packages/CadKernel/Sources/COCCTBridge`: `k_tessellate` now tags every
+  vertex with its owning face's index (`KMeshOut.faceIds`), and a new
+  `k_edge_polylines`/`k_free_edge_polylines` pulls each edge's polyline from
+  `BRep_Tool::PolygonOnTriangulation` against one adjacent face's
+  triangulation (§6.1 — "the single biggest visual-quality lever"),
+  falling back to direct curve sampling for the rare edge with no such
+  polygon. Both use the same deterministic face/edge enumeration as every
+  other bridge function.
+- `Packages/CadKernel/Sources/CadKernel`: `Mesh.faceIds`, new
+  `EdgePolylines`/`EdgePolylines.Polyline`, `Shape.edgePolylines(deflection:)`.
+- `App/CadApp/Rendering`: `Renderer`/`Shaders.metal` rewritten with MRT face
+  + edge pipelines sharing one depth attachment and a second `r32Uint`
+  color attachment (the ID buffer, §6.2's "picking is a single texel
+  read"). Faces render with per-vertex face ids (flat-interpolated); edges
+  render as vertex-shader-expanded screen-space quads (§6.2's wide-line
+  requirement — Metal has no line width) with a small clip-space z-nudge to
+  win depth ties against the coincident face triangle. `Renderer.pick(at:viewSize:)`
+  decodes the ID texel (0 = background, low bits = face id + 1, top bit set
+  = edge id + 1) from a `storageModeShared` texture gated by an
+  `idTextureReady` flag flipped in the frame's completion handler.
+  `Renderer.onDistanceChanged` drives adaptive tessellation
+  (`AppModel.updateAdaptiveTessellation`, deflection clamped 0.02–0.5mm,
+  re-tessellates off-main-thread on a >20% relative change).
+- `MetalView` adds `UITapGestureRecognizer` (finger tap-select) and
+  `UIHoverGestureRecognizer` (Pencil/pointer hover-highlight, §7.3) beside
+  the existing camera-only pan/pinch recognizers. `AppModel.selectionLabel`
+  and `ContentView`'s new "Selection" row surface what was picked (e.g.
+  "Edge 7") as a manual-testing signal only.
+- 5 new `KernelBridgeTests` cases covering the new face-id/edge-polyline
+  bridge surface — 32/32 tests passing headlessly on macOS.
+
+### Decided
+- **Silhouette edges are a fragment-shader rim effect, not new geometry.**
+  `fragment_main` darkens fragments whose per-triangle flat normal is
+  near-perpendicular to the view direction — exactly where a cylinder's
+  rounded side needs an outline it has no BREP edge for. A separate
+  silhouette-geometry pass would need a new kernel-bridge surface (shared
+  mesh-edge adjacency + per-triangle normals, recomputed every camera move)
+  for the same readability win; the rim effect gets there with no bridge
+  changes at all. Revisit only if manual testing shows the rim reads as
+  shading rather than outline.
+- **Picking is wired into the UI, not into documents.** Tap-select and
+  hover both work and report a valid `Shape`-API edge/face index, but
+  nothing consumes that index yet (no fillet-on-selected-edge, no sketch
+  entity). That wiring is Phase 5's "full operations" scope.
+- **Hover uses `UIHoverGestureRecognizer`, not raw `UITouch`.** §7.2's
+  `coalescedTouches`/`predictedTouches`/touch-type-based finger-vs-Pencil
+  routing is real ink/sketch input plumbing and stays Phase 4 scope, once
+  there's sketch geometry for it to matter to. `UIHoverGestureRecognizer`
+  is a coarser, separate iPadOS API (pointer/Pencil proximity only) that's
+  sufficient to exercise §7.3's hover-highlight now.
+
+### Fixed (found by the build, not by inspection)
+- Three Swift 6 strict-concurrency errors surfaced building the App target
+  for the first time this phase (the `CadApp` target isn't covered by
+  `swift test`, which only builds the `CadKernel` package): a command-buffer
+  completion handler's `[weak self]` capture racing against a nested
+  `DispatchQueue.main.async` closure, and `Renderer`/`MetalView.Coordinator`
+  needing `@MainActor` since both are only ever touched from the main
+  thread via SwiftUI/MTKView/UIKit gesture callbacks. None were logic bugs
+  — all isolation annotations, fixed by marking both types `@MainActor` and
+  hopping via `Task { @MainActor in ... }` instead of nesting dispatch
+  closures.
+- Hand-verified (via a throwaway `swift -` REPL check, not assumption) that
+  `SIMD3<Float>`'s Swift memory layout is size=16/stride=16/align=16, not
+  the naively-expected size=12 — meaning `MemoryLayout<SomeStruct>.offset(of:)`-equivalent
+  hand-computed vertex-attribute offsets using `MemoryLayout<SIMD3<Float>>.stride`
+  (not `.size`) as the per-field spacing are correct. Worth knowing before
+  hand-rolling any more interleaved Metal vertex buffers.
+
+### Verified
+- Built for the iPad Pro 11" (M4) simulator via `xcodebuild` (arm64,
+  matching the OCCT xcframework's simulator slice — an `x86_64` destination
+  fails to link since that slice was never built, per Phase 1's toolkit
+  notes). Installed and launched: the default 40×30×20mm/r3 box renders
+  with clean wide-line edges visible on the fillets (screenshot taken
+  during this build), confirming the MRT pipeline, interleaved vertex
+  buffers, and the hand-verified struct layouts above are correct end to
+  end, not just compiling. Picking/hover feel itself — the part that
+  actually needs a finger and a Pencil — is still open; see ROADMAP.md's
+  Phase 3 on-device checklist.
+
 ## [Unreleased] — Phase 2 validation gate closed
 
 ### Decided

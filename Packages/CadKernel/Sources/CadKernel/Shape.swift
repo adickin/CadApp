@@ -151,6 +151,17 @@ public final class Shape {
         return Mesh(copying: meshOut)
     }
 
+    /// Pulled edge polylines at the same deflection as `tessellated(deflection:)`
+    /// -- call both at the same deflection so the edge lines stay glued to
+    /// the triangulated surface (cad-app-design.md SS6.1).
+    public func edgePolylines(deflection: Double) throws -> EdgePolylines {
+        var out = KEdgePolylinesOut()
+        let result = k_edge_polylines(handle, deflection, &out)
+        try check(result)
+        defer { k_free_edge_polylines(&out) }
+        return EdgePolylines(copying: out)
+    }
+
     public func exportSTEP(to path: String) throws {
         try check(k_export_step(handle, path))
     }

@@ -291,16 +291,96 @@ committed operation.
 
 Gate closed — Phase 3 can start.
 
-## Phase 3 — Renderer completion (= M3, in full)
+## Phase 3 — Renderer completion (= M3, in full) — STATUS: implemented, pending on-device validation
 
 ID-buffer picking (offscreen R32Uint target), wide-line edge rendering
 (vertex-shader quad expansion, not triangle boundaries — §6.1), pulled edge
 polylines via `BRep_Tool::PolygonOnTriangulation`, adaptive tessellation on
 zoom, silhouette edges, hover highlight (M2+ iPads).
 
-*Manual only* — picking accuracy and hover feel don't automate. Checklist:
-tap-select a face/edge at several zoom levels, confirm hover-before-commit
-highlighting per §7.3, confirm curves stay smooth when zoomed into a fillet.
+1. [x] **Kernel bridge: per-vertex face ids + pulled edge polylines.**
+   `k_tessellate` now tags every vertex with its owning face's index (an
+   `enumerateFaces` helper mirroring the existing `enumerateEdges` one), and
+   a new `k_edge_polylines` pulls each edge's polyline from
+   `BRep_Tool::PolygonOnTriangulation` against one adjacent face's
+   triangulation (§6.1's "biggest visual-quality lever"), falling back to
+   direct curve sampling for the rare edge with no such polygon (e.g. a
+   free edge). Both enumerate faces/edges the same deterministic way every
+   other bridge function does, so a picked edge index is already a valid
+   `k_fillet_edges` input. 5 new headless tests (face-id-per-triangle
+   consistency, box edges pulling straight 2-point polylines, a cylinder's
+   cap edges pulling curved multi-point ones).
+2. [x] **Renderer: MRT face + edge pipelines.** `Renderer.swift`/
+   `Shaders.metal` rewritten with two pipeline states sharing one depth
+   attachment and a second `r32Uint` color attachment (the ID buffer) —
+   faces render via `vertex_main`/`fragment_main` (per-vertex face id,
+   flat-interpolated), edges via `vertex_edge`/`fragment_edge` (screen-space
+   quad expansion computed in an aspect-corrected pseudo-pixel space so the
+   shader never needs to know Metal's NDC y-orientation, small clip-space
+   z-nudge to win depth ties against the coincident face triangle). ID
+   texel encoding: 0 = background, low bits = face index + 1, top bit set =
+   edge index + 1 — `PickResult` decodes this, `Renderer.pick(at:viewSize:)`
+   is the "single texel read" §6.2 asks for, reading a small
+   `storageModeShared` texture gated by an `idTextureReady` flag flipped in
+   the frame's completion handler (so a pick is always reading a
+   fully-GPU-written texture, at most one frame stale).
+3. [x] **Adaptive tessellation.** `Renderer.onDistanceChanged` fires (at
+   most once/frame, >15% relative change) from `draw(in:)`;
+   `AppModel.updateAdaptiveTessellation` maps camera distance to a
+   deflection (clamped 0.02–0.5mm) and re-tessellates the cached `Shape`
+   off-main-thread on a >20% relative deflection change, publishing new
+   `mesh`/`edges` together so they stay in sync.
+4. [x] **Picking wired into the UI, not into documents.** `MetalView` adds
+   a `UITapGestureRecognizer` (finger tap-select) and a
+   `UIHoverGestureRecognizer` (Pencil/pointer hover-highlight, §7.3) beside
+   the existing camera-only pan/pinch recognizers, both driving
+   `Renderer.pick`. **Deliberately not** §7.2's raw-`UITouch` Pencil
+   plumbing (`coalescedTouches`/`predictedTouches`, touch-type-based
+   finger-vs-Pencil routing) — that's real ink/sketch input and is Phase
+   4's job once there's sketch geometry for it to matter to.
+   `AppModel.selectionLabel`/`ContentView`'s new "Selection" row show what
+   was picked (e.g. "Edge 7") purely as a manual-testing signal — not
+   wired to fillet/chamfer or any other document mutation, which is Phase
+   5's "full operations" scope, not this phase's.
+5. [x] **Silhouette edges: a rim-shading call, not new geometry.**
+   `fragment_main` darkens fragments whose per-triangle flat normal is
+   near-perpendicular to the view direction (`uniforms.eye`), which is
+   exactly where a cylinder's rounded side needs an outline it has no BREP
+   edge for. Chosen over a separate silhouette-geometry pass (which would
+   need a new kernel-bridge surface: shared mesh-edge adjacency + per-
+   triangle normals, recomputed every camera move) for the same
+   readability win at far less machinery. Worth revisiting only if manual
+   testing shows the rim reads as shading, not outline.
+6. [x] **Compiles and renders.** `swift test` stays green (32/32,
+   headless, macOS — covers only the new bridge surface, not the Metal
+   code the App target can't reach). The App target itself was built for
+   the iPad Pro 11" (M4) simulator via `xcodebuild` (arm64, matching the
+   OCCT xcframework's simulator slice) after fixing three Swift 6 strict-
+   concurrency errors surfaced by the build (completion-handler actor-
+   hopping, `Renderer`/`Coordinator` needing `@MainActor`, one `nonisolated`
+   constant) — none were logic bugs, just isolation annotations. Installed
+   and launched on that simulator: the default 40×30×20mm/r3 box renders
+   with clean wide-line edges visible on the fillets (screenshot taken
+   during this build) — a real signal the MRT pipeline, interleaved vertex
+   buffers, and the hand-verified Swift/Metal struct layouts are all
+   correct, not just compiling.
+
+**What "on-device validation" still means here**, since picking/hover feel
+is explicitly *manual only* per this phase's own testing note below and
+nothing here has been touched by a finger or a Pencil yet:
+
+- [ ] Tap-select a face/edge at several zoom levels on a physical device.
+- [ ] Confirm hover-before-commit highlighting per §7.3 on an iPad whose
+  Pencil supports `UIHoverGestureRecognizer`.
+- [ ] Confirm curves stay smooth (adaptive tessellation) when zoomed into
+  the fillet, and that the fillet's wide-line edges don't z-fight or
+  flicker against the surface.
+- [ ] Judge whether the rim-shading silhouette effect (item 5 above) actually
+  reads as an outline on a real screen, not just in a simulator screenshot.
+
+Gate stays open until Adam runs that checklist on a physical device — picking
+accuracy and hover feel don't automate, same as every other phase's
+Pencil/touch-driven work.
 
 ## Phase 4 — Sketching (= M4, in full)
 

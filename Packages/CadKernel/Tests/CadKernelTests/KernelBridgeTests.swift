@@ -139,4 +139,54 @@ final class KernelBridgeTests: XCTestCase {
         let mesh = try chamfered.tessellated(deflection: 0.1)
         XCTAssertGreaterThan(mesh.vertexCount, 0)
     }
+
+    func testBoxTessellationHasSixDistinctFaceIds() throws {
+        // Phase 3 (ROADMAP.md): per-vertex faceIds back the renderer's
+        // ID-buffer picking. A box has 6 faces, each a self-contained run
+        // of vertices since OCCT never shares triangulation nodes across
+        // faces -- so this also doubles as a sanity check that faceIds
+        // stays parallel to vertices.
+        let box = Shape.box(dx: 10, dy: 10, dz: 10)
+        let mesh = try box.tessellated(deflection: 0.1)
+        XCTAssertEqual(mesh.faceIds.count, mesh.vertexCount)
+        XCTAssertEqual(Set(mesh.faceIds).count, 6)
+        // Every triangle's 3 vertices must carry the same face id.
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let ids = (0..<3).map { mesh.faceIds[Int(mesh.indices[t + $0])] }
+            XCTAssertEqual(Set(ids).count, 1, "a triangle's vertices should all share one face id")
+        }
+    }
+
+    func testBoxEdgePolylinesCoverAllTwelveEdgesWithTwoPointsEach() throws {
+        // A box's edges are straight lines -- BRep_Tool::PolygonOnTriangulation
+        // pulls exactly the 2 endpoints for a straight edge with no
+        // curvature to refine.
+        let box = Shape.box(dx: 10, dy: 20, dz: 30)
+        let polylines = try box.edgePolylines(deflection: 0.1)
+        XCTAssertEqual(polylines.polylines.count, 12)
+        XCTAssertEqual(Set(polylines.polylines.map(\.edgeIndex)).count, 12)
+        for polyline in polylines.polylines {
+            XCTAssertEqual(polyline.pointCount, 2, "a box edge should pull a straight 2-point polyline")
+            XCTAssertLessThan(polyline.edgeIndex, box.edgeCount)
+        }
+    }
+
+    func testCylinderEdgePolylinesStayCurved() throws {
+        // Unlike a box, a cylinder's two circular cap edges should pull a
+        // polyline with several points (curvature refinement), not a
+        // straight 2-point line -- this is SS6.1's "curves stay smooth"
+        // requirement, exercised headlessly.
+        let cylinder = try Shape.cylinder(
+            base: Point3(x: 0, y: 0, z: 0),
+            axis: Vector3(x: 0, y: 0, z: 1),
+            radius: 5,
+            height: 20
+        )
+        let polylines = try cylinder.edgePolylines(deflection: 0.05)
+        XCTAssertFalse(polylines.polylines.isEmpty)
+        XCTAssertTrue(
+            polylines.polylines.contains { $0.pointCount > 4 },
+            "expected at least one curved (many-point) polyline among the cylinder's edges"
+        )
+    }
 }

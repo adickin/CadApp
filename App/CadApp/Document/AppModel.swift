@@ -12,15 +12,23 @@ final class AppModel: ObservableObject {
     @Published var boxSize: Vector3
     @Published var filletRadius: Double
     @Published var mesh: Mesh?
+    @Published var edges: EdgePolylines?
     @Published var errorMessage: String?
     @Published var canUndo = false
     @Published var canRedo = false
+    @Published var selectionLabel: String?
 
     private var currentShape: Shape?
     private let boxID: NodeID
     private let filletID: NodeID
     private let evaluator = Evaluator()
     private let history: DocumentHistory
+
+    /// Deflection driving both `mesh` and `edges`, adapted to camera
+    /// distance (cad-app-design.md SS6.2 "adaptive deflection") by
+    /// `updateAdaptiveTessellation`. Starts at Phase 1/2's fixed 0.1mm.
+    private var currentDeflection: Double = 0.1
+    private var isRetessellating = false
 
     private static let autosaveURL = FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -118,20 +126,70 @@ final class AppModel: ObservableObject {
             switch result.shapes[filletID] {
             case .success(let shape):
                 self.currentShape = shape
-                do {
-                    self.mesh = try shape.tessellated(deflection: 0.1)
-                    self.errorMessage = nil
-                } catch {
-                    // Never lose the user's work (SS8.1): keep the last-good
-                    // shape/mesh on screen and surface the failure instead
-                    // of clearing the view.
-                    self.errorMessage = "\(error)"
-                }
+                self.retessellate(shape, deflection: self.currentDeflection)
+                self.errorMessage = nil
             case .failure(let error):
+                // Never lose the user's work (SS8.1): keep the last-good
+                // shape/mesh on screen and surface the failure instead of
+                // clearing the view.
                 self.errorMessage = "\(error)"
             case nil:
                 self.errorMessage = "evaluation produced no result for the fillet node"
             }
+        }
+    }
+
+    /// Tessellates `shape` (mesh + pulled edge polylines, same deflection)
+    /// off the main thread and publishes the results. `Shape` is
+    /// `@unchecked Sendable` (see its own doc comment) -- safe to hand into
+    /// a detached task. Drops a request that arrives while one is already
+    /// in flight rather than queuing it -- a mid-zoom camera can trigger
+    /// several in a row, and the *next* significant distance change (still
+    /// gated by `updateAdaptiveTessellation`'s 20% threshold) will catch the
+    /// mesh up to wherever the camera ends up, same simplification as
+    /// `evaluateAndAutosave`'s known-not-generation-tracked async race.
+    private func retessellate(_ shape: Shape, deflection: Double) {
+        guard !isRetessellating else { return }
+        isRetessellating = true
+        Task.detached(priority: .userInitiated) {
+            let mesh = try? shape.tessellated(deflection: deflection)
+            let edges = try? shape.edgePolylines(deflection: deflection)
+            await MainActor.run {
+                self.isRetessellating = false
+                guard let mesh, let edges else {
+                    // Never lose the user's work (SS8.1): a tessellation
+                    // failure at a new deflection shouldn't blank the view
+                    // -- keep whatever mesh/edges are already on screen.
+                    return
+                }
+                self.mesh = mesh
+                self.edges = edges
+            }
+        }
+    }
+
+    /// Called from the renderer (via `Renderer.onDistanceChanged`, forwarded
+    /// through `MetalView`) whenever the camera has moved enough to warrant
+    /// a different deflection (cad-app-design.md SS6.2 "adaptive
+    /// deflection" -- re-tessellate on significant zoom so curves stay
+    /// smooth when zoomed into a fillet). Deflection scales with distance:
+    /// zoomed out tolerates coarser (cheaper) triangulation, zoomed in
+    /// needs finer. Clamped to a sane range and only actually
+    /// re-tessellates on a >=20% relative change, so small camera nudges
+    /// don't thrash the kernel.
+    func updateAdaptiveTessellation(cameraDistance: Float) {
+        let deflection = Double(min(max(cameraDistance * 0.0015, 0.02), 0.5))
+        guard abs(deflection - currentDeflection) / currentDeflection > 0.2 else { return }
+        currentDeflection = deflection
+        guard let currentShape else { return }
+        retessellate(currentShape, deflection: deflection)
+    }
+
+    func handlePick(_ pick: PickResult?) {
+        switch pick {
+        case .face(let index): selectionLabel = "Face \(index)"
+        case .edge(let index): selectionLabel = "Edge \(index)"
+        case nil: selectionLabel = nil
         }
     }
 
