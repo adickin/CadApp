@@ -291,7 +291,7 @@ committed operation.
 
 Gate closed — Phase 3 can start.
 
-## Phase 3 — Renderer completion (= M3, in full) — STATUS: implemented, pending on-device validation
+## Phase 3 — Renderer completion (= M3, in full) — STATUS: implemented
 
 ID-buffer picking (offscreen R32Uint target), wide-line edge rendering
 (vertex-shader quad expansion, not triangle boundaries — §6.1), pulled edge
@@ -365,22 +365,31 @@ zoom, silhouette edges, hover highlight (M2+ iPads).
    buffers, and the hand-verified Swift/Metal struct layouts are all
    correct, not just compiling.
 
-**What "on-device validation" still means here**, since picking/hover feel
-is explicitly *manual only* per this phase's own testing note below and
-nothing here has been touched by a finger or a Pencil yet:
+- [x] *Manual, on an actual device:* accepted by Adam (2026-08-24) — built,
+  installed, and launched on his physical iPhone 14 Pro (via `devicectl`,
+  same device as Phase 1/2). "Yep, worked as far as I can tell."
 
-- [ ] Tap-select a face/edge at several zoom levels on a physical device.
-- [ ] Confirm hover-before-commit highlighting per §7.3 on an iPad whose
-  Pencil supports `UIHoverGestureRecognizer`.
-- [ ] Confirm curves stay smooth (adaptive tessellation) when zoomed into
-  the fillet, and that the fillet's wide-line edges don't z-fight or
-  flicker against the surface.
-- [ ] Judge whether the rim-shading silhouette effect (item 5 above) actually
-  reads as an outline on a real screen, not just in a simulator screenshot.
+**Still genuinely open, not just unblocking-but-unresolved per Adam's call**
+(same pattern as Phase 1's gate — closing isn't the same as every checklist
+item being struck off):
 
-Gate stays open until Adam runs that checklist on a physical device — picking
-accuracy and hover feel don't automate, same as every other phase's
-Pencil/touch-driven work.
+- [ ] **Hover-before-commit (§7.3) is untested.** The iPhone 14 Pro has no
+  Apple Pencil support at all, so `UIHoverGestureRecognizer` has never
+  fired against this build — only tap-select has actually been exercised.
+  This is the item that matters most, since §7.3 calls hover "the real
+  unlock" and it's iPad+Pencil-only by construction. Needs an iPad Pro/Air
+  with a hover-capable Pencil specifically, not just "a device."
+- [ ] No iPad testing at all yet (same gap Phase 1/2 left open) — picking
+  at iPad screen density/aspect, and the wide-line/rim-shading readability
+  call, haven't been judged on the flagship target.
+- [ ] Whether the rim-shading silhouette effect reads as an outline (vs.
+  just shading) on a real curved surface wasn't specifically called out in
+  Adam's confirmation — the box he tested has fillets but no large smooth
+  face where this would be obvious.
+
+Gate closed — Phase 4 can start. The items above carry forward as real
+follow-ups, ideally picked up once Phase 4 puts an iPad+Pencil session in
+front of this anyway.
 
 ## Phase 4 — Sketching (= M4, in full)
 

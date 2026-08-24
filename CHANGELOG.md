@@ -5,6 +5,20 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 3 validation gate closed
+
+### Decided
+- **Phase 3 validation gate: closed.** Manual: Adam built, installed, and
+  launched on his physical iPhone 14 Pro (via `devicectl`). "Yep, worked as
+  far as I can tell." Phase 4 is unblocked.
+- **Still genuinely open** (not resolved, just not blocking): hover-before-
+  commit (§7.3) has never actually fired, since the iPhone 14 Pro has no
+  Apple Pencil — only tap-select has been exercised on device. No iPad
+  testing at all yet. And whether the rim-shading silhouette effect reads
+  as an outline (vs. just shading) on a real curved surface hasn't been
+  specifically judged. See ROADMAP.md's Phase 3 section for the carried-
+  forward checklist.
+
 ## [Unreleased] — Phase 3: Renderer completion
 
 ### Added
