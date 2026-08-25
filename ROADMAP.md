@@ -391,7 +391,7 @@ Gate closed — Phase 4 can start. The items above carry forward as real
 follow-ups, ideally picked up once Phase 4 puts an iPad+Pencil session in
 front of this anyway.
 
-## Phase 4 — Sketching (= M4, in full)
+## Phase 4 — Sketching (= M4, in full) — STATUS: implemented, pending on-device validation
 
 planegcs vendored as a second submodule at `Vendor/planegcs` (added here, not
 in Phase 0 — no need to carry it through the tracer bullet). Sketch entities
@@ -414,15 +414,166 @@ problem, not a correctness problem, and feel problems don't converge on a
 schedule. The finger-only fallback makes this bigger than the original
 estimate; budget accordingly rather than squeezing it into the same window.
 
-*Automated:* planegcs constraint-solve unit tests (known input → expected
-solved positions) run headless. *Manual:* inference-feel checklist per
-entity type, on-device with an actual Pencil — this cannot be judged in a
-simulator — **plus** a separate finger-only checklist on an iPhone (or a
-Pencil-less iPad): does the tool-mode switch feel discoverable, does
-two-finger navigation stay usable mid-sketch, is selection precision
-tolerable without hover. Also where Phase 4's manual testing should settle
-the open "smallest supported iPhone" question (design doc §15 #7) — try it
-on the smallest current iPhone available, not just whatever's at hand.
+1. [x] **Vendor planegcs, no Boost needed.** `Vendor/planegcs` (submodule,
+   Salusoft89's standalone extraction of FreeCAD's solver, pinned at
+   `1.2.0`) + `Vendor/eigen` (submodule, pinned at `5.0.1`, header-only).
+   `LibsModule`'s 5 real solver `.cpp` files (`GCS`/`Geo`/`Constraints`/
+   `SubSystem`/`qp_eq`) compile natively with no CMake — `Vendor/build-planegcs.sh`
+   invokes `clang++` directly per platform/arch, same 3-slice xcframework
+   pattern as `build-occt.sh`. Grepping the actual compiled sources (not the
+   WASM `bindings.cpp`, which isn't compiled) found real Boost usage was
+   just 2 algorithms in `GCS.cpp` (a bipartite-graph connected-components
+   partitioning step) plus one dead include — both covered by small
+   hand-written shims in `Vendor/planegcs-shim` (a union-find-backed
+   `boost::connected_components`/`adjacency_list`, a native `Console.h`
+   replacing the Emscripten original) rather than vendoring Boost itself.
+   Xcode's SwiftPM package integration doesn't reliably honor a target's
+   `unsafeFlags -I` cxxSettings the way plain `swift build` does (found via
+   `xcodebuild` failing on a header plain `swift test` compiled fine) — the
+   shim/Eigen/FreeCAD-macro headers are bundled straight into
+   `planegcs.xcframework`'s own `Headers/`, same auto-propagation path OCCT's
+   headers already use, not left to the fallback flag.
+2. [x] **CSketchBridge: a second kernel-bridge target, same conventions as
+   COCCTBridge.** `Packages/CadKernel/Sources/CSketchBridge` — opaque
+   `KSketchSystem*`, `KSketchResult` fallible-transaction struct, a
+   `KPointRef`/`KRadiusEntityRef` tagged-union addressing scheme so a
+   constraint can reference a free point, a line's endpoint, a circle/arc's
+   center, or (since planegcs computes an arc's start/end via its own
+   ArcRules constraint rather than storing them as independent unknowns) an
+   arc's derived start/end, uniformly. `GCS::System`'s raw `double*` unknowns
+   live in a `std::deque<double>` (stable across growth, unlike
+   `std::vector`) with a real/driving-vs-constant distinction that mattered:
+   a driving constraint's *target* value (radius/distance/angle) must stay a
+   fixed constant, not another free unknown — the first cut wired it into
+   `declareUnknowns` by mistake and the solver "satisfied" e.g. `radius = 8`
+   by moving the target itself down to the geometry's existing radius
+   instead of the other way around (silent, no error, wrong answer; caught
+   by `SketchSolverTests`, not inspection).
+3. [x] **Real `Sketch`/`SketchSolver`/`SketchInference` replacing the Phase
+   1 placeholder.** `Sketch` (SS5.1's line/circle/arc — parametric only; an
+   arc doesn't store its own start/end, see `SketchEntity.arc`'s doc
+   comment) plus `SketchConstraint`'s SS5.3 v1 set (concentric has no
+   dedicated planegcs class — it's `.coincident` on two centers).
+   `SketchConstructionHelpers.rectangle` builds SS5.1's "four constrained
+   lines." `SketchSolver.solve` builds a `KSketchSystem` from a `Sketch` and
+   reads solved positions/radii/angles back into a `SolvedSketch`.
+   `SketchInference` (SS5.4's four rules) is pure geometry over solved
+   positions, no planegcs/OCCT involved, headlessly testable against
+   fixed-position fixtures independent of the solver.
+4. [x] **Evaluator wiring: extrude/revolve are real.** New
+   `KernelBridge` functions (`k_make_face_from_profile`/`k_extrude_face`/
+   `k_revolve_face`) turn a solved sketch profile into an OCCT face/solid.
+   `SketchProfileBuilder` chains a sketch's unordered entities into one
+   ordered closed loop by matching *solved* endpoint positions (not just
+   shared `SketchPointID`s) — the same mechanism correctly handles an arc
+   whose endpoint was tied to a line via an inferred constraint rather than
+   literal ID sharing. `.extrude` builds in the sketch's own local plane
+   (symmetric direction = shift back half the distance, then extrude the
+   full distance) and places the result via the existing
+   `Matrix4.placement(origin:datum:)` + `k_transform_shape` path, same as
+   box/cylinder; `.revolve` places the face onto its datum *first* (its axis
+   is a separate world-space input, not expressible in the sketch's local
+   frame) and revolves directly, no further transform. `AxisRef.datum`
+   resolves to that datum's own origin/xAxis as a documented v1 default (no
+   construction-line UX to pick a different one from).
+5. [x] **App: interactive sketch tool + finger-only fallback, both wired
+   through the real solver/evaluator.** `AppModel`'s `ToolMode`
+   (line/rectangle/circle — arc has no interactive tool yet, see below)
+   drives a start→drag→end stroke that commits an entity, runs
+   `SketchInference` against the sketch-so-far, auto-accepts every match,
+   and re-solves (SS5.4's "commit on lift," simplified — no ghosted-glyph
+   accept/reject gesture yet, see follow-ups). `MetalView` adds
+   `SketchCapableMTKView`, a raw-`UITouch` (`touchesBegan/Moved/Ended/Cancelled`,
+   `coalescedTouches`, `preciseLocation(in:)`) overlay separate from the
+   existing gesture recognizers — a Pencil touch always wins (SS7.1); a
+   single finger touch drives sketching only while it's the sole active
+   touch, so a second finger joining hands off to camera gestures instead of
+   being misread as part of the stroke. SS7.6's fallback: the 1-finger orbit
+   pan recognizer is disabled while a tool is active, a new 2-finger
+   `UIRotationGestureRecognizer` takes over orbit, 2-finger pan/pinch are
+   unchanged — `Camera.orbit/pan/zoom` themselves are untouched, only which
+   gesture drives which flips (`gestureRecognizer(_:shouldReceive:)`
+   excludes Pencil touches from every camera-driving recognizer). A sketch's
+   world-space touch point comes from a new `MathUtils.unprojectRay` +
+   ray/plane intersection against `Datum.localCoordinates(of:)`. An extruded
+   sketch becomes a second, independent document root
+   (`AppModel.extrudeNodeID`) displayed *instead of* the box+fillet chain
+   while present — "Clear Extrusion" switches back; undo/redo already picks
+   this up for free since it goes through the same `DocumentHistory` as
+   every other edit.
+6. [x] **Rendering: sketch strokes reuse the wide-line edge pipeline.**
+   `Renderer.update(sketchPolylines:)` feeds solved (and, mid-drag, a
+   cheap solve-free preview) sketch geometry through the exact
+   `vertex_edge`/`fragment_edge` pipeline B-Rep edges already use — a new
+   `Uniforms.isSketch` flag just tints them (blue) and keeps them out of the
+   ID-buffer picking space rather than needing a second GPU pipeline.
+7. [x] **Compiles and runs.** `swift test` stays green (58/58, headless,
+   macOS) — all of #1–4 above plus `DatumTests`' new
+   `localCoordinates(of:)`/`worldPoint(from:)` round-trip. Built for the
+   iPad Pro 11" (M4) simulator via `xcodebuild`; installed and launched —
+   the existing box+fillet demo renders with no regression and the new
+   "Sketch" panel is present. No touch-injection tooling was available to
+   drive an actual draw-a-rectangle-and-extrude pass through the simulator
+   from this environment, so that's still owed as a real on-device/simulator
+   interaction check, not just a build+launch smoke test.
+
+**Scoped down from the original description above, explicitly, not silently:**
+- **No interactive arc tool.** `SketchEntity.arc`, `SketchSolver`,
+  `SketchInference`'s tangent rule, and `SketchProfileBuilder`'s arc-chaining
+  (including edge-reversal for a loop traversed opposite an arc's own CCW
+  sweep) are all implemented and tested — only the drag-to-draw UI gesture
+  for creating one interactively is missing. A 3-point (center/start/end)
+  gesture needs on-device feel-tuning to get right, same reasoning as the
+  rest of this phase's feel work.
+- **No ghosted-glyph accept/reject.** Inference hints auto-commit on stroke
+  lift instead of showing a rejectable glyph (shake-to-reject isn't wired
+  either). The data model (`InferredConstraint.glyphLocation`) already
+  carries what a glyph UI would need.
+- **`predictedTouches` unused.** v1 doesn't render a predicted ink trail
+  (nothing to hide latency for, since strokes commit on lift rather than
+  drawing live), so there was nothing to feed it into yet.
+- **No sketch entity picking.** Sketch strokes render but don't participate
+  in `Renderer`'s ID-buffer picking — editing an existing constraint/entity
+  is Phase 5 "full operations" scope, same as how B-Rep face/edge picking
+  isn't wired to a document mutation yet either.
+
+*Automated:* planegcs constraint-solve unit tests (`SketchSolverTests`:
+known input → expected solved positions, including an unsatisfiable-
+constraints failure case) run headless, alongside `SketchInferenceTests`
+(all 4 rules, positive and just-outside-tolerance negative cases),
+`SketchProfileBuilder`/extrude/revolve golden-shape tests
+(`EvaluatorTests`/`KernelBridgeTests`), and `DatumTests`. *Manual, still
+owed:* inference-feel checklist per entity type, on-device with an actual
+Pencil — this cannot be judged in a simulator — **plus** a separate
+finger-only checklist on an iPhone (or a Pencil-less iPad): does the
+tool-mode switch feel discoverable, does two-finger navigation stay usable
+mid-sketch, is selection precision tolerable without hover. Also where
+Phase 4's manual testing should settle the open "smallest supported
+iPhone" question (design doc §15 #7) — try it on the smallest current
+iPhone available, not just whatever's at hand.
+
+**Still genuinely open, not just unblocking-but-unresolved per the pattern
+Phases 1–3 set** (closing the gate isn't the same as every checklist item
+being struck off):
+
+- [ ] **Every bit of inference/finger-fallback feel is completely
+  untested on a real device.** This is the item that matters most — the
+  roadmap called this out in advance as "a feel problem, not a correctness
+  problem," and nothing here changes that; only hands and a Pencil can
+  judge it.
+- [ ] No iPad-with-Pencil testing at all yet (same gap Phases 1–3 left
+  open) — hover-before-commit (§7.3) still has never fired against real
+  sketch geometry either.
+- [ ] The "smallest supported iPhone" question (§15 #7) is still open.
+- [ ] The interactive arc tool, ghosted-glyph reject gesture, and
+  `predictedTouches` gaps above are real scope trims, not polish — worth
+  scheduling explicitly rather than assuming they'll get picked up
+  incidentally.
+
+Gate does not close on this pass — Phase 5 should not start until the
+manual checklist above actually happens, same as ROADMAP.md's standing
+policy that closing a phase's implementation and closing its validation
+gate are two different, separately-recorded events.
 
 ## Phase 5 — Full operations & failure UX (= M5 + §8, in full)
 

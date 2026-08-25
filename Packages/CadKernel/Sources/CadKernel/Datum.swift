@@ -21,6 +21,31 @@ public struct Datum: Codable, Equatable, Sendable {
     }
 
     public var normal: Vector3 { xAxis.cross(yAxis).normalized }
+
+    /// Projects a 3D world point onto this datum's plane and expresses it
+    /// in the plane's own local (u, v) coordinates -- ROADMAP.md Phase 4:
+    /// the App layer un-projects a screen touch onto a sketch's datum plane
+    /// in world space, then needs this to turn it into a `Point2` for
+    /// `Sketch.points`.
+    public func localCoordinates(of point: Point3) -> Point2 {
+        let x = xAxis.normalized
+        let y = yAxis.normalized
+        let relative = Vector3(x: point.x - origin.x, y: point.y - origin.y, z: point.z - origin.z)
+        return Point2(x: relative.dot(x), y: relative.dot(y))
+    }
+
+    /// Inverse of `localCoordinates(of:)` -- turns a sketch-plane-local
+    /// point back into 3D world space, for rendering solved sketch
+    /// geometry alongside the 3D model.
+    public func worldPoint(from local: Point2) -> Point3 {
+        let x = xAxis.normalized
+        let y = yAxis.normalized
+        return Point3(
+            x: origin.x + x.x * local.x + y.x * local.y,
+            y: origin.y + x.y * local.x + y.y * local.y,
+            z: origin.z + x.z * local.x + y.z * local.y
+        )
+    }
 }
 
 /// Fixed, built-in world-plane datums. Per design doc SS15 open question 5

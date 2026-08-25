@@ -37,6 +37,9 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -47,8 +50,14 @@
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Tool.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <GC_MakeCircle.hxx>
 #include <Geom2d_Curve.hxx>
+#include <Geom_Circle.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
@@ -69,7 +78,9 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
 #include <gp_GTrsf.hxx>
 #include <gp_Pnt.hxx>
@@ -981,6 +992,189 @@ void k_free_edge_polylines(KEdgePolylinesOut* out) {
     out->polylineEdgeIndex = nullptr;
     out->pointCount = 0;
     out->polylineCount = 0;
+}
+
+KResult k_make_face_from_profile(const KProfileSegment* segments, uint32_t count, KShape** outFace) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outFace = nullptr;
+
+    if (segments == nullptr || count == 0) {
+        setError(result, "k_make_face_from_profile: no segments given");
+        return result;
+    }
+
+    try {
+        if (count == 1 && segments[0].kind == K_PROFILE_CIRCLE) {
+            const KProfileSegment& seg = segments[0];
+            gp_Ax2 axis(gp_Pnt(seg.centerX, seg.centerY, 0), gp_Dir(0, 0, 1));
+            GC_MakeCircle mkCircle(gp_Circ(axis, seg.radius));
+            if (!mkCircle.IsDone()) {
+                setError(result, "k_make_face_from_profile: degenerate circle");
+                return result;
+            }
+            TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(mkCircle.Value());
+            BRepBuilderAPI_MakeWire mkWire(edge);
+            if (!mkWire.IsDone()) {
+                setError(result, "k_make_face_from_profile: circle wire construction failed");
+                return result;
+            }
+            BRepBuilderAPI_MakeFace mkFace(mkWire.Wire(), true);
+            if (!mkFace.IsDone()) {
+                setError(result, "k_make_face_from_profile: circle face construction failed");
+                return result;
+            }
+            *outFace = new KShape{mkFace.Shape()};
+            result.ok = true;
+            return result;
+        }
+
+        BRepBuilderAPI_MakeWire mkWire;
+        for (uint32_t i = 0; i < count; ++i) {
+            const KProfileSegment& seg = segments[i];
+            switch (seg.kind) {
+            case K_PROFILE_LINE: {
+                gp_Pnt p1(seg.p1x, seg.p1y, 0);
+                gp_Pnt p2(seg.p2x, seg.p2y, 0);
+                if (p1.Distance(p2) < 1e-9) {
+                    setError(result, "k_make_face_from_profile: degenerate line segment");
+                    return result;
+                }
+                mkWire.Add(BRepBuilderAPI_MakeEdge(p1, p2));
+                break;
+            }
+            case K_PROFILE_ARC: {
+                gp_Ax2 axis(gp_Pnt(seg.centerX, seg.centerY, 0), gp_Dir(0, 0, 1));
+                gp_Circ circ(axis, seg.radius);
+                // `true` (sense): CCW from startAngle to endAngle, matching
+                // planegcs's own "arcs assumed to be walked counterclockwise"
+                // convention (Geo.h's DeriVector2::CalculateNormal doc).
+                GC_MakeArcOfCircle mkArc(circ, seg.startAngle, seg.endAngle, true);
+                if (!mkArc.IsDone()) {
+                    setError(result, "k_make_face_from_profile: degenerate arc segment");
+                    return result;
+                }
+                TopoDS_Edge arcEdge = BRepBuilderAPI_MakeEdge(mkArc.Value());
+                if (seg.reversed) {
+                    arcEdge.Reverse();
+                }
+                mkWire.Add(arcEdge);
+                break;
+            }
+            case K_PROFILE_CIRCLE:
+                setError(result, "k_make_face_from_profile: a circle segment must be the only segment");
+                return result;
+            }
+            if (!mkWire.IsDone()) {
+                setError(result, "k_make_face_from_profile: wire construction failed -- profile may not be a single connected loop (consecutive segments must share endpoints)");
+                return result;
+            }
+        }
+
+        BRepBuilderAPI_MakeFace mkFace(mkWire.Wire(), true);
+        if (!mkFace.IsDone()) {
+            setError(result, "k_make_face_from_profile: face construction failed -- profile may be open or self-intersecting");
+            return result;
+        }
+
+        TopoDS_Shape face = mkFace.Shape();
+        BRepCheck_Analyzer analyzer(face);
+        if (!analyzer.IsValid()) {
+            setError(result, "k_make_face_from_profile: result failed BRepCheck_Analyzer validation");
+            return result;
+        }
+
+        *outFace = new KShape{face};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_extrude_face(const KShape* face, double dx, double dy, double dz, KShape** outShape) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outShape = nullptr;
+
+    if (face == nullptr) {
+        setError(result, "k_extrude_face: face is null");
+        return result;
+    }
+
+    try {
+        gp_Vec direction(dx, dy, dz);
+        if (direction.Magnitude() < 1e-12) {
+            setError(result, "k_extrude_face: zero extrude vector");
+            return result;
+        }
+
+        BRepPrimAPI_MakePrism mkPrism(face->shape, direction);
+        mkPrism.Build();
+        if (!mkPrism.IsDone()) {
+            setError(result, "extrude did not complete (IsDone() == false)");
+            return result;
+        }
+
+        TopoDS_Shape extruded = mkPrism.Shape();
+        BRepCheck_Analyzer analyzer(extruded);
+        if (!analyzer.IsValid()) {
+            setError(result, "extrude result failed BRepCheck_Analyzer validation");
+            return result;
+        }
+
+        *outShape = new KShape{extruded};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_revolve_face(const KShape* face,
+                        double axisOx, double axisOy, double axisOz,
+                        double axisDx, double axisDy, double axisDz,
+                        double angleDegrees, KShape** outShape) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outShape = nullptr;
+
+    if (face == nullptr) {
+        setError(result, "k_revolve_face: face is null");
+        return result;
+    }
+
+    try {
+        gp_Vec axisDir(axisDx, axisDy, axisDz);
+        if (axisDir.Magnitude() < 1e-12) {
+            setError(result, "k_revolve_face: zero axis direction");
+            return result;
+        }
+        gp_Ax1 axis(gp_Pnt(axisOx, axisOy, axisOz), gp_Dir(axisDir));
+
+        BRepPrimAPI_MakeRevol mkRevol(face->shape, axis, angleDegrees * M_PI / 180.0);
+        mkRevol.Build();
+        if (!mkRevol.IsDone()) {
+            setError(result, "revolve did not complete (IsDone() == false)");
+            return result;
+        }
+
+        TopoDS_Shape revolved = mkRevol.Shape();
+        BRepCheck_Analyzer analyzer(revolved);
+        if (!analyzer.IsValid()) {
+            setError(result, "revolve result failed BRepCheck_Analyzer validation");
+            return result;
+        }
+
+        *outShape = new KShape{revolved};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
 }
 
 KResult k_export_step(const KShape* shape, const char* path) {

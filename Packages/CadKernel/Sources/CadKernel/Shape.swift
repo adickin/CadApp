@@ -162,6 +162,52 @@ public final class Shape {
         return EdgePolylines(copying: out)
     }
 
+    /// A planar face built from a solved sketch profile (ROADMAP.md Phase
+    /// 4), in the sketch's own local plane coordinates (z implicitly 0) --
+    /// placement onto the sketch's actual `Datum` happens separately via
+    /// `transformed(by:)`, same as box/cylinder.
+    public static func face(fromProfile profile: [ProfileSegment]) throws -> Shape {
+        var outHandle: OpaquePointer?
+        let segments = profile.map { $0.kSegment }
+        let result = segments.withUnsafeBufferPointer { buffer in
+            k_make_face_from_profile(buffer.baseAddress, UInt32(buffer.count), &outHandle)
+        }
+        try check(result)
+        guard let outHandle else {
+            throw KernelError(message: "k_make_face_from_profile reported success but returned no shape")
+        }
+        return Shape(handle: outHandle)
+    }
+
+    /// Extrudes this (planar) shape along `direction` (need not be unit
+    /// length -- its magnitude is the extrude distance).
+    public func extruded(by direction: Vector3) throws -> Shape {
+        var outHandle: OpaquePointer?
+        let result = k_extrude_face(handle, direction.x, direction.y, direction.z, &outHandle)
+        try check(result)
+        guard let outHandle else {
+            throw KernelError(message: "k_extrude_face reported success but returned no shape")
+        }
+        return Shape(handle: outHandle)
+    }
+
+    /// Revolves this (planar) shape about the axis through `axisOrigin`
+    /// along `axisDirection`, by `angleDegrees`.
+    public func revolved(axisOrigin: Point3, axisDirection: Vector3, angleDegrees: Double) throws -> Shape {
+        var outHandle: OpaquePointer?
+        let result = k_revolve_face(
+            handle,
+            axisOrigin.x, axisOrigin.y, axisOrigin.z,
+            axisDirection.x, axisDirection.y, axisDirection.z,
+            angleDegrees, &outHandle
+        )
+        try check(result)
+        guard let outHandle else {
+            throw KernelError(message: "k_revolve_face reported success but returned no shape")
+        }
+        return Shape(handle: outHandle)
+    }
+
     public func exportSTEP(to path: String) throws {
         try check(k_export_step(handle, path))
     }
@@ -185,6 +231,47 @@ extension BooleanOp {
         case .subtract: return K_BOOLEAN_SUBTRACT
         case .intersect: return K_BOOLEAN_INTERSECT
         }
+    }
+}
+
+/// Swift-facing mirror of `KProfileSegment` (Shape.face(fromProfile:)) --
+/// one line/arc segment of a closed sketch profile, or a lone circle.
+/// Built by `Evaluator` from a `SolvedSketch`, not stored on `Sketch`
+/// itself (SS5's sketch layer is kernel-independent; this type is the
+/// kernel-facing translation of one).
+public enum ProfileSegment: Sendable {
+    case line(p1: Point2, p2: Point2)
+    /// `reversed`: traverse the arc from `endAngle` to `startAngle` instead
+    /// of `startAngle` to `endAngle` -- needed when `SketchProfileBuilder`
+    /// chains this arc into a loop in the opposite direction from its own
+    /// solved CCW sweep. The underlying physical curve is unchanged (same
+    /// center/radius/angle span); only which endpoint the wire treats as
+    /// "first" flips (implemented as an edge `.Reversed()` in the bridge,
+    /// not by renegotiating the angles -- swapping startAngle/endAngle
+    /// numerically would trace the *complementary* arc instead, per
+    /// GC_MakeArcOfCircle's angle-pair contract).
+    case arc(center: Point2, radius: Double, startAngle: Double, endAngle: Double, reversed: Bool = false)
+    case circle(center: Point2, radius: Double)
+
+    var kSegment: KProfileSegment {
+        var seg = KProfileSegment()
+        switch self {
+        case .line(let p1, let p2):
+            seg.kind = K_PROFILE_LINE
+            seg.p1x = p1.x; seg.p1y = p1.y
+            seg.p2x = p2.x; seg.p2y = p2.y
+        case .arc(let center, let radius, let startAngle, let endAngle, let reversed):
+            seg.kind = K_PROFILE_ARC
+            seg.centerX = center.x; seg.centerY = center.y
+            seg.radius = radius
+            seg.startAngle = startAngle; seg.endAngle = endAngle
+            seg.reversed = reversed
+        case .circle(let center, let radius):
+            seg.kind = K_PROFILE_CIRCLE
+            seg.centerX = center.x; seg.centerY = center.y
+            seg.radius = radius
+        }
+        return seg
     }
 }
 

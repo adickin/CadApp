@@ -180,6 +180,47 @@ KResult k_edge_polylines(const KShape* shape, double deflection, KEdgePolylinesO
 /// k_edge_polylines. Does not free `out` itself.
 void k_free_edge_polylines(KEdgePolylinesOut* out);
 
+/// ROADMAP.md Phase 4: turns a *solved* sketch profile (already-resolved 2D
+/// positions from SketchSolver, in the sketch's own local plane, z
+/// implicitly 0) into a planar OCCT face -- the bridge between the
+/// kernel-independent Sketch/planegcs layer (SS5) and the kernel layer
+/// (SS4). Placement onto the sketch's actual `Datum` happens afterward via
+/// k_transform_shape, same as box/cylinder (Evaluator.swift's
+/// `.placement(origin:datum:)`), not here.
+typedef enum {
+    K_PROFILE_LINE = 0,
+    K_PROFILE_ARC = 1,
+    K_PROFILE_CIRCLE = 2,
+} KProfileSegmentKind;
+
+typedef struct {
+    KProfileSegmentKind kind;
+    double p1x, p1y; // LINE only: start point
+    double p2x, p2y; // LINE only: end point
+    double centerX, centerY; // ARC/CIRCLE only: center
+    double radius;           // ARC/CIRCLE only
+    double startAngle, endAngle; // ARC only, radians, CCW from local +X -- same convention as planegcs's GCS::Arc
+    bool reversed;                // ARC only: traverse endAngle->startAngle (same physical arc, opposite wire direction)
+} KProfileSegment;
+
+/// Builds a planar face from a closed profile: either a sequence of
+/// K_PROFILE_LINE/K_PROFILE_ARC segments forming one closed,
+/// non-self-intersecting loop (consecutive segments must share endpoints),
+/// or a single K_PROFILE_CIRCLE segment on its own. Fails (via KResult) for
+/// an open or self-intersecting profile, same as any other fallible
+/// transaction (cad-app-design.md SS4.4).
+KResult k_make_face_from_profile(const KProfileSegment* segments, uint32_t count, KShape** outFace);
+
+/// Extrudes a planar face along (dx,dy,dz).
+KResult k_extrude_face(const KShape* face, double dx, double dy, double dz, KShape** outShape);
+
+/// Revolves a planar face about the axis through (axisOx,axisOy,axisOz)
+/// along direction (axisDx,axisDy,axisDz) by angleDegrees.
+KResult k_revolve_face(const KShape* face,
+                        double axisOx, double axisOy, double axisOz,
+                        double axisDx, double axisDy, double axisDz,
+                        double angleDegrees, KShape** outShape);
+
 /// Writes `shape` to `path` as STEP AP242. cad-app-design.md SS9: this is a
 /// dumb solid (exact geometry, no feature history) -- expected and correct.
 KResult k_export_step(const KShape* shape, const char* path);

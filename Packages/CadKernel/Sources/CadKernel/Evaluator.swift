@@ -1,6 +1,7 @@
 public enum EvaluationError: Error, CustomStringConvertible, Sendable {
     case missingNode(NodeID)
     case missingDatum(DatumID)
+    case missingSketch(SketchID)
     case notYetImplemented(String)
     case cycleDetected(NodeID)
     /// Wraps a real kernel-side failure (e.g. `KernelError` from an OCCT
@@ -14,6 +15,8 @@ public enum EvaluationError: Error, CustomStringConvertible, Sendable {
             return "document has no node with id \(id.uuid.uuidString)"
         case .missingDatum(let id):
             return "document has no datum with id \(id.uuid.uuidString)"
+        case .missingSketch(let id):
+            return "document has no sketch with id \(id.uuid.uuidString)"
         case .notYetImplemented(let what):
             return "\(what) isn't implemented yet"
         case .cycleDetected(let id):
@@ -159,11 +162,52 @@ private func evaluateOperation(
     case .cylinder(let base, let axis, let radius, let height):
         return try Shape.cylinder(base: base, axis: axis, radius: radius, height: height)
 
-    case .extrude:
-        throw EvaluationError.notYetImplemented("extrude (sketches land in Phase 4)")
+    case .extrude(let sketchID, let distance, let direction):
+        guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
+        guard let datum = document.datums[sketch.datum] else { throw EvaluationError.missingDatum(sketch.datum) }
+        let profile = try SketchProfileBuilder.buildProfile(sketch: sketch, solved: try SketchSolver.solve(sketch))
+        var face = try Shape.face(fromProfile: profile)
 
-    case .revolve:
-        throw EvaluationError.notYetImplemented("revolve (sketches land in Phase 4)")
+        // Extrude direction is local +Z (the sketch plane's own normal
+        // before datum placement) -- placement happens afterward via
+        // k_transform_shape, same as box/cylinder, so it stays consistent
+        // under any datum's rotation.
+        let extrudeVector: Vector3
+        switch direction {
+        case .positive:
+            extrudeVector = Vector3(x: 0, y: 0, z: distance)
+        case .negative:
+            extrudeVector = Vector3(x: 0, y: 0, z: -distance)
+        case .symmetric:
+            // Centers the extrusion on the sketch plane: shift the face
+            // back by half the distance first, then extrude the full
+            // distance forward.
+            face = try face.transformed(by: Matrix4(m: [
+                1, 0, 0, 0,
+                0, 1, 0, 0,
+                0, 0, 1, -distance / 2,
+                0, 0, 0, 1,
+            ]))
+            extrudeVector = Vector3(x: 0, y: 0, z: distance)
+        }
+
+        let extruded = try face.extruded(by: extrudeVector)
+        return try extruded.transformed(by: .placement(origin: .zero, datum: datum))
+
+    case .revolve(let sketchID, let axis, let angle):
+        guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
+        guard let datum = document.datums[sketch.datum] else { throw EvaluationError.missingDatum(sketch.datum) }
+        let profile = try SketchProfileBuilder.buildProfile(sketch: sketch, solved: try SketchSolver.solve(sketch))
+        let face = try Shape.face(fromProfile: profile)
+
+        // Unlike extrude, the revolve axis isn't expressible purely in the
+        // sketch's own local frame (AxisRef.explicit gives a 3D world-space
+        // point+direction) -- place the face onto its datum *first*, then
+        // revolve about the world-space axis directly; no further
+        // transform is needed afterward.
+        let worldFace = try face.transformed(by: .placement(origin: .zero, datum: datum))
+        let (axisOrigin, axisDirection) = try resolveAxis(axis, document: document)
+        return try worldFace.revolved(axisOrigin: axisOrigin, axisDirection: axisDirection, angleDegrees: angle)
 
     case .boolean(let op, let target, let tool):
         let targetShape = try shape(for: target)
@@ -181,5 +225,20 @@ private func evaluateOperation(
     case .transform(let node, let matrix):
         let inputShape = try shape(for: node)
         return try inputShape.transformed(by: matrix)
+    }
+}
+
+/// Resolves an `AxisRef` to a world-space origin/direction pair for
+/// `.revolve`. `.datum` has no single privileged "axis" in `Datum`'s own
+/// origin+xAxis+yAxis frame -- this uses the datum's origin and xAxis as a
+/// documented v1 default (a sketch datum's local X axis), since v1 has no
+/// construction-line UX to pick a different one from.
+private func resolveAxis(_ axis: AxisRef, document: Document) throws -> (origin: Point3, direction: Vector3) {
+    switch axis {
+    case .explicit(let origin, let direction):
+        return (origin, direction)
+    case .datum(let datumID):
+        guard let datum = document.datums[datumID] else { throw EvaluationError.missingDatum(datumID) }
+        return (datum.origin, datum.xAxis)
     }
 }

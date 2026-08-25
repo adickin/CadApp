@@ -189,4 +189,95 @@ final class KernelBridgeTests: XCTestCase {
             "expected at least one curved (many-point) polyline among the cylinder's edges"
         )
     }
+
+    // MARK: - Phase 4: profile -> face -> extrude/revolve
+
+    private func boundingBox(of mesh: Mesh) -> (min: (Float, Float, Float), max: (Float, Float, Float)) {
+        var minV = (Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude)
+        var maxV = (-Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude)
+        for i in stride(from: 0, to: mesh.vertices.count, by: 3) {
+            let (x, y, z) = (mesh.vertices[i], mesh.vertices[i + 1], mesh.vertices[i + 2])
+            minV = (min(minV.0, x), min(minV.1, y), min(minV.2, z))
+            maxV = (max(maxV.0, x), max(maxV.1, y), max(maxV.2, z))
+        }
+        return (minV, maxV)
+    }
+
+    func testRectangleProfileExtrudeMatchesEquivalentBox() throws {
+        let profile: [ProfileSegment] = [
+            .line(p1: Point2(x: 0, y: 0), p2: Point2(x: 40, y: 0)),
+            .line(p1: Point2(x: 40, y: 0), p2: Point2(x: 40, y: 30)),
+            .line(p1: Point2(x: 40, y: 30), p2: Point2(x: 0, y: 30)),
+            .line(p1: Point2(x: 0, y: 30), p2: Point2(x: 0, y: 0)),
+        ]
+        let face = try Shape.face(fromProfile: profile)
+        let extruded = try face.extruded(by: Vector3(x: 0, y: 0, z: 20))
+
+        XCTAssertEqual(extruded.edgeCount, 12, "a rectangle extrusion should have the same edge topology as a box")
+
+        let mesh = try extruded.tessellated(deflection: 0.1)
+        let box = boundingBox(of: mesh)
+        XCTAssertEqual(box.min.0, 0, accuracy: 1e-4)
+        XCTAssertEqual(box.min.1, 0, accuracy: 1e-4)
+        XCTAssertEqual(box.min.2, 0, accuracy: 1e-4)
+        XCTAssertEqual(box.max.0, 40, accuracy: 1e-4)
+        XCTAssertEqual(box.max.1, 30, accuracy: 1e-4)
+        XCTAssertEqual(box.max.2, 20, accuracy: 1e-4)
+    }
+
+    func testCircleProfileExtrudeMatchesEquivalentCylinder() throws {
+        let face = try Shape.face(fromProfile: [.circle(center: .zero, radius: 5)])
+        let extruded = try face.extruded(by: Vector3(x: 0, y: 0, z: 20))
+
+        let cylinder = try Shape.cylinder(base: .zero, axis: Vector3(x: 0, y: 0, z: 1), radius: 5, height: 20)
+
+        let extrudedBox = boundingBox(of: try extruded.tessellated(deflection: 0.05))
+        let cylinderBox = boundingBox(of: try cylinder.tessellated(deflection: 0.05))
+        XCTAssertEqual(extrudedBox.min.0, cylinderBox.min.0, accuracy: 1e-3)
+        XCTAssertEqual(extrudedBox.max.0, cylinderBox.max.0, accuracy: 1e-3)
+        XCTAssertEqual(extrudedBox.min.1, cylinderBox.min.1, accuracy: 1e-3)
+        XCTAssertEqual(extrudedBox.max.1, cylinderBox.max.1, accuracy: 1e-3)
+        XCTAssertEqual(extrudedBox.max.2, cylinderBox.max.2, accuracy: 1e-3)
+    }
+
+    func testArcProfileExtrudeSucceeds() throws {
+        // A half-disc: one straight diameter edge plus one semicircular arc.
+        let profile: [ProfileSegment] = [
+            .line(p1: Point2(x: -5, y: 0), p2: Point2(x: 5, y: 0)),
+            .arc(center: .zero, radius: 5, startAngle: 0, endAngle: .pi),
+        ]
+        let face = try Shape.face(fromProfile: profile)
+        let extruded = try face.extruded(by: Vector3(x: 0, y: 0, z: 10))
+        let mesh = try extruded.tessellated(deflection: 0.1)
+        XCTAssertGreaterThan(mesh.vertexCount, 0)
+        XCTAssertGreaterThan(mesh.triangleCount, 0)
+    }
+
+    func testOpenProfileFailsToBecomeAFace() {
+        // Three of the four sides of a rectangle -- not closed.
+        let profile: [ProfileSegment] = [
+            .line(p1: Point2(x: 0, y: 0), p2: Point2(x: 40, y: 0)),
+            .line(p1: Point2(x: 40, y: 0), p2: Point2(x: 40, y: 30)),
+            .line(p1: Point2(x: 40, y: 30), p2: Point2(x: 0, y: 30)),
+        ]
+        XCTAssertThrowsError(try Shape.face(fromProfile: profile))
+    }
+
+    func testRectangleProfileRevolveProducesValidGeometry() throws {
+        // A rectangle offset from the Z axis, revolved 360deg -- a torus-
+        // like solid (SS9's "dumb solid" case, exercised structurally).
+        let profile: [ProfileSegment] = [
+            .line(p1: Point2(x: 10, y: -5), p2: Point2(x: 20, y: -5)),
+            .line(p1: Point2(x: 20, y: -5), p2: Point2(x: 20, y: 5)),
+            .line(p1: Point2(x: 20, y: 5), p2: Point2(x: 10, y: 5)),
+            .line(p1: Point2(x: 10, y: 5), p2: Point2(x: 10, y: -5)),
+        ]
+        let face = try Shape.face(fromProfile: profile)
+        let revolved = try face.revolved(
+            axisOrigin: .zero, axisDirection: Vector3(x: 0, y: 1, z: 0), angleDegrees: 360
+        )
+        let mesh = try revolved.tessellated(deflection: 0.2)
+        XCTAssertGreaterThan(mesh.vertexCount, 0)
+        XCTAssertGreaterThan(mesh.triangleCount, 0)
+    }
 }

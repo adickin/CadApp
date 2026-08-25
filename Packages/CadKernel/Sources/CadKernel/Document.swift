@@ -33,6 +33,10 @@ public struct Vector3: Codable, Hashable, Sendable {
             z: x * other.y - y * other.x
         )
     }
+
+    public func dot(_ other: Vector3) -> Double {
+        x * other.x + y * other.y + z * other.z
+    }
 }
 
 /// A position, distinct from `Vector3` (a direction/size) -- cad-app-design.md

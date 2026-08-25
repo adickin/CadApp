@@ -10,6 +10,8 @@ struct Uniforms {
     float lineWidthPx;
     uint highlightId;    // 0 = none; otherwise a face/edge id per the
                           // encoding documented on Renderer.pickIdFlag
+    uint isSketch;        // ROADMAP.md Phase 4: tints edge-pipeline draws of
+                          // sketch strokes apart from B-Rep edges
 };
 
 // Edge ids are flagged with the top bit so the same [[color(1)]] id-buffer
@@ -150,6 +152,17 @@ vertex EdgeVertexOut vertex_edge(EdgeVertexIn in [[stage_in]],
 
 fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
                                         constant Uniforms& uniforms [[buffer(1)]]) {
+    // Sketch strokes (ROADMAP.md Phase 4): a distinct blue tint, and never
+    // written to the ID-buffer picking space (id 0 = background) -- sketch
+    // entities aren't pickable through the B-Rep face/edge picking path in
+    // v1.
+    if (uniforms.isSketch != 0) {
+        EdgeFragmentOut out;
+        out.color = float4(0.25, 0.55, 1.0, 1.0);
+        out.id = 0;
+        return out;
+    }
+
     uint encodedId = kEdgeIdFlag | (in.edgeId + 1);
     bool highlighted = (uniforms.highlightId == encodedId);
     float3 color = highlighted ? float3(1.0, 0.65, 0.15) : float3(0.05, 0.05, 0.06);

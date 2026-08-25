@@ -11,13 +11,24 @@ struct ContentView: View {
             MetalView(
                 mesh: model.mesh,
                 edges: model.edges,
+                sketchPolylines: model.sketchPolylines,
+                toolMode: model.toolMode,
+                sketchDatum: model.sketchDatum,
                 onPick: { model.handlePick($0) },
-                onCameraDistanceChanged: { model.updateAdaptiveTessellation(cameraDistance: $0) }
+                onCameraDistanceChanged: { model.updateAdaptiveTessellation(cameraDistance: $0) },
+                onSketchTouchBegan: { model.sketchTouchBegan($0) },
+                onSketchTouchMoved: { model.sketchTouchMoved($0) },
+                onSketchTouchEnded: { model.sketchTouchEnded($0) },
+                onSketchTouchCancelled: { model.sketchTouchCancelled() }
             )
             .ignoresSafeArea()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    sketchSection
+
+                    Divider()
+
                     Text("Box").font(.headline)
                     labeledField("Width (X)", value: $model.boxSize.x)
                     labeledField("Depth (Y)", value: $model.boxSize.y)
@@ -80,6 +91,48 @@ struct ContentView: View {
         )) { wrapped in
             ShareSheet(url: wrapped.url)
         }
+    }
+
+    /// ROADMAP.md Phase 4: sketch tool palette. Line/rectangle/circle drag
+    /// on the viewport (SS7.2 raw-touch/SS7.6 finger fallback, both wired
+    /// through `MetalView`'s new closures above); "Extrude" turns the
+    /// current sketch into a displayed solid (`AppModel.displayNodeID`).
+    @ViewBuilder
+    private var sketchSection: some View {
+        Text("Sketch").font(.headline)
+
+        if model.activeSketchIsPresent {
+            HStack {
+                toolButton("Line", .line)
+                toolButton("Rect", .rectangle)
+                toolButton("Circle", .circle)
+            }
+
+            HStack {
+                labeledField("Extrude distance", value: $model.extrudeDistance)
+                Button("Extrude") { model.extrudeActiveSketch() }
+            }
+
+            Button("Cancel Sketch", role: .destructive) { model.cancelSketch() }
+
+            if let sketchErrorMessage = model.sketchErrorMessage {
+                Text(sketchErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Button("New Sketch") { model.beginSketch() }
+            if model.hasExtrudedSketch {
+                Button("Clear Extrusion", role: .destructive) { model.clearExtrusion() }
+            }
+        }
+    }
+
+    private func toolButton(_ title: String, _ mode: ToolMode) -> some View {
+        Button(title) { model.selectTool(mode) }
+            .buttonStyle(.bordered)
+            .tint(model.toolMode == mode ? .accentColor : .secondary)
     }
 
     private func labeledField(_ title: String, value: Binding<Double>) -> some View {

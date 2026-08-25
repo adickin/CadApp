@@ -107,20 +107,26 @@ final class DocumentTests: XCTestCase {
         }
     }
 
-    func testExtrudeIsNotYetImplemented() async {
-        let node = Node(operation: .extrude(sketch: SketchID(), distance: 10, direction: .positive))
+    func testExtrudeOfMissingSketchFailsWithMissingSketch() async {
+        // Phase 4 (ROADMAP.md): extrude/revolve are implemented now --
+        // referencing a SketchID absent from Document.sketches is a real
+        // error (.missingSketch), not .notYetImplemented. Golden-shape
+        // extrude/revolve tests live in EvaluatorTests.swift.
+        let sketchID = SketchID()
+        let node = Node(operation: .extrude(sketch: sketchID, distance: 10, direction: .positive))
         var document = Document()
         document.add(node)
 
         let evaluator = Evaluator()
         do {
             _ = try await evaluator.evaluate(document, node: node.id)
-            XCTFail("expected .notYetImplemented to throw")
+            XCTFail("expected .missingSketch to throw")
         } catch let error as EvaluationError {
-            guard case .notYetImplemented = error else {
-                XCTFail("expected .notYetImplemented, got \(error)")
+            guard case .missingSketch(let id) = error else {
+                XCTFail("expected .missingSketch, got \(error)")
                 return
             }
+            XCTAssertEqual(id, sketchID)
         } catch {
             XCTFail("expected EvaluationError, got \(error)")
         }

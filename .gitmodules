@@ -1,3 +1,9 @@
 [submodule "Vendor/OCCT"]
 	path = Vendor/OCCT
 	url = https://github.com/Open-Cascade-SAS/OCCT.git
+[submodule "Vendor/planegcs"]
+	path = Vendor/planegcs
+	url = https://github.com/Salusoft89/planegcs.git
+[submodule "Vendor/eigen"]
+	path = Vendor/eigen
+	url = https://gitlab.com/libeigen/eigen.git

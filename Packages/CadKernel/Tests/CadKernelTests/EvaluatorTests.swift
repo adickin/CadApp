@@ -82,4 +82,132 @@ final class EvaluatorTests: XCTestCase {
 
         XCTAssertTrue(a1 === a2, "an unrelated sibling's change must not invalidate this node's cache entry")
     }
+
+    // MARK: - Phase 4: extrude/revolve golden shapes
+
+    func testExtrudeOfRectangleSketchMatchesEquivalentBox() async throws {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        SketchConstructionHelpers.rectangle(in: &sketch, corner: .zero, width: 40, height: 30)
+
+        var document = Document()
+        let sketchID = SketchID()
+        document.sketches[sketchID] = sketch
+        let node = Node(operation: .extrude(sketch: sketchID, distance: 20, direction: .positive))
+        document.add(node)
+
+        let evaluator = Evaluator()
+        let shape = try await evaluator.evaluate(document, node: node.id)
+
+        let mesh = try shape.tessellated(deflection: 0.1)
+        let boxMesh = try Shape.box(dx: 40, dy: 30, dz: 20).tessellated(deflection: 0.1)
+        XCTAssertEqual(mesh.vertexCount, boxMesh.vertexCount)
+        XCTAssertEqual(mesh.triangleCount, boxMesh.triangleCount)
+        XCTAssertEqual(shape.edgeCount, 12)
+    }
+
+    func testExtrudeOfCircleSketchMatchesEquivalentCylinder() async throws {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        let center = sketch.addPoint(.zero)
+        sketch.addEntity(.circle(center: center, radius: 5))
+
+        var document = Document()
+        let sketchID = SketchID()
+        document.sketches[sketchID] = sketch
+        let node = Node(operation: .extrude(sketch: sketchID, distance: 20, direction: .positive))
+        document.add(node)
+
+        let evaluator = Evaluator()
+        let shape = try await evaluator.evaluate(document, node: node.id)
+        let mesh = try shape.tessellated(deflection: 0.05)
+
+        // A swept-circle-profile extrude and a native BRepPrimAPI_MakeCylinder
+        // aren't guaranteed to tessellate to the exact same triangle count
+        // (different seam/parametrization) even though they're
+        // geometrically equivalent -- compare the bounding box instead.
+        var minV = (Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude)
+        var maxV = (-Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude)
+        for i in stride(from: 0, to: mesh.vertices.count, by: 3) {
+            let (x, y, z) = (mesh.vertices[i], mesh.vertices[i + 1], mesh.vertices[i + 2])
+            minV = (min(minV.0, x), min(minV.1, y), min(minV.2, z))
+            maxV = (max(maxV.0, x), max(maxV.1, y), max(maxV.2, z))
+        }
+        // Tessellation at deflection 0.05 chords the circle -- inscribed
+        // polygon vertices fall slightly inside the true radius, so the
+        // accuracy here matches the deflection tolerance, not exact geometry.
+        XCTAssertEqual(minV.0, -5, accuracy: 0.05)
+        XCTAssertEqual(maxV.0, 5, accuracy: 0.05)
+        XCTAssertEqual(minV.1, -5, accuracy: 0.05)
+        XCTAssertEqual(maxV.1, 5, accuracy: 0.05)
+        XCTAssertEqual(minV.2, 0, accuracy: 1e-3)
+        XCTAssertEqual(maxV.2, 20, accuracy: 1e-3)
+    }
+
+    func testSymmetricExtrudeCentersOnSketchPlane() async throws {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        SketchConstructionHelpers.rectangle(in: &sketch, corner: .zero, width: 10, height: 10)
+
+        var document = Document()
+        let sketchID = SketchID()
+        document.sketches[sketchID] = sketch
+        let node = Node(operation: .extrude(sketch: sketchID, distance: 20, direction: .symmetric))
+        document.add(node)
+
+        let evaluator = Evaluator()
+        let shape = try await evaluator.evaluate(document, node: node.id)
+        let mesh = try shape.tessellated(deflection: 0.1)
+
+        var minZ = Float.greatestFiniteMagnitude
+        var maxZ = -Float.greatestFiniteMagnitude
+        for i in stride(from: 0, to: mesh.vertices.count, by: 3) {
+            minZ = min(minZ, mesh.vertices[i + 2])
+            maxZ = max(maxZ, mesh.vertices[i + 2])
+        }
+        XCTAssertEqual(minZ, -10, accuracy: 1e-4)
+        XCTAssertEqual(maxZ, 10, accuracy: 1e-4)
+    }
+
+    func testRevolveOfRectangleSketchProducesValidGeometry() async throws {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        // Offset from the world Y axis, matching the revolve axis below --
+        // a ring/torus-like solid of revolution.
+        SketchConstructionHelpers.rectangle(in: &sketch, corner: Point2(x: 10, y: -5), width: 10, height: 10)
+
+        var document = Document()
+        let sketchID = SketchID()
+        document.sketches[sketchID] = sketch
+        let node = Node(operation: .revolve(
+            sketch: sketchID,
+            axis: .explicit(origin: .zero, direction: Vector3(x: 0, y: 1, z: 0)),
+            angle: 360
+        ))
+        document.add(node)
+
+        let evaluator = Evaluator()
+        let shape = try await evaluator.evaluate(document, node: node.id)
+        let mesh = try shape.tessellated(deflection: 0.2)
+        XCTAssertGreaterThan(mesh.vertexCount, 0)
+        XCTAssertGreaterThan(mesh.triangleCount, 0)
+    }
+
+    func testExtrudeOfUnclosedSketchFails() async {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        let p0 = sketch.addPoint(Point2(x: 0, y: 0))
+        let p1 = sketch.addPoint(Point2(x: 10, y: 0))
+        sketch.addEntity(.line(p1: p0, p2: p1)) // just one open edge, not a loop
+
+        var document = Document()
+        let sketchID = SketchID()
+        document.sketches[sketchID] = sketch
+        let node = Node(operation: .extrude(sketch: sketchID, distance: 10, direction: .positive))
+        document.add(node)
+
+        let evaluator = Evaluator()
+        do {
+            _ = try await evaluator.evaluate(document, node: node.id)
+            XCTFail("expected evaluation of an open profile to fail")
+        } catch {
+            // Any EvaluationError is acceptable -- the point is that it
+            // fails cleanly rather than producing garbage geometry.
+        }
+    }
 }

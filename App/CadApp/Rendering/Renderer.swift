@@ -13,6 +13,12 @@ struct Uniforms {
     var viewportSize: SIMD2<Float> // drawable size, pixels
     var lineWidthPx: Float
     var highlightId: UInt32
+    /// ROADMAP.md Phase 4: sketch strokes reuse `vertex_edge`/`fragment_edge`
+    /// wholesale (SS6's wide-line pipeline) rather than a new one -- this
+    /// just tints them apart from B-Rep edges and keeps them out of the
+    /// face/edge ID-buffer picking space (sketch entities aren't pickable
+    /// through that path in v1).
+    var isSketch: UInt32
 }
 
 /// One expanded vertex of a wide-line edge quad (cad-app-design.md SS6.2).
@@ -85,6 +91,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var edgeVertexBuffer: MTLBuffer?
     private var edgeIndexBuffer: MTLBuffer?
     private var edgeIndexCount = 0
+
+    /// Sketch strokes (ROADMAP.md Phase 4) -- separate buffer/draw call from
+    /// `edgeVertexBuffer`'s B-Rep edges, same pipeline, tinted via
+    /// `Uniforms.isSketch`. `edgeId` here is a per-entity index local to the
+    /// active sketch, not a kernel edge index -- not fed into the ID-buffer
+    /// picking space.
+    private var sketchVertexBuffer: MTLBuffer?
+    private var sketchIndexBuffer: MTLBuffer?
+    private var sketchIndexCount = 0
 
     private var idTexture: MTLTexture?
     /// Flipped to true in a completed frame's completion handler (marshaled
@@ -228,6 +243,74 @@ final class Renderer: NSObject, MTKViewDelegate {
         edgeIndexCount = indices.count
     }
 
+    /// `polylines`: each inner array is one open or closed 3D polyline
+    /// (already in world space -- callers convert from a sketch's local 2D
+    /// via `Datum.worldPoint(from:)` first). Same wide-line quad-expansion
+    /// as `update(edges:)`, just not sourced from `EdgePolylines`.
+    func update(sketchPolylines: [[SIMD3<Float>]]) {
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        for (polylineIndex, points) in sketchPolylines.enumerated() where points.count >= 2 {
+            let edgeId = UInt32(polylineIndex)
+            for i in 0..<(points.count - 1) {
+                let p0 = points[i]
+                let p1 = points[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: edgeId))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: edgeId))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: edgeId))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: edgeId))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            sketchVertexBuffer = nil
+            sketchIndexBuffer = nil
+            sketchIndexCount = 0
+            return
+        }
+        sketchVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        sketchIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        sketchIndexCount = indices.count
+    }
+
+    /// Current projection matrix, for the App layer's raw-touch-to-sketch-
+    /// plane unprojection (`unprojectRay`) and glyph screen projection
+    /// (`project`) -- both need the same matrices `draw(in:)` builds each
+    /// frame, recomputed here from the same inputs (aspect from `viewSize`)
+    /// rather than cached from the last frame, so they're correct even
+    /// before the first `draw(in:)` call.
+    private func projectionMatrix(viewSize: CGSize) -> float4x4 {
+        let aspect = Float(viewSize.width / max(viewSize.height, 1))
+        return MathUtils.perspective(fovYRadians: .pi / 4, aspect: aspect, near: 1, far: 10000)
+    }
+
+    /// World-space ray through a view-coordinate screen point (SS7.2's raw
+    /// touch input needs this to place sketch strokes on a plane).
+    func unprojectRay(at point: CGPoint, viewSize: CGSize) -> (origin: SIMD3<Float>, direction: SIMD3<Float>) {
+        MathUtils.unprojectRay(
+            screenPoint: SIMD2<Float>(Float(point.x), Float(point.y)),
+            viewSize: SIMD2<Float>(Float(viewSize.width), Float(viewSize.height)),
+            viewMatrix: camera.viewMatrix,
+            projectionMatrix: projectionMatrix(viewSize: viewSize)
+        )
+    }
+
+    /// Projects a world-space point to a view-coordinate screen point (SwiftUI
+    /// `Canvas` overlay positioning for inference glyphs), or nil if it's
+    /// behind the camera.
+    func project(_ worldPoint: SIMD3<Float>, viewSize: CGSize) -> CGPoint? {
+        let mvp = projectionMatrix(viewSize: viewSize) * camera.viewMatrix
+        let clip = mvp * SIMD4<Float>(worldPoint, 1)
+        guard clip.w > 1e-5 else { return nil }
+        let ndc = SIMD2<Float>(clip.x, clip.y) / clip.w
+        let x = (ndc.x * 0.5 + 0.5) * Float(viewSize.width)
+        let y = (1 - (ndc.y * 0.5 + 0.5)) * Float(viewSize.height)
+        return CGPoint(x: Double(x), y: Double(y))
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
@@ -276,8 +359,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
 
-        let aspect = Float(view.drawableSize.width / max(view.drawableSize.height, 1))
-        let projection = MathUtils.perspective(fovYRadians: .pi / 4, aspect: aspect, near: 1, far: 10000)
+        let projection = projectionMatrix(viewSize: view.bounds.size)
         let mvp = projection * camera.viewMatrix
         let screenScale = Float(view.drawableSize.width / max(view.bounds.width, 1))
         var uniforms = Uniforms(
@@ -285,7 +367,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             eye: SIMD4<Float>(camera.eye, 0),
             viewportSize: SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height)),
             lineWidthPx: 2.0 * screenScale,
-            highlightId: highlight?.encodedId ?? 0
+            highlightId: highlight?.encodedId ?? 0,
+            isSketch: 0
         )
 
         encoder.setDepthStencilState(depthState)
@@ -311,6 +394,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.drawIndexedPrimitives(
                 type: .triangle, indexCount: edgeIndexCount, indexType: .uint32,
                 indexBuffer: edgeIndexBuffer, indexBufferOffset: 0)
+        }
+
+        if let sketchVertexBuffer, let sketchIndexBuffer, sketchIndexCount > 0 {
+            uniforms.isSketch = 1
+            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(sketchVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: sketchIndexCount, indexType: .uint32,
+                indexBuffer: sketchIndexBuffer, indexBufferOffset: 0)
         }
 
         encoder.endEncoding()

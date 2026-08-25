@@ -5,6 +5,129 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 4: Sketching (implemented, pending on-device validation)
+
+### Added
+- `Vendor/planegcs` (submodule, Salusoft89's standalone extraction of
+  FreeCAD's planegcs solver, pinned `1.2.0`) + `Vendor/eigen` (submodule,
+  pinned `5.0.1`). `Vendor/build-planegcs.sh` compiles the 5 real solver
+  `.cpp` files directly with `clang++` (no CMake) into
+  `Vendor/planegcs.xcframework`, same 3-slice pattern as `build-occt.sh`.
+  `Vendor/planegcs-shim`: hand-written `boost::connected_components`/
+  `adjacency_list` (union-find backed) and a native `Console.h`, replacing
+  the 2 real Boost.Graph algorithms and 1 Emscripten-only header the
+  compiled sources actually use (confirmed by grep, not guessed) instead of
+  vendoring Boost itself. All of the shim/Eigen/FreeCAD-macro headers get
+  bundled into the xcframework's own `Headers/`, not left to a `swift
+  build`-only `unsafeFlags -I` fallback (see Fixed).
+- `Packages/CadKernel/Sources/CSketchBridge`: new kernel-bridge target
+  (`KSketchSystem`/`KSketchResult`, same fallible-transaction conventions as
+  `COCCTBridge`) wrapping `GCS::System` — entity/constraint construction via
+  a `KPointRef`/`KRadiusEntityRef` tagged-addressing scheme, `k_sketch_solve`
+  running `declareUnknowns`/`initSolution`/`solve`/`applySolution` in
+  sequence.
+- `Packages/CadKernel/Sources/CadKernel`: real `Sketch`/`SketchEntity`/
+  `SketchConstraint` (SS5.1/5.3) replacing the Phase 1 placeholder,
+  `SketchConstructionHelpers.rectangle`, `SketchSolver` (`Sketch` ->
+  `SolvedSketch`), `SketchInference` (SS5.4's 4 rules, pure geometry, no
+  solver/kernel involved), `SketchProfileBuilder` (chains a sketch's
+  unordered entities into one ordered closed loop by matching *solved*
+  endpoint positions). `Datum.localCoordinates(of:)`/`worldPoint(from:)`.
+- `Packages/CadKernel/Sources/COCCTBridge`: `k_make_face_from_profile`/
+  `k_extrude_face`/`k_revolve_face` — a solved sketch profile to an OCCT
+  planar face/solid. `Evaluator`'s `.extrude`/`.revolve` cases are real now
+  (were `.notYetImplemented` since Phase 1).
+- `App/CadApp`: `AppModel.ToolMode` (line/rectangle/circle) drives a raw-
+  `UITouch` sketch tool (`MetalView`'s new `SketchCapableMTKView` —
+  `coalescedTouches`, `preciseLocation(in:)`, Pencil-always-wins routing)
+  with a new 2-finger `UIRotationGestureRecognizer` taking over orbit while
+  a tool is active (SS7.6's finger-only fallback — 1-finger orbit disables,
+  2-finger pan/pinch unchanged). `MathUtils.unprojectRay`/`intersectRayPlane`
+  turn a screen touch into a sketch-plane point. `Renderer.update(sketchPolylines:)`
+  + `Uniforms.isSketch` reuse the existing wide-line edge pipeline to render
+  sketch strokes (tinted, kept out of the ID-buffer picking space). An
+  extruded sketch becomes a second document root shown instead of the
+  box+fillet chain while present (`AppModel.extrudeNodeID`/"Clear
+  Extrusion"), riding the existing `DocumentHistory` for undo/redo.
+- 26 new tests (`SketchSolverTests`, `SketchInferenceTests`, `DatumTests`,
+  plus extrude/revolve/profile cases in `EvaluatorTests`/`KernelBridgeTests`)
+  — 58/58 passing headlessly on macOS.
+
+### Decided
+- **No Boost dependency, even though planegcs's own sources `#include`
+  it.** Grepping the actual compiled sources (not the WASM `bindings.cpp`,
+  which isn't compiled) found the real usage was 2 graph algorithms plus one
+  dead include — small enough to hand-implement rather than vendor all of
+  Boost.Graph's wide transitive dependency footprint for.
+- **An arc's start/end are derived, not stored.** `SketchEntity.arc` is
+  purely parametric (center/radius/start/end angle); planegcs itself ties an
+  arc's start/end points to those via its own ArcRules constraint, so
+  storing them as independent `SketchPointID`s would just be a second place
+  for the two to drift apart. Referencing "this arc's start point" from a
+  constraint uses `SketchPointRef.arcStart`/`.arcEnd` instead of a stored ID.
+- **`SketchProfileBuilder` chains by solved position, not shared ID.**
+  Handles both a rectangle's structurally-shared corner points and an arc
+  tied to a line via an *inferred* coincident constraint (not literal ID
+  sharing) the same way, without needing to special-case which kind of
+  coincidence produced the match.
+- **Extrude builds locally then places; revolve places then builds.**
+  Extrude's direction lives in the sketch's own local plane and transforms
+  consistently under any rigid datum placement, so it builds-then-places
+  like box/cylinder already do. Revolve's axis is a separate world-space
+  input (`AxisRef`) not expressible in the sketch's local frame, so it
+  places the face onto its datum first and revolves directly in world
+  space instead.
+- **An extruded sketch replaces the box+fillet display, not adds to it.**
+  Combining multiple shapes' meshes for simultaneous display needs
+  face/edge-ID-space offsetting to avoid picking collisions — real, but
+  more machinery than this pass's actual point (proving sketch -> solve ->
+  extrude -> render end to end). `AppModel.displayNodeID` toggles instead;
+  the box+fillet chain stays live underneath, unevaluated for display,
+  so "Clear Extrusion" has something to fall back to.
+- **Scoped down from the phase's original description, explicitly:** no
+  interactive arc-drawing tool (the arc *type* is fully implemented/tested
+  end to end, just not its drag-to-draw UI gesture), no ghosted-glyph
+  accept/reject (inference auto-commits on lift instead), `predictedTouches`
+  unused (nothing renders a live ink trail to hide latency for yet), sketch
+  entities aren't part of ID-buffer picking. See ROADMAP.md's Phase 4
+  section for the full list and reasoning.
+
+### Fixed (found by tests/build, not by inspection)
+- **A driving constraint's target value was wired into `declareUnknowns` as
+  a free unknown instead of a fixed constant.** `addConstraintCircleRadius`
+  etc. are literally `addConstraintEqual(entityParam, target)` in planegcs —
+  with `target` *also* registered as a solver unknown, the system satisfied
+  e.g. "radius = 8" by moving the *target* down to the geometry's existing
+  radius instead of moving the geometry to 8, silently, with no error. Only
+  caught because `SketchSolverTests` asserted the actual solved radius
+  rather than just checking `status == .success`. Fixed by a separate
+  `newConstant` (stable storage, not registered in `unknowns`) alongside
+  `newParam` in `SketchBridge.mm`.
+- **Xcode's SwiftPM package integration doesn't honor a target's
+  `unsafeFlags -I` cxxSettings the way plain `swift build` does.**
+  `CSketchBridge` built clean via `swift test` (58/58) but failed via
+  `xcodebuild` with `Geo.h: 'boost/math/constants/constants.hpp' file not
+  found` — the shim/Eigen headers were only reachable via the unsafe-flag
+  fallback, which Xcode's package-integration build apparently drops for a
+  *consumer* target (`CadKernel`) importing another target's (`CSketchBridge`'s)
+  module, even though the same flags work compiling `CSketchBridge` itself
+  directly. Fixed by bundling those headers into `planegcs.xcframework`'s
+  own `Headers/` (`Vendor/build-planegcs.sh`), the same auto-propagation
+  path OCCT's headers already use — not by trusting the fallback flag.
+
+### Verified
+- `swift test`: 58/58 passing headlessly on macOS (no device/simulator
+  needed for any of the above — matches every prior phase's automated bar).
+- Built for the iPad Pro 11" (M4) simulator via `xcodebuild`; installed and
+  launched via `simctl` — the existing box+fillet demo renders with no
+  regression (screenshot taken during this build) and the new "Sketch"
+  panel is present. No touch-injection tooling was available in this
+  environment to drive an actual draw/extrude pass through the simulator,
+  so the manual on-device checklist (inference feel, finger-fallback feel,
+  hover-with-Pencil, smallest-supported-iPhone) is still fully owed — see
+  ROADMAP.md's Phase 4 section. The validation gate is **not** closed on
+  this pass.
+
 ## [Unreleased] — Phase 3 validation gate closed
 
 ### Decided

@@ -35,4 +35,39 @@ enum MathUtils {
             SIMD4<Float>(t.x, t.y, t.z, 1)
         )
     }
+
+    /// Un-projects a view-coordinate screen point (origin top-left, y down
+    /// -- matching `UIGestureRecognizer.location(in:)`/raw `UITouch`) into a
+    /// world-space ray. ROADMAP.md Phase 4: raw Pencil/finger input needs
+    /// this to place a sketch stroke onto a plane, not a screen -- `perspective`'s
+    /// Metal-style NDC z range is [0, 1], so the near/far probe points below
+    /// use z = 0 / z = 1, not the OpenGL-style [-1, 1] convention.
+    static func unprojectRay(
+        screenPoint: SIMD2<Float>, viewSize: SIMD2<Float>,
+        viewMatrix: float4x4, projectionMatrix: float4x4
+    ) -> (origin: SIMD3<Float>, direction: SIMD3<Float>) {
+        let ndcX = viewSize.x > 0 ? (2 * screenPoint.x / viewSize.x) - 1 : 0
+        let ndcY = viewSize.y > 0 ? 1 - (2 * screenPoint.y / viewSize.y) : 0
+
+        let inverseVP = (projectionMatrix * viewMatrix).inverse
+        let near4 = inverseVP * SIMD4<Float>(ndcX, ndcY, 0, 1)
+        let far4 = inverseVP * SIMD4<Float>(ndcX, ndcY, 1, 1)
+        let near = SIMD3<Float>(near4.x, near4.y, near4.z) / near4.w
+        let far = SIMD3<Float>(far4.x, far4.y, far4.z) / far4.w
+        return (origin: near, direction: normalize(far - near))
+    }
+
+    /// Ray/plane intersection (plane given as a point on it plus its
+    /// normal). Nil if the ray is parallel to the plane or the plane is
+    /// entirely behind the ray's origin.
+    static func intersectRayPlane(
+        rayOrigin: SIMD3<Float>, rayDirection: SIMD3<Float>,
+        planeOrigin: SIMD3<Float>, planeNormal: SIMD3<Float>
+    ) -> SIMD3<Float>? {
+        let denom = dot(rayDirection, planeNormal)
+        guard abs(denom) > 1e-6 else { return nil }
+        let t = dot(planeOrigin - rayOrigin, planeNormal) / denom
+        guard t > 0 else { return nil }
+        return rayOrigin + rayDirection * t
+    }
 }
