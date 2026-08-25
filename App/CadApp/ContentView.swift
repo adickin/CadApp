@@ -25,37 +25,31 @@ struct ContentView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    featuresSection
+
+                    Divider()
+
                     sketchSection
 
                     Divider()
 
-                    Text("Box").font(.headline)
-                    labeledField("Width (X)", value: $model.boxSize.x)
-                    labeledField("Depth (Y)", value: $model.boxSize.y)
-                    labeledField("Height (Z)", value: $model.boxSize.z)
+                    addBodySection
+
+                    if model.stagedBody != nil {
+                        Divider()
+                        stagedBodySection
+                    }
 
                     Divider()
 
-                    Text("Fillet").font(.headline)
-                    labeledField("Radius (all edges)", value: $model.filletRadius)
+                    filletChamferSection
 
                     Divider()
 
-                    // Phase 3 (ROADMAP.md): tap a face/edge in the viewport
-                    // to confirm ID-buffer picking is wired end to end.
-                    // Not connected to any document mutation yet -- that's
-                    // Phase 5's "full operations" scope.
                     Text("Selection").font(.headline)
                     Text(model.selectionLabel ?? "(none)")
                         .font(.caption)
                         .foregroundStyle(model.selectionLabel == nil ? .secondary : .primary)
-
-                    if let errorMessage = model.errorMessage {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
 
                     Divider()
 
@@ -80,11 +74,9 @@ struct ContentView: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(width: 260)
+            .frame(width: 300)
             .background(.regularMaterial)
         }
-        .onChange(of: model.boxSize) { _, _ in model.reevaluate() }
-        .onChange(of: model.filletRadius) { _, _ in model.reevaluate() }
         .sheet(item: Binding(
             get: { shareURL.map { IdentifiableURL(url: $0) } },
             set: { shareURL = $0?.url }
@@ -93,10 +85,95 @@ struct ContentView: View {
         }
     }
 
-    /// ROADMAP.md Phase 4: sketch tool palette. Line/rectangle/circle drag
-    /// on the viewport (SS7.2 raw-touch/SS7.6 finger fallback, both wired
-    /// through `MetalView`'s new closures above); "Extrude" turns the
-    /// current sketch into a displayed solid (`AppModel.displayNodeID`).
+    // MARK: - Features (ROADMAP.md Phase 5: the appendable feature timeline)
+
+    @ViewBuilder
+    private var featuresSection: some View {
+        Text("Features").font(.headline)
+
+        if model.features.isEmpty {
+            Text("No features yet -- add a body below.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        ForEach(Array(model.features.enumerated()), id: \.element.id) { index, step in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(Self.label(for: step.operation))
+                        .font(.caption)
+                    Spacer()
+                    if isSketchBased(step.operation) {
+                        Button {
+                            model.editSketchFeature(step)
+                        } label: {
+                            Image(systemName: "pencil")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    if index == model.features.count - 1 {
+                        Button(role: .destructive) {
+                            model.deleteLastFeature()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+
+                if let error = model.evaluationErrors[step.nodeID] {
+                    Text(error)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if case .fillet = step.operation {
+                        Button("Try chamfer instead") { model.convertToChamfer(step.nodeID) }
+                            .font(.caption2)
+                    }
+                }
+
+                if let diagnostic = model.evaluationDiagnostics[step.nodeID] {
+                    Text(diagnostic)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func isSketchBased(_ operation: CadKernel.Operation) -> Bool {
+        switch operation {
+        case .extrude, .revolve: return true
+        default: return false
+        }
+    }
+
+    private static func label(for operation: CadKernel.Operation) -> String {
+        switch operation {
+        case .box(_, let size, _):
+            return "Box \(Int(size.x))\u{00D7}\(Int(size.y))\u{00D7}\(Int(size.z))"
+        case .cylinder(_, _, let radius, let height):
+            return "Cylinder r=\(radius) h=\(height)"
+        case .extrude(_, let distance, _):
+            return "Extrude \(distance)"
+        case .revolve(_, _, let angle):
+            return "Revolve \(angle)\u{00B0}"
+        case .boolean(let op, _, _):
+            return "Boolean \(op)"
+        case .fillet(_, let radius):
+            return "Fillet r=\(radius)"
+        case .chamfer(_, let distance, _):
+            return "Chamfer d=\(distance)"
+        case .transform:
+            return "Transform"
+        }
+    }
+
+    // MARK: - Sketch (ROADMAP.md Phase 4, extended Phase 5: dimensioning + re-edit)
+
     @ViewBuilder
     private var sketchSection: some View {
         Text("Sketch").font(.headline)
@@ -108,12 +185,30 @@ struct ContentView: View {
                 toolButton("Circle", .circle)
             }
 
-            HStack {
-                labeledField("Extrude distance", value: $model.extrudeDistance)
-                Button("Extrude") { model.extrudeActiveSketch() }
+            if let selected = model.selectedSketchEntity {
+                HStack {
+                    labeledField("Dimension", value: $model.dimensionValue)
+                    Button("Set") { model.commitDimension() }
+                }
+                .id(selected)
             }
 
-            Button("Cancel Sketch", role: .destructive) { model.cancelSketch() }
+            Picker("Result", selection: $model.sketchOpMode) {
+                Text("Extrude").tag(SketchOpMode.extrude)
+                Text("Revolve").tag(SketchOpMode.revolve)
+            }
+            .pickerStyle(.segmented)
+
+            if model.sketchOpMode == .extrude {
+                labeledField("Extrude distance", value: $model.extrudeDistance)
+            } else {
+                labeledField("Revolve angle", value: $model.revolveAngle)
+            }
+
+            HStack {
+                Button(model.isEditingExistingSketch ? "Update" : "Commit") { model.commitSketchOperation() }
+                Button("Cancel", role: .destructive) { model.cancelSketch() }
+            }
 
             if let sketchErrorMessage = model.sketchErrorMessage {
                 Text(sketchErrorMessage)
@@ -123,9 +218,6 @@ struct ContentView: View {
             }
         } else {
             Button("New Sketch") { model.beginSketch() }
-            if model.hasExtrudedSketch {
-                Button("Clear Extrusion", role: .destructive) { model.clearExtrusion() }
-            }
         }
     }
 
@@ -134,6 +226,84 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .tint(model.toolMode == mode ? .accentColor : .secondary)
     }
+
+    // MARK: - Add body (Phase 5)
+
+    @ViewBuilder
+    private var addBodySection: some View {
+        Text(model.features.isEmpty ? "Add Body" : "Add Second Body").font(.headline)
+
+        Text("Box").font(.caption).foregroundStyle(.secondary)
+        labeledField("Width (X)", value: $model.newBoxSize.x)
+        labeledField("Depth (Y)", value: $model.newBoxSize.y)
+        labeledField("Height (Z)", value: $model.newBoxSize.z)
+        Button("Add Box") { model.addPrimitive(.box) }
+
+        Text("Cylinder").font(.caption).foregroundStyle(.secondary)
+        labeledField("Radius", value: $model.newCylinderRadius)
+        labeledField("Height", value: $model.newCylinderHeight)
+        Button("Add Cylinder") { model.addPrimitive(.cylinder) }
+    }
+
+    // MARK: - Staged body + boolean (Phase 5)
+
+    @ViewBuilder
+    private var stagedBodySection: some View {
+        Text("Staged Body").font(.headline)
+        if let stagedBody = model.stagedBody {
+            Text(Self.label(for: stagedBody.operation))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        Button(model.isPreviewingStagedBody ? "Back to Body" : "Preview Staged Body") {
+            model.togglePreviewStagedBody()
+        }
+
+        Picker("Combine", selection: $booleanOp) {
+            Text("Union").tag(BooleanOp.union)
+            Text("Subtract").tag(BooleanOp.subtract)
+            Text("Intersect").tag(BooleanOp.intersect)
+        }
+        .pickerStyle(.segmented)
+
+        HStack {
+            Button("Combine") { model.combineWithStagedBody(booleanOp) }
+            Button("Discard", role: .destructive) { model.discardStagedBody() }
+        }
+    }
+
+    // MARK: - Fillet/Chamfer (Phase 5)
+
+    @ViewBuilder
+    private var filletChamferSection: some View {
+        Text("Fillet / Chamfer").font(.headline)
+
+        Picker("Kind", selection: $model.filletChamferKind) {
+            Text("Fillet").tag(FilletChamferKind.fillet)
+            Text("Chamfer").tag(FilletChamferKind.chamfer)
+        }
+        .pickerStyle(.segmented)
+
+        labeledField(model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue)
+
+        Picker("Edges", selection: $model.edgeSelectionMode) {
+            Text("All edges").tag(EdgeSelectionMode.all)
+            Text("Tap to select").tag(EdgeSelectionMode.tapToSelect)
+        }
+        .pickerStyle(.segmented)
+
+        if model.edgeSelectionMode == .tapToSelect {
+            Text(model.pickedEdgePoint == nil ? "Tap an edge in the viewport" : "Edge selected")
+                .font(.caption)
+                .foregroundStyle(model.pickedEdgePoint == nil ? .secondary : .primary)
+        }
+
+        Button("Apply") { model.applyFilletOrChamfer() }
+            .disabled(model.features.isEmpty || (model.edgeSelectionMode == .tapToSelect && model.pickedEdgePoint == nil))
+    }
+
+    @State private var booleanOp: BooleanOp = .subtract
 
     private func labeledField(_ title: String, value: Binding<Double>) -> some View {
         VStack(alignment: .leading, spacing: 2) {

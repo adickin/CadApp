@@ -36,6 +36,21 @@ public enum Operation: Codable, Hashable, Sendable {
     /// Every upstream `NodeID` this operation's evaluation depends on.
     /// `Node.inputs` is derived from this -- see the comment there for why
     /// it isn't a second stored field.
+    /// Whether this operation's evaluation can widen a shape's tolerance
+    /// (cad-app-design.md SS8.2) -- booleans and fillets/chamfers do, since
+    /// they combine or locally rebuild geometry; a fresh primitive or sketch
+    /// profile, or a rigid transform, has nothing to have inflated. Gates
+    /// `Evaluator`'s tolerance check so it isn't spent on operations that
+    /// never need it.
+    var canInflateTolerance: Bool {
+        switch self {
+        case .boolean, .fillet, .chamfer:
+            return true
+        case .box, .cylinder, .extrude, .revolve, .transform:
+            return false
+        }
+    }
+
     public var referencedNodeIDs: [NodeID] {
         switch self {
         case .box, .cylinder, .extrude, .revolve:

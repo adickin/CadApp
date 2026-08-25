@@ -102,13 +102,21 @@ KResult k_transform_shape(const KShape* shape, const double matrix[16], KShape**
 /// on the result before returning -- skipping it is the most common root
 /// cause of a fillet that "worked yesterday."
 ///
+/// `fuzzyValue` (mm) is passed to BRepAlgoAPI_BooleanOperation::SetFuzzyValue
+/// when > 0 -- cad-app-design.md SS8.1's "fuzzy retry ladder": pass 0 for a
+/// normal-tolerance attempt, then escalate (1e-6 -> 1e-5 -> 1e-4) on failure.
+/// On failure, `outShape`'s KResult.errorMessage is augmented with a
+/// heuristic, hedged diagnosis (SS8.1: "faces are nearly touching") when
+/// BRepExtrema_DistShapeShape finds the operands nearly, but not exactly,
+/// coincident.
+///
 /// `outSectionEdges` (may be NULL if the caller doesn't need it) is always
 /// populated with the indices, into the *result* shape's own edge
 /// enumeration, of edges BRepAlgoAPI_BooleanOperation reports as generated
 /// by the intersection of target and tool -- this is JunctionRef.between's
 /// "edges shared between the boundaries of nodes A and B"
 /// (cad-app-design.md SS3.4). Release with k_free_index_list.
-KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op,
+KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, double fuzzyValue,
                    KShape** outShape, KIndexList* outSectionEdges);
 
 /// Number of edges in `shape`, in the same enumeration order every other
@@ -142,15 +150,34 @@ KResult k_tangent_chain_from(const KShape* shape, uint32_t seedIndex,
 
 /// Fillets the given edges of `shape` at `radius`. On success, `*outShape`
 /// is a newly allocated KShape the caller owns; `shape` is left untouched.
+/// On failure, KResult.errorMessage is augmented with a heuristic, hedged
+/// diagnosis (cad-app-design.md SS8.1) -- "radius may be too large" when it's
+/// >= half the length of an edge adjacent to one being filleted, "corner
+/// blends... not well supported" when >=3 of the requested edges converge at
+/// one vertex. OCCT never explains a fillet failure itself, so this is a
+/// guess, not a certainty.
 KResult k_fillet_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_t edgeCount,
                         double radius, KShape** outShape);
 
 /// Chamfers the given edges of `shape`. If `hasAngle` is false, a symmetric
 /// `distance` chamfer is used; if true, a distance+angle chamfer measured
 /// from one of the edge's two adjacent faces (chosen internally -- v1 has no
-/// UI for picking which face the angle is measured from).
+/// UI for picking which face the angle is measured from). Failure diagnosis
+/// matches k_fillet_edges (`distance` standing in for `radius`).
 KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_t edgeCount,
                          double distance, bool hasAngle, double angleDegrees, KShape** outShape);
+
+/// Highest tolerance (mm) carried by any vertex/edge/face in `shape` --
+/// cad-app-design.md SS8.2's tolerance-inflation tracking. Returns 0.0 for a
+/// null shape or if the walk itself throws (never fails via KResult -- a
+/// tolerance query has no meaningful "there is no answer" case worth
+/// surfacing as an error).
+double k_max_tolerance(const KShape* shape);
+
+/// Runs ShapeFix_Shape opportunistically (cad-app-design.md SS8.2: "run
+/// ShapeFix_Shape opportunistically to tighten") and returns the result as a
+/// new KShape; `shape` is left untouched.
+KResult k_fix_shape(const KShape* shape, KShape** outShape);
 
 /// Frees the buffers inside a KIndexList previously filled by one of the
 /// functions above. Does not free `list` itself -- caller-owned, matching

@@ -118,12 +118,17 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.orbitRecognizer?.isEnabled = !toolActive
         context.coordinator.rotationRecognizer?.isEnabled = toolActive
 
-        if let mesh {
-            context.coordinator.renderer?.update(mesh: mesh)
-        }
-        if let edges {
-            context.coordinator.renderer?.update(edges: edges)
-        }
+        // Always push an update, even when `mesh`/`edges` is nil -- ROADMAP.md
+        // Phase 5 bug: `Renderer.update(mesh:)`/`update(edges:)` already
+        // clear their GPU buffers on an *empty* Mesh/EdgePolylines, but this
+        // used to skip calling them at all when AppModel published `nil`
+        // (e.g. every feature deleted), leaving the last-drawn shape's
+        // buffers on screen forever. `nil` here now only ever means "no
+        // shape exists," never "evaluation failed" (SS8.1 failures keep the
+        // last-good mesh/edges *values* in AppModel, not nil), so there's no
+        // "don't clear a good shape" case being lost by always updating.
+        context.coordinator.renderer?.update(mesh: mesh ?? .empty)
+        context.coordinator.renderer?.update(edges: edges ?? .empty)
         context.coordinator.renderer?.update(sketchPolylines: sketchPolylines)
         uiView.setNeedsDisplay(uiView.bounds)
     }

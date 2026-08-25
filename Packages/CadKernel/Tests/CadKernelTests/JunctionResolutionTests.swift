@@ -33,7 +33,7 @@ final class JunctionResolutionTests: XCTestCase {
 
     func testConcaveFilterFindsSeamOnFusedBoxes() throws {
         let (a, b) = overlappingBoxes()
-        let (fused, _) = try Shape.boolean(.union, target: a, tool: b)
+        let (fused, _, _) = try Shape.boolean(.union, target: a, tool: b)
         let concave = try JunctionResolver.resolveFilter(.concave, on: fused)
         XCTAssertFalse(concave.isEmpty, "the reentrant seam of two overlapping fused boxes should have concave edges")
     }

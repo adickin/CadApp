@@ -584,7 +584,7 @@ Gate closed — Phase 5 can start. The items above carry forward as real
 follow-ups, ideally picked up once an iPad+Pencil session is in front of
 this anyway.
 
-## Phase 5 — Full operations & failure UX (= M5 + §8, in full)
+## Phase 5 — Full operations & failure UX (= M5 + §8, in full) — STATUS: implemented
 
 Extrude, revolve, boolean, chamfer wired end-to-end. Failure UX as a
 first-class feature per §8.1: keep-last-good-shape on failure, heuristic
@@ -594,6 +594,172 @@ one-tap chamfer fallback on fillet failure. Tolerance-inflation tracking and
 opportunistic `ShapeFix_Shape` per §8.2. `shell`/`MakeThickSolid` is
 explicitly **not** in this phase — §11 flags it as fragile enough to be its
 own research spike; it stays in the v2 backlog below.
+
+**Scope expanded beyond the paragraph above, by Adam's explicit direction.**
+Investigation at the start of this phase found the kernel/evaluator layer
+already supported extrude/revolve/boolean/chamfer/cylinder in full (Phases
+2/4), but **no UI anywhere exposed them** — `ContentView` only ever offered a
+fixed box+fillet(-all-edges) chain plus one sketch that could extrude and
+replace the display. "Wired end-to-end" therefore meant building the real
+feature-timeline UI the design doc's core operation set (§1: "sketch →
+extrude → revolve → boolean → chamfer → fillet") always assumed, not just the
+failure-UX half of this phase's title. Adam also separately flagged that
+there was no way to sketch something out roughly and then dial in exact
+dimensions afterward — this phase closes that gap too, since it's the same
+"typed number, not a drag gesture" principle (§7.5) already governing
+box/fillet, just missing for sketches.
+
+1. [x] **Kernel bridge: heuristic diagnosis, fuzzy retry ladder, tolerance
+   tracking.** `KernelBridge.mm`/`.h`: `k_fillet_edges`/`k_chamfer_edges`
+   append a hedged diagnosis to their existing error message on failure (via
+   a new `appendFilletChamferDiagnosis` helper) — "radius may be too large"
+   when it's ≥ half the length of an edge sharing a vertex with one being
+   filleted (`TopExp::MapShapesAndAncestors` vertex→edge map, edge length via
+   a new `GCPnts_AbscissaPoint::Length` call — neither existed in the file
+   before), "corner blends... not well supported" when ≥3 of the *requested*
+   edges converge at one vertex. `k_boolean` gains a `fuzzyValue` parameter
+   (`BRepAlgoAPI_BooleanOperation::SetFuzzyValue`, called via the
+   default-constructor + `SetArguments`/`SetTools` split, since the two-shape
+   constructors used before this phase call `Build()` internally, too early
+   to set fuzzy value) and, on failure, a `BRepExtrema_DistShapeShape`-based
+   "faces are nearly touching" hint when the operands are near-but-not-zero
+   apart. New `k_max_tolerance`/`k_fix_shape` (SS8.2: `BRep_Tool::Tolerance`
+   walk + `ShapeFix_Shape` wrapper). `Shape.boolean` becomes a retry wrapper
+   trying the SS8.1 ladder (0 → 1e-6 → 1e-5 → 1e-4) and returning which value
+   won; `Shape.maxTolerance`/`Shape.fixed()` expose the new bridge calls.
+   **Empirical finding, not guessed:** constructing a real `IsDone() ==
+   false` boolean failure (as opposed to a merely messier — but still
+   `ok`ay — `UnifySameDomain` result) proved unreproducible with simple
+   primitive geometry against this OCCT 8.x build, even at near-tangent
+   box/cylinder configurations designed specifically to trigger it (see
+   `KernelBridgeTests.testBooleanFuzzyRetryLadderOrderAndDefault`'s comment)
+   — OCCT's boolean algorithm turned out to be more robust here than §8.1's
+   own framing assumes for simple shapes. The ladder's *mechanism* (order,
+   default-value pass-through) is unit-tested; actually watching it engage
+   is left to on-device modeling with real, more complex geometry, same
+   "feel over correctness" pattern every prior phase's manual checklist has
+   already established for things that don't fixture well headlessly.
+2. [x] **Evaluator: a soft-diagnostics channel.** `EvaluationResult` gains
+   `diagnostics: [NodeID: String]`, distinct from `shapes`' hard
+   success/failure — a boolean that only succeeded after loosening its fuzzy
+   value, or a shape whose `maxTolerance` crosses a new
+   `Evaluator.toleranceWarningThreshold` (0.01mm), is a warning, not a
+   failure. `Operation.canInflateTolerance` gates the tolerance check to
+   boolean/fillet/chamfer only (a fresh primitive/sketch profile has nothing
+   to have inflated); crossing the threshold opportunistically calls
+   `Shape.fixed()` before the result is cached.
+3. [x] **`FeatureTimeline` (CadKernel, not the App target).** A pure
+   `linearize(_ document: Document) -> [FeatureStep]` walks a document
+   backward from its one tip via each operation's "primary" input,
+   reconstructing the linear build order `AppModel` displays and appends to.
+   Lives in `CadKernel` rather than `App/` despite being an app-facing
+   concept — it's pure `Document`/`Operation` logic with no UIKit/SwiftUI
+   dependency, and there's no App-level XCTest target to put it in instead
+   (there still isn't one; ROADMAP's own testing strategy already prefers
+   headless coverage for pure logic over a device-dependent target).
+4. [x] **`AppModel` rewritten around the feature timeline.** Replaces the
+   fixed `boxID`/`filletID`/`extrudeNodeID` fields with `features:
+   [FeatureStep]` (the linear, displayed chain — always exactly one root,
+   same rendering assumption every phase before this one has made) and
+   `stagedBody: FeatureStep?` (one freestanding primitive or sketch
+   extrude/revolve awaiting a boolean combine — generalizes Phase 4's single
+   `extrudeNodeID` overlay to any primitive/sketch kind, explicitly **not**
+   nested: a staged body is never itself further filleted before being
+   merged in). `Document`/`DocumentHistory` stay the sole source of truth;
+   `features` is rebuilt from `history.current` via `FeatureTimeline
+   .linearize` after every commit/undo/redo, never stored independently.
+   Autosave now persists/restores the whole `Document` (every feature, every
+   sketch) rather than Phase 1-4's two scalar params.
+   **Deliberate scope trims, explicit not silent:**
+   - Only the *last* feature is deletable (keeps this a stack, not general
+     tree editing).
+   - Only sketch-based (extrude/revolve) features are re-editable
+     (`editSketchFeature`); a box/cylinder primitive is immutable once
+     created in this pass — correcting one means deleting-and-re-adding as
+     long as nothing downstream depends on it yet.
+   - A staged body can be *previewed* (`togglePreviewStagedBody`, a
+     display-only swap that never touches undo history/autosave) but never
+     rendered simultaneously alongside the tip — same reasoning Phase 4's
+     own notes already gave for not combining multiple shapes' meshes for
+     display: real, but needs face/edge-ID-space offsetting that's more
+     machinery than this pass's actual point.
+   - Chamfer's optional distance+angle variant has no UI (always symmetric
+     distance) — matches the existing bridge comment that v1 has no UI for
+     picking which of an edge's two adjacent faces the angle is measured
+     from.
+5. [x] **Edge picking → fillet/chamfer selection, no renderer changes.**
+   `EdgeSelectionMode.tapToSelect` + `AppModel.handlePick` looks up a tapped
+   edge's already-computed polyline in `edges` (Phase 3's
+   `k_edge_polylines`, already held for rendering) and takes its midpoint as
+   the 3D point behind `JunctionRef.selection(_:filter: .nearPoint(...))` --
+   exactly the mechanism `JunctionRef.nearPoint`'s own doc comment describes
+   ("we record the 3D point they tapped... on re-evaluation we find the
+   nearest edge"). Face picks stay a label only, as Phase 3 already scoped —
+   neither fillet/chamfer nor boolean need one.
+6. [x] **Sketch dimensioning + re-edit (the "resize things" gap).** A tap
+   that barely moves (`sketchTouchEnded`'s new `tapVsDragThreshold` check,
+   repurposing what was previously a silently-discarded degenerate stroke)
+   selects the nearest committed line/circle/arc instead of drawing a new
+   one; a typed "Dimension" field then adds or updates (never accumulates —
+   tracked via a `dimensionConstraints: [SketchEntityID: SketchConstraintID]`
+   map) a `.distance` or `.radius` driving constraint and re-solves. A
+   rectangle's edges are ordinary lines (SS5.1: "four constrained lines"),
+   so this covers width/height with no rectangle-specific UI at all.
+   `editSketchFeature` re-opens an already-committed extrude/revolve
+   feature's sketch for further editing, updating the same `SketchID`/
+   `NodeID` in place on re-commit so downstream features re-evaluate against
+   the edited profile off the same memoized `Evaluator` cache as any other
+   edit. Both use only already-implemented, already-tested solver plumbing
+   (`SketchSolver`'s `.distance`/`.radius` cases, wired to planegcs since
+   Phase 4) — no `CSketchBridge` changes needed.
+7. [x] **`ContentView` rebuilt around the timeline.** Features list (each
+   step's label, inline per-node error/diagnostic from the new
+   `evaluationErrors`/`evaluationDiagnostics`, a "Try chamfer instead" button
+   when a `.fillet` step failed, delete-last), Add Body (box/cylinder fields
+   + New Sketch with an Extrude/Revolve picker), a Staged Body section
+   (preview toggle + Union/Subtract/Intersect + Combine/Discard) shown only
+   when one exists, and a Fillet/Chamfer section (Fillet/Chamfer picker,
+   value field, All-edges/Tap-to-select picker).
+8. [x] **Compiles, builds, and renders.** `swift test` in `Packages/CadKernel`
+   — 70/70 passing headlessly on macOS (12 new: fuzzy-ladder order/default,
+   oversized-radius and corner-blend heuristic messages, tolerance/fix
+   round-trip, 5 `FeatureTimeline.linearize` fixtures, boolean
+   subtract/intersect golden-shape cases, one end-to-end `.boolean`
+   Evaluator test). Regenerated the Xcode project via `xcodegen generate`
+   and built the App target for the iPad Pro 11" (M4) simulator via
+   `xcodebuild` after fixing a `Foundation`/`CadKernel` `Operation` type-name
+   collision (qualified as `CadKernel.Operation` at the ambiguous call
+   sites) and an initializer-ordering bug in the new `AppModel.init()` (read
+   `self.features` while `history`, a later stored property, was still
+   unassigned — fixed by building every seed value as a local `let` first,
+   the same pattern every prior phase's own `init()` already used, per its
+   own comment). Installed and launched on that simulator: the default
+   40×30×20mm/r3 box renders correctly, with the new Features/Add Body/
+   Fillet-Chamfer sidebar sections all present (screenshot taken during this
+   build).
+
+**Still genuinely open, not just unblocking-but-unresolved** (same pattern as
+every prior phase's gate):
+
+- [ ] **No interactive on-device/simulator pass at all.** Like Phase 4's own
+  note, no touch-injection tooling was available in this environment to
+  drive an actual Add-Cylinder → stage → combine, edge-tap → fillet, or
+  sketch-draw → dimension → resize pass through the simulator — only a
+  build+launch+screenshot smoke test happened here. This is the manual
+  checklist item that actually matters most for this phase, since it's
+  exactly the new interactive surface Adam asked for.
+- [ ] The heuristic diagnosis messages (oversized radius, corner blend,
+  near-tangent boolean) are unit-tested for *triggering*, but "is the message
+  accurate on a real part" per this phase's own manual-testing note is still
+  unconfirmed by a human.
+- [ ] A genuine fuzzy-retry-ladder-needing boolean failure was never actually
+  observed (see item 1's empirical finding above) — worth a specific,
+  deliberate on-device attempt with real (not toy-primitive) geometry before
+  concluding the ladder is dead code.
+- [ ] The three scope trims under item 4 (delete-last-only, sketch-only
+  re-edit, no simultaneous staged-body display) are real trims worth
+  revisiting once Phase 7's L-bracket test surfaces whether they're actually
+  limiting, not assumed to be fine.
 
 *Automated:* one golden-shape regression test per operation type; a fuzzy-retry
 ladder test that asserts escalation order and that the success tolerance gets

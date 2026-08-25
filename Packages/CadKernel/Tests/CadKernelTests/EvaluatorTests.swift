@@ -210,4 +210,32 @@ final class EvaluatorTests: XCTestCase {
             // fails cleanly rather than producing garbage geometry.
         }
     }
+
+    // MARK: - Phase 5: boolean end-to-end + diagnostics channel
+
+    func testBooleanNodeEvaluatesEndToEndWithNoDiagnostic() async throws {
+        // ROADMAP.md Phase 5: boolean is now user-appendable via
+        // AppModel.combineWithStagedBody, not just kernel-supported --
+        // exercise it through a real Document/Evaluator round-trip, the way
+        // the app actually builds one.
+        let boxNode = Node(operation: .box(origin: .zero, size: Vector3(x: 10, y: 10, z: 10), datum: BuiltInDatum.worldXY))
+        let cylinderNode = Node(operation: .cylinder(base: Point3(x: 5, y: 5, z: -5), axis: Vector3(x: 0, y: 0, z: 1), radius: 2, height: 20))
+        let booleanNode = Node(operation: .boolean(op: .subtract, target: boxNode.id, tool: cylinderNode.id))
+
+        var document = Document()
+        document.add(boxNode, addAsRoot: false)
+        document.add(cylinderNode, addAsRoot: false)
+        document.add(booleanNode)
+
+        let evaluator = Evaluator()
+        let result = await evaluator.evaluate(document)
+
+        let shape = try XCTUnwrap(result.shape(for: booleanNode.id))
+        let mesh = try shape.tessellated(deflection: 0.2)
+        XCTAssertGreaterThan(mesh.vertexCount, 0)
+
+        // A well-posed boolean shouldn't need a fuzzy retry or trip the
+        // tolerance-warning threshold -- no diagnostic at all.
+        XCTAssertNil(result.diagnostics[booleanNode.id])
+    }
 }

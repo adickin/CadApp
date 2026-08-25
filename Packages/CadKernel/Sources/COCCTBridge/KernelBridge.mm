@@ -55,6 +55,7 @@
 #include <BRep_Tool.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <GC_MakeCircle.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom_Circle.hxx>
 #include <Geom_TrimmedCurve.hxx>
@@ -65,6 +66,7 @@
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
+#include <ShapeFix_Shape.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_Failure.hxx>
 #include <StlAPI_Writer.hxx>
@@ -189,6 +191,95 @@ gp_Vec edgeTangentAtVertex(const TopoDS_Edge& edge, const TopoDS_Vertex& vertex)
     return (pFirst.Distance(vertexPoint) <= pLast.Distance(vertexPoint)) ? tFirst : tLast;
 }
 
+double edgeLength(const TopoDS_Edge& edge) {
+    BRepAdaptor_Curve curve(edge);
+    return GCPnts_AbscissaPoint::Length(curve);
+}
+
+/// Appends " -- <hint>" to `result.errorMessage`'s existing content, up to
+/// the buffer's fixed size -- used to hedge a base failure message with one
+/// or more heuristic diagnoses (cad-app-design.md SS8.1: "since OCCT will
+/// not tell us why, guess -- and hedge") without discarding it.
+void appendHint(KResult& result, const std::string& hint) {
+    size_t used = std::strlen(result.errorMessage);
+    size_t remaining = sizeof(result.errorMessage) - used - 1;
+    if (remaining < hint.size() + 4) {
+        return; // no room left -- drop the hint rather than truncate it oddly
+    }
+    std::strncat(result.errorMessage, " -- ", remaining);
+    used = std::strlen(result.errorMessage);
+    std::strncat(result.errorMessage, hint.c_str(), sizeof(result.errorMessage) - used - 1);
+}
+
+/// SS8.1's heuristic diagnosis for a failed fillet/chamfer, appended to
+/// `result`'s already-set base error message. Never definitive -- OCCT gives
+/// no root cause for IsDone() == false, so both checks below are guesses the
+/// user can disregard.
+void appendFilletChamferDiagnosis(KResult& result, const TopoDS_Shape& shape,
+                                   const std::vector<TopoDS_Edge>& allEdges,
+                                   const std::vector<uint32_t>& requestedIndices,
+                                   double radiusOrDistance) {
+    EdgeFaceMap vertexEdges; // reused container type; keyed by vertex here
+    TopExp::MapShapesAndAncestors(shape, TopAbs_VERTEX, TopAbs_EDGE, vertexEdges);
+
+    // "radius >= half the shortest adjacent edge": among edges sharing a
+    // vertex with any requested edge (excluding the requested edges
+    // themselves), find the shortest.
+    double shortestAdjacent = -1;
+    // "corner blends... not well supported": how many *requested* edges
+    // converge at each vertex.
+    NCollection_IndexedDataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> requestedPerVertex;
+
+    for (uint32_t idx : requestedIndices) {
+        if (idx >= allEdges.size()) {
+            continue;
+        }
+        const TopoDS_Edge& edge = allEdges[idx];
+        TopoDS_Vertex v1, v2;
+        TopExp::Vertices(edge, v1, v2);
+        TopoDS_Vertex vertices[2] = {v1, v2};
+
+        for (const TopoDS_Vertex& v : vertices) {
+            if (v.IsNull()) {
+                continue;
+            }
+
+            int mapIndex = requestedPerVertex.FindIndex(v);
+            if (mapIndex == 0) {
+                requestedPerVertex.Add(v, 1);
+            } else {
+                requestedPerVertex(mapIndex) += 1;
+            }
+
+            if (!vertexEdges.Contains(v)) {
+                continue;
+            }
+            const NCollection_List<TopoDS_Shape>& adjacent = vertexEdges.FindFromKey(v);
+            for (NCollection_List<TopoDS_Shape>::Iterator it(adjacent); it.More(); it.Next()) {
+                TopoDS_Edge candidate = TopoDS::Edge(it.Value());
+                if (candidate.IsSame(edge)) {
+                    continue;
+                }
+                double len = edgeLength(candidate);
+                if (shortestAdjacent < 0 || len < shortestAdjacent) {
+                    shortestAdjacent = len;
+                }
+            }
+        }
+    }
+
+    if (shortestAdjacent >= 0 && radiusOrDistance >= shortestAdjacent / 2.0) {
+        appendHint(result, "radius may be too large for this feature");
+    }
+
+    for (int i = 1; i <= requestedPerVertex.Extent(); ++i) {
+        if (requestedPerVertex(i) >= 3) {
+            appendHint(result, "corner blends at this vertex are not well supported; try filleting fewer edges");
+            break;
+        }
+    }
+}
+
 } // namespace
 
 KShape* k_make_box(double dx, double dy, double dz) {
@@ -266,7 +357,7 @@ KResult k_transform_shape(const KShape* shape, const double matrix[16], KShape**
     return result;
 }
 
-KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op,
+KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, double fuzzyValue,
                    KShape** outShape, KIndexList* outSectionEdges) {
     KResult result{};
     result.ok = false;
@@ -286,18 +377,45 @@ KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op,
         std::unique_ptr<BRepAlgoAPI_BooleanOperation> operation;
         switch (op) {
         case K_BOOLEAN_UNION:
-            operation.reset(new BRepAlgoAPI_Fuse(target->shape, tool->shape));
+            operation.reset(new BRepAlgoAPI_Fuse());
             break;
         case K_BOOLEAN_SUBTRACT:
-            operation.reset(new BRepAlgoAPI_Cut(target->shape, tool->shape));
+            operation.reset(new BRepAlgoAPI_Cut());
             break;
         case K_BOOLEAN_INTERSECT:
-            operation.reset(new BRepAlgoAPI_Common(target->shape, tool->shape));
+            operation.reset(new BRepAlgoAPI_Common());
             break;
         }
 
+        // The two-shape constructors (e.g. BRepAlgoAPI_Fuse(s1, s2)) call
+        // Build() internally, before SetFuzzyValue could take effect -- the
+        // default constructor + SetArguments/SetTools split is the only way
+        // to set fuzzy tolerance (cad-app-design.md SS8.1's retry ladder)
+        // before the first Build().
+        NCollection_List<TopoDS_Shape> arguments;
+        arguments.Append(target->shape);
+        NCollection_List<TopoDS_Shape> tools;
+        tools.Append(tool->shape);
+        operation->SetArguments(arguments);
+        operation->SetTools(tools);
+        if (fuzzyValue > 0) {
+            operation->SetFuzzyValue(fuzzyValue);
+        }
+        operation->Build();
+
         if (!operation->IsDone()) {
             setError(result, "boolean operation did not complete (IsDone() == false)");
+            // SS8.1: "faces are nearly touching" -- a hedge, not a diagnosis;
+            // near-but-nonzero separation between the operands is the
+            // textbook near-tangent-face failure mode.
+            BRepExtrema_DistShapeShape distance(target->shape, tool->shape);
+            if (distance.IsDone() && distance.NbSolution() > 0) {
+                double minDistance = distance.Value();
+                static constexpr double kNearTangentThreshold = 0.01; // mm
+                if (minDistance > 0 && minDistance < kNearTangentThreshold) {
+                    appendHint(result, "faces are nearly touching");
+                }
+            }
             return result;
         }
 
@@ -659,9 +777,9 @@ KResult k_fillet_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_
 
     try {
         std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        std::vector<uint32_t> requestedIndices(edgeIndices, edgeIndices + edgeCount);
         BRepFilletAPI_MakeFillet mkFillet(shape->shape);
-        for (uint32_t i = 0; i < edgeCount; ++i) {
-            uint32_t idx = edgeIndices[i];
+        for (uint32_t idx : requestedIndices) {
             if (idx >= edges.size()) {
                 setError(result, "k_fillet_edges: edge index out of range");
                 return result;
@@ -671,8 +789,8 @@ KResult k_fillet_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_
         mkFillet.Build();
 
         if (!mkFillet.IsDone()) {
-            setError(result, "fillet did not complete (IsDone() == false) -- radius may be too "
-                              "large for one of these edges");
+            setError(result, "fillet did not complete (IsDone() == false)");
+            appendFilletChamferDiagnosis(result, shape->shape, edges, requestedIndices, radius);
             return result;
         }
 
@@ -680,6 +798,7 @@ KResult k_fillet_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_
         BRepCheck_Analyzer analyzer(filleted);
         if (!analyzer.IsValid()) {
             setError(result, "fillet result failed BRepCheck_Analyzer validation");
+            appendFilletChamferDiagnosis(result, shape->shape, edges, requestedIndices, radius);
             return result;
         }
 
@@ -709,14 +828,14 @@ KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32
 
     try {
         std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        std::vector<uint32_t> requestedIndices(edgeIndices, edgeIndices + edgeCount);
         EdgeFaceMap edgeFaces;
         if (hasAngle) {
             TopExp::MapShapesAndAncestors(shape->shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
         }
 
         BRepFilletAPI_MakeChamfer mkChamfer(shape->shape);
-        for (uint32_t i = 0; i < edgeCount; ++i) {
-            uint32_t idx = edgeIndices[i];
+        for (uint32_t idx : requestedIndices) {
             if (idx >= edges.size()) {
                 setError(result, "k_chamfer_edges: edge index out of range");
                 return result;
@@ -737,6 +856,7 @@ KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32
 
         if (!mkChamfer.IsDone()) {
             setError(result, "chamfer did not complete (IsDone() == false)");
+            appendFilletChamferDiagnosis(result, shape->shape, edges, requestedIndices, distance);
             return result;
         }
 
@@ -744,10 +864,70 @@ KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32
         BRepCheck_Analyzer analyzer(chamfered);
         if (!analyzer.IsValid()) {
             setError(result, "chamfer result failed BRepCheck_Analyzer validation");
+            appendFilletChamferDiagnosis(result, shape->shape, edges, requestedIndices, distance);
             return result;
         }
 
         *outShape = new KShape{chamfered};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+double k_max_tolerance(const KShape* shape) {
+    if (shape == nullptr) {
+        return 0.0;
+    }
+    try {
+        double maxTolerance = 0.0;
+
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> vertices;
+        TopExp::MapShapes(shape->shape, TopAbs_VERTEX, vertices);
+        for (int i = 1; i <= vertices.Extent(); ++i) {
+            maxTolerance = std::max(maxTolerance, BRep_Tool::Tolerance(TopoDS::Vertex(vertices.FindKey(i))));
+        }
+
+        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        for (const TopoDS_Edge& edge : edges) {
+            maxTolerance = std::max(maxTolerance, BRep_Tool::Tolerance(edge));
+        }
+
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        for (const TopoDS_Face& face : faces) {
+            maxTolerance = std::max(maxTolerance, BRep_Tool::Tolerance(face));
+        }
+
+        return maxTolerance;
+    } catch (const Standard_Failure&) {
+        return 0.0;
+    }
+}
+
+KResult k_fix_shape(const KShape* shape, KShape** outShape) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outShape = nullptr;
+
+    if (shape == nullptr) {
+        setError(result, "k_fix_shape: shape is null");
+        return result;
+    }
+
+    try {
+        Handle(ShapeFix_Shape) fixer = new ShapeFix_Shape(shape->shape);
+        fixer->Perform();
+        TopoDS_Shape fixed = fixer->Shape();
+
+        BRepCheck_Analyzer analyzer(fixed);
+        if (!analyzer.IsValid()) {
+            setError(result, "k_fix_shape: result failed BRepCheck_Analyzer validation");
+            return result;
+        }
+
+        *outShape = new KShape{fixed};
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);

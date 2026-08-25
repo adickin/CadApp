@@ -5,6 +5,100 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 5: Full operations & failure UX (implemented, pending on-device validation)
+
+### Added
+- `Packages/CadKernel/Sources/COCCTBridge/KernelBridge.mm`/`.h`:
+  `k_fillet_edges`/`k_chamfer_edges` append a heuristic, hedged diagnosis to
+  their failure message (`appendFilletChamferDiagnosis` — oversized-radius
+  and converging-edges-at-a-vertex checks, via a new vertex→edge adjacency
+  map and a new `GCPnts_AbscissaPoint`-based edge-length helper). `k_boolean`
+  gains a `fuzzyValue` parameter (`SetFuzzyValue`, via the
+  default-constructor + `SetArguments`/`SetTools` split the two-shape
+  constructors' internal auto-`Build()` otherwise prevents) and a
+  `BRepExtrema_DistShapeShape`-based "faces are nearly touching" hint on
+  failure. New `k_max_tolerance`/`k_fix_shape` (`BRep_Tool::Tolerance` walk +
+  `ShapeFix_Shape` wrapper, cad-app-design.md SS8.2).
+- `Shape.swift`: `boolean(_:target:tool:)` is now a fuzzy-retry-ladder
+  wrapper (0 → 1e-6 → 1e-5 → 1e-4, cad-app-design.md SS8.1) returning which
+  value succeeded; new `maxTolerance`/`fixed()`.
+- `Evaluator.swift`: `EvaluationResult.diagnostics: [NodeID: String]`, a
+  soft-warning channel distinct from hard failures — populated when a
+  boolean needed a coarser fuzzy value, or a shape's tolerance crosses the
+  new `Evaluator.toleranceWarningThreshold` (0.01mm), gated by a new
+  `Operation.canInflateTolerance` (boolean/fillet/chamfer only).
+- `Packages/CadKernel/Sources/CadKernel/FeatureTimeline.swift`: `FeatureStep`
+  + a pure `linearize(_ document:) -> [FeatureStep]` reconstructing the
+  linear build order from a `Document`'s single tip. Lives in CadKernel, not
+  the App target, despite being app-facing — pure logic, headlessly
+  testable, and there's no App-level XCTest target to put it in instead.
+- `App/CadApp/Document/AppModel.swift`: rewritten around the feature
+  timeline (`features`/`stagedBody`, replacing the fixed
+  `boxID`/`filletID`/`extrudeNodeID` fields) — box/cylinder primitives,
+  sketch extrude/revolve, boolean union/subtract/intersect (staged-body
+  combine), and fillet/chamfer (all-edges or a tapped edge via
+  `EdgeSelectionMode.tapToSelect` + `JunctionRef.nearPoint`) are all now
+  user-appendable. Sketch dimensioning (tap an entity, type an exact
+  length/radius via `.distance`/`.radius` constraints) and re-editing an
+  already-committed sketch feature (`editSketchFeature`) close the "sketch
+  it roughly, then resize precisely" gap Adam flagged directly. Autosave now
+  persists/restores the whole `Document`, not two scalar params.
+- `App/CadApp/ContentView.swift`: rebuilt around the timeline — a Features
+  list (per-step label, inline error/diagnostic, "Try chamfer instead" on a
+  failed fillet, delete-last), Add Body, a Staged Body section (preview +
+  combine), and a Fillet/Chamfer section.
+- 12 new `Packages/CadKernel` tests: fuzzy-ladder order/default, oversized-
+  radius and corner-blend heuristic-message content, tolerance/fix
+  round-trip, 5 `FeatureTimeline.linearize` fixtures, boolean subtract/
+  intersect golden-shape cases, one end-to-end `.boolean` Evaluator case —
+  70/70 passing headlessly on macOS.
+
+### Decided
+- **Scope expanded beyond the roadmap paragraph, by Adam's explicit
+  direction.** Investigation found the kernel/evaluator layer already
+  supported extrude/revolve/boolean/chamfer/cylinder in full (Phases 2/4)
+  but nothing in the UI exposed them — "wired end-to-end" meant building the
+  real feature-timeline UI the design doc's core operation set always
+  assumed, not just this phase's failure-UX half. See ROADMAP.md's Phase 5
+  section for the full reasoning and the trims that came with it
+  (delete-last-only, sketch-only re-edit, no simultaneous staged-body
+  display, no angle-chamfer UI).
+- **A genuine `IsDone() == false` boolean failure proved unreproducible**
+  with simple primitive geometry against this OCCT 8.x build, even at
+  near-tangent box/cylinder configurations designed to trigger it — OCCT's
+  boolean algorithm is more robust here than cad-app-design.md SS8.1's own
+  framing assumes for simple shapes. The fuzzy ladder's mechanism (order,
+  default pass-through) is unit-tested; actually watching it engage is left
+  to on-device modeling with real geometry, same "feel over correctness"
+  pattern already established for hover/inference-quality in prior phases.
+
+### Fixed (found by the build, not by inspection)
+- `Operation` (CadKernel) collided with `Foundation.Operation` (`NSOperation`)
+  once `AppModel`/`ContentView` started naming the type explicitly in
+  function signatures — qualified as `CadKernel.Operation` at the ambiguous
+  call sites.
+- `AppModel.init()` read `self.features` while `history` (a later stored
+  property) was still unassigned — Swift only unlocks full `self` access
+  once every stored property has a value, so even reading back an
+  already-assigned property earlier in the same initializer is illegal.
+  Fixed by building every seed value (`initialFeatures`/`initialSketches`/
+  `initialStagedBody`/`seedDocument`) as a local `let` first, the same
+  pattern every prior phase's own `init()` already used for exactly this
+  reason.
+
+### Verified
+- `swift test`: 70/70 passing headlessly (no device/simulator needed).
+- Regenerated `CadApp.xcodeproj` via `xcodegen generate` and built the App
+  target for the iPad Pro 11" (M4) simulator via `xcodebuild`; installed and
+  launched — the default 40×30×20mm/r3 box renders correctly through the new
+  feature-timeline path, with the Features/Add Body/Fillet-Chamfer sidebar
+  sections all present (screenshot taken during this build). No touch-
+  injection tooling was available in this environment to drive an actual
+  Add-Cylinder → combine, edge-tap → fillet, or sketch-dimension pass through
+  the simulator, so that full interactive checklist is still owed — see
+  ROADMAP.md's Phase 5 section. The validation gate is **not** closed on
+  this pass.
+
 ## [Unreleased] — Phase 4 validation gate closed
 
 ### Decided

@@ -13,7 +13,7 @@ public enum JunctionResolver {
         case .between(let a, let b):
             let shapeA = try shapeFor(a)
             let shapeB = try shapeFor(b)
-            let (combined, sectionEdges) = try Shape.boolean(.union, target: shapeA, tool: shapeB)
+            let (combined, sectionEdges, _) = try Shape.boolean(.union, target: shapeA, tool: shapeB)
             guard !sectionEdges.isEmpty else {
                 throw KernelError(message: "JunctionRef.between found no seam between these two nodes -- do they actually overlap?")
             }

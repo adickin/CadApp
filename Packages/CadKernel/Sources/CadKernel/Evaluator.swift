@@ -33,6 +33,13 @@ public enum EvaluationError: Error, CustomStringConvertible, Sendable {
 public struct EvaluationResult: Sendable {
     public var shapes: [NodeID: Result<Shape, EvaluationError>]
 
+    /// Non-fatal warnings, distinct from `shapes`' hard success/failure --
+    /// cad-app-design.md SS8.1/8.2: a boolean that only succeeded after
+    /// loosening its fuzzy tolerance, or a shape whose tolerance crossed
+    /// `Evaluator.toleranceWarningThreshold`, isn't a failure, but is worth
+    /// surfacing.
+    public var diagnostics: [NodeID: String] = [:]
+
     public func shape(for id: NodeID) -> Shape? {
         if case .success(let shape) = shapes[id] {
             return shape
@@ -54,6 +61,13 @@ public struct EvaluationResult: Sendable {
 /// without a separate marking pass, while unrelated siblings keep their
 /// cached `Shape`.
 public actor Evaluator {
+    /// cad-app-design.md SS8.2: warn (and opportunistically ShapeFix_Shape,
+    /// see `evaluateUncached`) once a shape's max tolerance crosses this --
+    /// comfortably above OCCT's own typical default (~1e-3mm to 1e-7mm
+    /// depending on operation) so this only fires on genuine inflation, not
+    /// routine boolean/fillet tolerance.
+    public static let toleranceWarningThreshold: Double = 0.01 // mm
+
     private var cache: [NodeID: (contentHash: Int, shape: Shape)] = [:]
 
     public init() {}
@@ -61,6 +75,7 @@ public actor Evaluator {
     public func evaluate(_ document: Document) -> EvaluationResult {
         var contentHashes: [NodeID: Int] = [:]
         var shapes: [NodeID: Result<Shape, EvaluationError>] = [:]
+        var diagnostics: [NodeID: String] = [:]
         var inProgress: Set<NodeID> = []
 
         func hash(of id: NodeID) throws -> Int {
@@ -103,7 +118,28 @@ public actor Evaluator {
             }
 
             do {
-                let shape = try evaluateOperation(node.operation, document: document, resolve: evaluateNode)
+                var (shape, diagnostic) = try evaluateOperation(node.operation, document: document, resolve: evaluateNode)
+
+                // SS8.2: tolerance-inflation tracking + opportunistic fix,
+                // for the operations that actually combine/modify geometry
+                // (a fresh box/cylinder/sketch profile has nothing to have
+                // inflated). A fix failure is silently ignored -- keep the
+                // original shape rather than turn a soft warning into a hard
+                // failure.
+                if node.operation.canInflateTolerance {
+                    let tolerance = shape.maxTolerance
+                    if tolerance > Evaluator.toleranceWarningThreshold {
+                        let toleranceNote = "tolerance grew to \(tolerance)mm on this feature"
+                        diagnostic = [diagnostic, toleranceNote].compactMap { $0 }.joined(separator: " -- ")
+                        if let fixedShape = try? shape.fixed() {
+                            shape = fixedShape
+                        }
+                    }
+                }
+
+                if let diagnostic {
+                    diagnostics[id] = diagnostic
+                }
                 return .success(shape)
             } catch let error as EvaluationError {
                 return .failure(error)
@@ -116,7 +152,7 @@ public actor Evaluator {
             _ = evaluateNode(root)
         }
 
-        return EvaluationResult(shapes: shapes)
+        return EvaluationResult(shapes: shapes, diagnostics: diagnostics)
     }
 
     /// Convenience for evaluating a single node outside the full-document
@@ -141,11 +177,14 @@ public actor Evaluator {
 /// resolved, via `resolve`) upstream shapes. `resolve` returns a `Result`
 /// (not throwing) so a failed dependency surfaces as a normal
 /// `EvaluationError` rather than an uncaught throw from inside a closure.
+/// The returned `diagnostic` is a non-fatal warning (cad-app-design.md
+/// SS8.1) distinct from throwing -- currently only `.boolean` can produce
+/// one (a fuzzy retry that needed to loosen tolerance to succeed).
 private func evaluateOperation(
     _ operation: Operation,
     document: Document,
     resolve: (NodeID) -> Result<Shape, EvaluationError>
-) throws -> Shape {
+) throws -> (shape: Shape, diagnostic: String?) {
     func shape(for id: NodeID) throws -> Shape {
         switch resolve(id) {
         case .success(let shape): return shape
@@ -157,10 +196,10 @@ private func evaluateOperation(
     case .box(let origin, let size, let datumID):
         guard let datum = document.datums[datumID] else { throw EvaluationError.missingDatum(datumID) }
         let local = Shape.box(dx: size.x, dy: size.y, dz: size.z)
-        return try local.transformed(by: .placement(origin: origin, datum: datum))
+        return (try local.transformed(by: .placement(origin: origin, datum: datum)), nil)
 
     case .cylinder(let base, let axis, let radius, let height):
-        return try Shape.cylinder(base: base, axis: axis, radius: radius, height: height)
+        return (try Shape.cylinder(base: base, axis: axis, radius: radius, height: height), nil)
 
     case .extrude(let sketchID, let distance, let direction):
         guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
@@ -192,7 +231,7 @@ private func evaluateOperation(
         }
 
         let extruded = try face.extruded(by: extrudeVector)
-        return try extruded.transformed(by: .placement(origin: .zero, datum: datum))
+        return (try extruded.transformed(by: .placement(origin: .zero, datum: datum)), nil)
 
     case .revolve(let sketchID, let axis, let angle):
         guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
@@ -207,24 +246,31 @@ private func evaluateOperation(
         // transform is needed afterward.
         let worldFace = try face.transformed(by: .placement(origin: .zero, datum: datum))
         let (axisOrigin, axisDirection) = try resolveAxis(axis, document: document)
-        return try worldFace.revolved(axisOrigin: axisOrigin, axisDirection: axisDirection, angleDegrees: angle)
+        return (try worldFace.revolved(axisOrigin: axisOrigin, axisDirection: axisDirection, angleDegrees: angle), nil)
 
     case .boolean(let op, let target, let tool):
         let targetShape = try shape(for: target)
         let toolShape = try shape(for: tool)
-        return try Shape.boolean(op, target: targetShape, tool: toolShape).shape
+        let (resultShape, _, fuzzyValueUsed) = try Shape.boolean(op, target: targetShape, tool: toolShape)
+        // SS8.1: "warn the user if a coarse value was needed" -- 0 is the
+        // first, normal-tolerance rung of the ladder, so only note it when a
+        // coarser one was actually required to succeed.
+        let diagnostic = fuzzyValueUsed > 0
+            ? "boolean succeeded only after loosening tolerance to \(fuzzyValueUsed)mm"
+            : nil
+        return (resultShape, diagnostic)
 
     case .fillet(let junction, let radius):
         let (baseShape, edgeIndices) = try JunctionResolver.resolve(junction, shapeFor: shape(for:))
-        return try baseShape.filleted(edges: edgeIndices, radius: radius)
+        return (try baseShape.filleted(edges: edgeIndices, radius: radius), nil)
 
     case .chamfer(let junction, let distance, let angle):
         let (baseShape, edgeIndices) = try JunctionResolver.resolve(junction, shapeFor: shape(for:))
-        return try baseShape.chamfered(edges: edgeIndices, distance: distance, angle: angle)
+        return (try baseShape.chamfered(edges: edgeIndices, distance: distance, angle: angle), nil)
 
     case .transform(let node, let matrix):
         let inputShape = try shape(for: node)
-        return try inputShape.transformed(by: matrix)
+        return (try inputShape.transformed(by: matrix), nil)
     }
 }
 

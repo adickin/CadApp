@@ -11,6 +11,19 @@ public struct Mesh {
     public var vertexCount: Int { vertices.count / 3 }
     public var triangleCount: Int { indices.count / 3 }
 
+    /// An empty mesh -- ROADMAP.md Phase 5: `AppModel` publishes this (not
+    /// `nil`) when there's genuinely no shape to display (e.g. every feature
+    /// deleted), since the renderer only clears its GPU buffers when it's
+    /// actually told to update with an empty mesh, not when handed nothing
+    /// at all.
+    public static let empty = Mesh(vertices: [], indices: [], faceIds: [])
+
+    public init(vertices: [Float], indices: [UInt32], faceIds: [UInt32]) {
+        self.vertices = vertices
+        self.indices = indices
+        self.faceIds = faceIds
+    }
+
     init(copying meshOut: KMeshOut) {
         if meshOut.vertexCount > 0, let src = meshOut.vertices {
             vertices = Array(UnsafeBufferPointer(start: src, count: Int(meshOut.vertexCount) * 3))
@@ -44,6 +57,13 @@ public struct EdgePolylines {
     }
 
     public let polylines: [Polyline]
+
+    /// See `Mesh.empty`'s doc comment -- same reasoning, same fix.
+    public static let empty = EdgePolylines(polylines: [])
+
+    public init(polylines: [Polyline]) {
+        self.polylines = polylines
+    }
 
     init(copying out: KEdgePolylinesOut) {
         guard out.polylineCount > 0, let pointsSrc = out.points,

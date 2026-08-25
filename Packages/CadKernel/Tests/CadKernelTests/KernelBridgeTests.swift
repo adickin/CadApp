@@ -123,7 +123,7 @@ final class KernelBridgeTests: XCTestCase {
         ])
         let boxB = try Shape.box(dx: 4, dy: 4, dz: 10).transformed(by: postPlacement)
 
-        let (fused, sectionEdges) = try Shape.boolean(.union, target: boxA, tool: boxB)
+        let (fused, sectionEdges, _) = try Shape.boolean(.union, target: boxA, tool: boxB)
         XCTAssertFalse(sectionEdges.isEmpty, "two overlapping boxes should produce section edges at their seam")
         for index in sectionEdges {
             XCTAssertLessThan(index, fused.edgeCount)
@@ -131,6 +131,45 @@ final class KernelBridgeTests: XCTestCase {
 
         let mesh = try fused.tessellated(deflection: 0.1)
         XCTAssertGreaterThan(mesh.vertexCount, 0)
+    }
+
+    func testBooleanSubtractDrillsAHole() throws {
+        // ROADMAP.md Phase 5: subtract is now user-appendable (a cylinder
+        // "hole" tool body combined via AppModel.combineWithStagedBody).
+        // A cylinder through-drilled along Z should reduce the box to a
+        // solid with a hole, but never to nothing.
+        let box = Shape.box(dx: 10, dy: 10, dz: 10)
+        let drill = try Shape.cylinder(base: Point3(x: 5, y: 5, z: -5), axis: Vector3(x: 0, y: 0, z: 1), radius: 2, height: 20)
+
+        let (result, _, fuzzyValueUsed) = try Shape.boolean(.subtract, target: box, tool: drill)
+        XCTAssertEqual(fuzzyValueUsed, 0)
+
+        let mesh = try result.tessellated(deflection: 0.1)
+        XCTAssertGreaterThan(mesh.vertexCount, 0)
+        // A full through-hole leaves more edges than a plain box's 12 --
+        // the drilled bore adds its own circular edges top and bottom.
+        XCTAssertGreaterThan(result.edgeCount, 12)
+    }
+
+    func testBooleanIntersectKeepsOnlyTheOverlap() throws {
+        let boxA = Shape.box(dx: 10, dy: 10, dz: 10)
+        let boxB = try Shape.box(dx: 10, dy: 10, dz: 10).transformed(by: Matrix4(m: [
+            1, 0, 0, 5,
+            0, 1, 0, 5,
+            0, 0, 1, 5,
+            0, 0, 0, 1,
+        ]))
+
+        let (result, _, _) = try Shape.boolean(.intersect, target: boxA, tool: boxB)
+        let mesh = try result.tessellated(deflection: 0.1)
+        XCTAssertGreaterThan(mesh.vertexCount, 0)
+
+        // The overlap of two 10mm cubes offset by 5mm on every axis is a
+        // 5x5x5 cube -- bounding box should reflect that, not either
+        // original 10mm cube.
+        let xValues = stride(from: 0, to: mesh.vertices.count, by: 3).map { mesh.vertices[$0] }
+        XCTAssertEqual(xValues.max() ?? 0, 10, accuracy: 0.01)
+        XCTAssertEqual(xValues.min() ?? 0, 5, accuracy: 0.01)
     }
 
     func testChamferSucceedsOnBoxEdges() throws {
@@ -279,5 +318,70 @@ final class KernelBridgeTests: XCTestCase {
         let mesh = try revolved.tessellated(deflection: 0.2)
         XCTAssertGreaterThan(mesh.vertexCount, 0)
         XCTAssertGreaterThan(mesh.triangleCount, 0)
+    }
+
+    // MARK: - Phase 5: failure UX (cad-app-design.md SS8)
+
+    func testOversizedFilletRadiusMentionsRadiusHeuristic() {
+        // A single edge of a 10mm box filleted at r=100 -- textbook
+        // "radius >= half the shortest adjacent edge."
+        let box = Shape.box(dx: 10, dy: 10, dz: 10)
+        XCTAssertThrowsError(try box.filleted(edges: [0], radius: 100)) { error in
+            let message = "\(error)"
+            XCTAssertTrue(message.contains("radius may be too large"), "got: \(message)")
+        }
+    }
+
+    func testCornerBlendFilletMentionsConvergingEdgesHeuristic() {
+        // All 12 edges of a box filleted at r=6 (> half the 10mm edge
+        // length) -- every vertex has all 3 of its edges requested, so this
+        // should trip both heuristics at once.
+        let box = Shape.box(dx: 10, dy: 10, dz: 10)
+        XCTAssertThrowsError(try box.filleted(edges: Array(0..<12), radius: 6)) { error in
+            let message = "\(error)"
+            XCTAssertTrue(message.contains("corner blends"), "got: \(message)")
+        }
+    }
+
+    func testBooleanFuzzyRetryLadderOrderAndDefault() throws {
+        // cad-app-design.md SS8.1: "retry with SetFuzzyValue() escalating
+        // through 1e-6 -> 1e-5 -> 1e-4." A real IsDone()==false boolean
+        // failure needing the ladder to actually engage wasn't reproducible
+        // with simple primitive geometry against this OCCT build (booleans
+        // between boxes/cylinders proved robust even at near-zero
+        // gaps/overlaps) -- exercising the ladder actually kicking in is
+        // left to manual on-device modeling, same as every other "feel,
+        // not correctness" gap this roadmap has flagged. This asserts the
+        // two properties that *are* mechanically testable: the escalation
+        // order itself, and that a normal (well-posed) boolean doesn't pay
+        // for any retries it doesn't need.
+        XCTAssertEqual(Shape.fuzzyRetryLadder, [0, 1e-6, 1e-5, 1e-4])
+
+        let boxA = Shape.box(dx: 10, dy: 10, dz: 10)
+        let boxB = try Shape.box(dx: 4, dy: 4, dz: 4).transformed(by: Matrix4(m: [
+            1, 0, 0, 3,
+            0, 1, 0, 3,
+            0, 0, 1, 3,
+            0, 0, 0, 1,
+        ]))
+        let (_, _, fuzzyValueUsed) = try Shape.boolean(.union, target: boxA, tool: boxB)
+        XCTAssertEqual(fuzzyValueUsed, 0)
+    }
+
+    func testMaxToleranceAndFixShapeRoundTrip() throws {
+        // cad-app-design.md SS8.2: tolerance tracking + opportunistic fix.
+        // A plain box has no accumulated tolerance to speak of; this checks
+        // the API round-trips (non-negative reading, `fixed()` returns a
+        // still-valid, still-tessellatable shape) rather than asserting a
+        // specific numeric inflation, which needs a much longer operation
+        // chain to occur at all.
+        let box = Shape.box(dx: 10, dy: 10, dz: 10)
+        XCTAssertGreaterThanOrEqual(box.maxTolerance, 0)
+
+        let filleted = try box.filleted(edges: Array(0..<12), radius: 1)
+        let fixed = try filleted.fixed()
+        XCTAssertGreaterThanOrEqual(fixed.maxTolerance, 0)
+        let mesh = try fixed.tessellated(deflection: 0.1)
+        XCTAssertGreaterThan(mesh.vertexCount, 0)
     }
 }
