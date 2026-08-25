@@ -5,6 +5,23 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 4 validation gate closed
+
+### Decided
+- **Phase 4 validation gate: closed.** Manual: Adam built, installed, and
+  launched on his physical iPhone 14 Pro (via `devicectl`, same device as
+  Phases 1–3). "Seems to work" — accepted as validated for now. Phase 5 is
+  unblocked.
+- **Still genuinely open** (not resolved, just not blocking): everything
+  actually exercised so far is the finger-only fallback path (§7.6) — the
+  iPhone 14 Pro has no Apple Pencil, so SS7.1's Pencil-draws/fingers-
+  navigate routing and hover-before-commit (§7.3) have never fired against
+  real sketch geometry. No iPad testing at all yet. Inference-quality feel
+  per entity type wasn't specifically part of the confirmation. The
+  interactive arc tool, ghosted-glyph reject gesture, and `predictedTouches`
+  gaps from the implementation pass are still open too. See ROADMAP.md's
+  Phase 4 section for the carried-forward checklist.
+
 ## [Unreleased] — Phase 4: Sketching (implemented, pending on-device validation)
 
 ### Added

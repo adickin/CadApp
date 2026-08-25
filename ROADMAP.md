@@ -391,7 +391,7 @@ Gate closed — Phase 4 can start. The items above carry forward as real
 follow-ups, ideally picked up once Phase 4 puts an iPad+Pencil session in
 front of this anyway.
 
-## Phase 4 — Sketching (= M4, in full) — STATUS: implemented, pending on-device validation
+## Phase 4 — Sketching (= M4, in full) — STATUS: implemented
 
 planegcs vendored as a second submodule at `Vendor/planegcs` (added here, not
 in Phase 0 — no need to carry it through the tracer bullet). Sketch entities
@@ -552,28 +552,37 @@ Phase 4's manual testing should settle the open "smallest supported
 iPhone" question (design doc §15 #7) — try it on the smallest current
 iPhone available, not just whatever's at hand.
 
-**Still genuinely open, not just unblocking-but-unresolved per the pattern
-Phases 1–3 set** (closing the gate isn't the same as every checklist item
-being struck off):
+- [x] *Manual, on an actual device:* accepted by Adam (2026-08-25) — built,
+  installed, and launched on his physical iPhone 14 Pro (via `devicectl`,
+  same device as Phases 1–3). "Seems to work" — accepted as validated for
+  now, same brief-but-real bar Phase 3's confirmation set.
 
-- [ ] **Every bit of inference/finger-fallback feel is completely
-  untested on a real device.** This is the item that matters most — the
-  roadmap called this out in advance as "a feel problem, not a correctness
-  problem," and nothing here changes that; only hands and a Pencil can
-  judge it.
-- [ ] No iPad-with-Pencil testing at all yet (same gap Phases 1–3 left
-  open) — hover-before-commit (§7.3) still has never fired against real
-  sketch geometry either.
+**Still genuinely open, not just unblocking-but-unresolved per Adam's call**
+(same pattern as every prior phase's gate — closing isn't the same as every
+checklist item being struck off):
+
+- [ ] **Pencil-specific behavior is completely untested.** The iPhone 14
+  Pro has no Apple Pencil, so everything actually exercised so far is the
+  finger-only fallback path (§7.6) — SS7.1's "Pencil draws, fingers
+  navigate" routing, `coalescedTouches`/`preciseLocation` stroke fidelity,
+  and hover-before-commit (§7.3) against real sketch geometry have never
+  fired. This is the item that matters most, same as Phase 3 flagged for
+  hover and it's still true here.
+- [ ] No iPad testing at all yet (same gap Phases 1–3 left open) — sketch
+  UI layout/density and finger-fallback feel haven't been judged on the
+  flagship target.
 - [ ] The "smallest supported iPhone" question (§15 #7) is still open.
+- [ ] Inference-quality feel (the actual "smart or dumb" judgment SS5.4
+  calls out) wasn't specifically part of Adam's brief confirmation — worth
+  a dedicated pass per entity type, not assumed from "seems to work."
 - [ ] The interactive arc tool, ghosted-glyph reject gesture, and
   `predictedTouches` gaps above are real scope trims, not polish — worth
   scheduling explicitly rather than assuming they'll get picked up
   incidentally.
 
-Gate does not close on this pass — Phase 5 should not start until the
-manual checklist above actually happens, same as ROADMAP.md's standing
-policy that closing a phase's implementation and closing its validation
-gate are two different, separately-recorded events.
+Gate closed — Phase 5 can start. The items above carry forward as real
+follow-ups, ideally picked up once an iPad+Pencil session is in front of
+this anyway.
 
 ## Phase 5 — Full operations & failure UX (= M5 + §8, in full)
 
