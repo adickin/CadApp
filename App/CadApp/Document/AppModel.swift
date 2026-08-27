@@ -36,6 +36,27 @@ enum FilletChamferKind: Equatable {
     case chamfer
 }
 
+/// What an extrude/revolve of a sketch region turns into (ROADMAP.md Phase
+/// 6b). `.newBody` is Phase 6a's behavior, kept as the default: the solid is
+/// staged, and the user decides later how (or whether) to combine it.
+/// `.join`/`.cut` do the boolean in the same action -- the natural thing to
+/// want once you can sketch on a face, where "draw a pocket, extrude it into
+/// the material, subtract" is three steps for one intent. They append the
+/// extrude and the boolean together, so undo takes back the whole gesture.
+enum ExtrudeResult: Equatable {
+    case newBody
+    case join
+    case cut
+
+    var booleanOp: BooleanOp? {
+        switch self {
+        case .newBody: return nil
+        case .join: return .union
+        case .cut: return .subtract
+        }
+    }
+}
+
 /// What a Select-mode touch-down grabbed (ROADMAP.md Phase 5e/5g) -- a
 /// sketch point (drag to move it, per Phase 5e) or a line entity's
 /// dimension (drag to offset it away from the line, per Phase 5g).
@@ -124,6 +145,21 @@ final class AppModel: ObservableObject {
     /// creates undo entries.
     @Published var previewingStagedBodyID: NodeID?
 
+    /// Bodies a boolean has already consumed as its `tool`. Not displayed and
+    /// not part of the linear timeline, but they must still be *in the
+    /// document*: a `.boolean`'s tool is a `NodeID`, and evaluating one whose
+    /// tool node isn't in `Document.nodes` fails with `.missingNode`.
+    ///
+    /// Before Phase 6b, `combineWithStagedBody` dropped the body from
+    /// `stagedBodies` without putting it anywhere else, so `makeDocument`
+    /// (which builds `nodes` from `features + stagedBodies`) emitted a
+    /// boolean pointing at a node that didn't exist -- every combine
+    /// produced a failed node and left the previous shape on screen.
+    /// `syncFieldsFromHistory` rebuilds this from the document the same way
+    /// it rebuilds the other two lists: nodes outside the chain that
+    /// something else references.
+    @Published private(set) var consumedBodies: [FeatureStep] = []
+
     @Published var mesh: Mesh?
     @Published var edges: EdgePolylines?
     @Published var canUndo = false
@@ -151,6 +187,22 @@ final class AppModel: ObservableObject {
     @Published var sketchOpMode: SketchOpMode = .extrude
     @Published var extrudeDistance: Double = 10
     @Published var revolveAngle: Double = 360
+    /// Which way an extrude leaves its sketch plane. Only ever `.positive`
+    /// before ROADMAP.md Phase 6b, where it became load-bearing: a sketch on
+    /// a face extrudes along that face's *outward* normal, so `.positive`
+    /// adds a boss and `.negative` drives into the material -- which is what
+    /// makes a cut possible at all.
+    @Published var extrudeDirection: ExtrudeDirection = .positive
+    /// What the extruded solid should *become* (ROADMAP.md Phase 6b).
+    /// Choosing `.cut` flips the direction to point into the material, since
+    /// that's what "cut" means every time; the user can still override it
+    /// afterward for the unusual case.
+    @Published var extrudeResult: ExtrudeResult = .newBody {
+        didSet {
+            guard extrudeResult != oldValue else { return }
+            extrudeDirection = (extrudeResult == .cut) ? .negative : .positive
+        }
+    }
 
     @Published var filletChamferKind: FilletChamferKind = .fillet
     @Published var filletChamferValue: Double = 3
@@ -195,7 +247,37 @@ final class AppModel: ObservableObject {
     /// range. See `nearestOtherSolvedPoint`.
     @Published var sketchSnapHighlight: [SIMD3<Float>]?
 
+    /// A planar face of the current tip, picked in the viewport while no
+    /// sketch is open (ROADMAP.md Phase 6b) -- what "Sketch on Face" seats
+    /// the next sketch on. Only the *tip* is offered: a staged body is drawn
+    /// alongside it but isn't what the timeline is building on, and its face
+    /// IDs are shifted above `pickableFaceIndexLimit` precisely so a tap on
+    /// one can be told apart here (same reasoning as the edge limit that
+    /// keeps fillets off staged bodies).
+    struct FaceSelection: Equatable {
+        let node: NodeID
+        let faceIndex: Int
+        /// The face's centroid and outward normal, as resolved right now --
+        /// copied into the sketch's `FaceRef` when the sketch starts, and
+        /// re-resolved from there on every later evaluation.
+        let point: Point3
+        let normal: Vector3
+    }
+
+    @Published private(set) var selectedFace: FaceSelection?
+    /// Why the last face tap didn't produce a usable sketch plane, if it
+    /// didn't -- so the sidebar can say "that face is curved" rather than
+    /// leaving the button mysteriously greyed out.
+    @Published private(set) var faceSelectionProblem: String?
+
     private var currentShape: Shape?
+    /// Every node's shape from the last evaluation (ROADMAP.md Phase 6b) --
+    /// what a face pick queries for its plane, and what re-seats a
+    /// face-sketched plane when its sketch is re-opened for editing. Kept
+    /// alongside `currentShape` (still the single tip shape export and
+    /// fillet/chamfer act on) rather than replacing it: this is a lookup
+    /// table, not a statement about which body is "the" body.
+    private var evaluatedShapes: [NodeID: Shape] = [:]
     /// Every shape currently *drawn* (the tip plus any staged bodies,
     /// ROADMAP.md Phase 6a) -- what an adaptive-deflection camera change
     /// re-tessellates, so zooming doesn't silently drop the staged bodies
@@ -207,6 +289,9 @@ final class AppModel: ObservableObject {
     /// came from a staged body, whose edges are drawn but must never be fed
     /// to a fillet/chamfer on the tip. See `merged(_:)`/`handlePick`.
     private var pickableEdgeIndexLimit = 0
+    /// The same bound at the face level (ROADMAP.md Phase 6b) -- see
+    /// `FaceSelection`.
+    private var pickableFaceIndexLimit = 0
     private let evaluator = Evaluator()
     private let history: DocumentHistory
 
@@ -281,13 +366,45 @@ final class AppModel: ObservableObject {
     /// `ContentView` show "Update" instead of "Extrude"/"Revolve".
     var isEditingExistingSketch: Bool { editingNodeID != nil }
 
+    /// Whether the active sketch sits on a body's face rather than a datum
+    /// plane (ROADMAP.md Phase 6b) -- lets the sidebar label the extrude
+    /// direction "Out/Into" (the face's own normal) instead of "Up/Down".
+    var isSketchingOnAFace: Bool {
+        guard let plane = activeSketch?.plane, case .face = plane else { return false }
+        return true
+    }
+
     /// The active sketch's plane in world space, for `MetalView`'s raw-touch
-    /// unprojection (SS7.2) -- always `worldXY` in v1 (SS15 #5: no custom-
-    /// datum-picking UX), exposed as a plain `Datum` value so the input
-    /// layer doesn't need to resolve `DatumID`s itself.
-    var sketchDatum: Datum? {
-        guard let activeSketch else { return nil }
-        return BuiltInDatum.all[activeSketch.datum]
+    /// unprojection (SS7.2), the grid/axes, and every world-space stroke --
+    /// exposed as a plain `Datum` value so the input layer doesn't need to
+    /// resolve a `SketchPlaneRef` itself.
+    ///
+    /// Resolved once per sketch session rather than computed on demand: for a
+    /// face-seated sketch (ROADMAP.md Phase 6b) resolution is a kernel call
+    /// over every face of the body, and this is read on every touch sample of
+    /// a 240Hz Pencil stroke. Nothing can move the plane mid-session anyway
+    /// -- the base body's own parameters aren't editable while a sketch is
+    /// open on it.
+    var sketchDatum: Datum? { activeSketchDatum }
+    private var activeSketchDatum: Datum?
+
+    /// The datum a sketch's 2D points are *drawn* against. Identical to what
+    /// `Evaluator` uses for a datum-plane sketch; for a face-seated one it's
+    /// the same plane lifted `faceSketchDrawOffset` mm along its own normal,
+    /// which changes no local coordinate (see `Datum.offsetAlongNormal`) but
+    /// keeps strokes, grid, dimensions, and the region highlight from
+    /// z-fighting with the face triangles they sit exactly on top of.
+    private func resolveSketchDatum(for plane: SketchPlaneRef) -> Datum? {
+        let resolved = try? SketchPlaneResolver.datum(
+            for: plane,
+            datums: BuiltInDatum.all,
+            shapeForNode: { [evaluatedShapes] node in
+                guard let shape = evaluatedShapes[node] else { throw EvaluationError.missingNode(node) }
+                return shape
+            })
+        guard let resolved else { return nil }
+        guard case .face = plane else { return resolved }
+        return resolved.offsetAlongNormal(by: SketchPlaneResolver.faceSketchDrawOffset)
     }
 
     /// Every `Sketch.points` entry's current position (solved when
@@ -360,29 +477,33 @@ final class AppModel: ObservableObject {
         let initialFeatures: [FeatureStep]
         let initialSketches: [SketchID: Sketch]
         let initialStagedBodies: [FeatureStep]
+        let initialConsumedBodies: [FeatureStep]
 
         if let restoredDocument = Self.loadAutosaveDocument() {
             let linearized = FeatureTimeline.linearize(restoredDocument)
-            let chainIDs = Set(linearized.map(\.nodeID))
+            let offChain = Self.nodesOffTheChain(in: restoredDocument, chain: Set(linearized.map(\.nodeID)))
             initialFeatures = linearized
             initialSketches = restoredDocument.sketches
-            initialStagedBodies = Self.findOrphanNodes(in: restoredDocument, excluding: chainIDs)
+            initialStagedBodies = offChain.staged
+            initialConsumedBodies = offChain.consumed
         } else {
             initialFeatures = []
             initialSketches = [:]
             initialStagedBodies = []
+            initialConsumedBodies = []
         }
 
         let seedDocument = Self.makeDocument(
             features: initialFeatures, sketches: initialSketches, stagedBodies: initialStagedBodies,
-            displayNodeID: initialFeatures.last?.nodeID
+            consumedBodies: initialConsumedBodies, displayNodeID: initialFeatures.last?.nodeID
         )
 
         self.features = initialFeatures
         self.sketches = initialSketches
         self.stagedBodies = initialStagedBodies
+        self.consumedBodies = initialConsumedBodies
         self.unconsumedSketchOrder = Self.unusedSketchIDs(
-            in: initialSketches, features: initialFeatures, stagedBodies: initialStagedBodies)
+            in: initialSketches, usedBy: initialFeatures + initialStagedBodies + initialConsumedBodies)
         self.history = DocumentHistory(initial: seedDocument)
 
         evaluateAndAutosave()
@@ -393,16 +514,18 @@ final class AppModel: ObservableObject {
     /// `previewingStagedBodyID`'s doc comment for why preview stays out of
     /// this).
     private var document: Document {
-        Self.makeDocument(features: features, sketches: sketches, stagedBodies: stagedBodies, displayNodeID: features.last?.nodeID)
+        Self.makeDocument(
+            features: features, sketches: sketches, stagedBodies: stagedBodies,
+            consumedBodies: consumedBodies, displayNodeID: features.last?.nodeID)
     }
 
     private static func makeDocument(
         features: [FeatureStep], sketches: [SketchID: Sketch],
-        stagedBodies: [FeatureStep], displayNodeID: NodeID?
+        stagedBodies: [FeatureStep], consumedBodies: [FeatureStep], displayNodeID: NodeID?
     ) -> Document {
         var doc = Document()
         doc.sketches = sketches
-        for step in features + stagedBodies {
+        for step in features + stagedBodies + consumedBodies {
             doc.nodes[step.nodeID] = Node(id: step.nodeID, operation: step.operation)
         }
         doc.roots = displayNodeID.map { [$0] } ?? []
@@ -443,28 +566,48 @@ final class AppModel: ObservableObject {
     private func syncFieldsFromHistory() {
         let doc = history.current
         let linearized = FeatureTimeline.linearize(doc)
-        let chainIDs = Set(linearized.map(\.nodeID))
+        let offChain = Self.nodesOffTheChain(in: doc, chain: Set(linearized.map(\.nodeID)))
         features = linearized
         sketches = doc.sketches
-        stagedBodies = Self.findOrphanNodes(in: doc, excluding: chainIDs)
-        unconsumedSketchOrder = Self.unusedSketchIDs(in: sketches, features: features, stagedBodies: stagedBodies)
+        stagedBodies = offChain.staged
+        consumedBodies = offChain.consumed
+        unconsumedSketchOrder = Self.unusedSketchIDs(
+            in: sketches, usedBy: features + stagedBodies + consumedBodies)
         previewingStagedBodyID = nil
         selectedSketchEntity = nil
+        clearFaceSelection()
     }
 
-    /// A staged body's node sits in `Document.nodes` without being a root
-    /// and without being referenced by anything else (it hasn't been
-    /// combined in yet) -- the nodes left over once the linearized chain is
-    /// excluded. Phase 5 assumed at most one; ROADMAP.md Phase 6a allows
-    /// several, so this returns all of them, ordered by node ID for a stable
-    /// list across undo/redo (`Document.nodes` is a dictionary, so its own
-    /// iteration order is meaningless and would otherwise reshuffle the
-    /// sidebar on every rebuild).
-    private static func findOrphanNodes(in document: Document, excluding chainIDs: Set<NodeID>) -> [FeatureStep] {
-        document.nodes
-            .filter { !chainIDs.contains($0.key) }
+    /// Splits the nodes that aren't part of the displayed timeline into the
+    /// two kinds that exist:
+    ///
+    /// - **staged** -- referenced by nothing. A body the user has added but
+    ///   not yet decided what to do with. Phase 5 assumed at most one;
+    ///   ROADMAP.md Phase 6a allows several.
+    /// - **consumed** -- referenced by something (in practice a boolean's
+    ///   `tool`). Invisible to the user, but it has to stay in the document
+    ///   or the boolean that consumed it can't evaluate. See
+    ///   `consumedBodies`.
+    ///
+    /// Both are ordered by node ID so the sidebar doesn't reshuffle on every
+    /// rebuild (`Document.nodes` is a dictionary; its iteration order is
+    /// meaningless).
+    ///
+    /// Classification deliberately uses `Operation.referencedNodeIDs`, not
+    /// `Document.dependencies(of:)`: a body whose *face* another sketch sits
+    /// on (Phase 6b) has not been consumed by anything and must keep its own
+    /// place in the timeline.
+    private static func nodesOffTheChain(in document: Document, chain: Set<NodeID>)
+        -> (staged: [FeatureStep], consumed: [FeatureStep]) {
+        let referenced = Set(document.nodes.values.flatMap { $0.operation.referencedNodeIDs })
+        let offChain = document.nodes
+            .filter { !chain.contains($0.key) }
             .map { FeatureStep(nodeID: $0.key, operation: $0.value.operation) }
             .sorted { $0.nodeID.uuid.uuidString < $1.nodeID.uuid.uuidString }
+        return (
+            staged: offChain.filter { !referenced.contains($0.nodeID) },
+            consumed: offChain.filter { referenced.contains($0.nodeID) }
+        )
     }
 
     // MARK: - Phase 5b: profiles (finished sketches not yet extruded/revolved)
@@ -488,13 +631,14 @@ final class AppModel: ObservableObject {
     }
 
     /// Every `SketchID` in `sketches` not referenced by any extrude/revolve
-    /// operation in `features`/`stagedBodies` -- same "leftover once the
-    /// referenced ones are excluded" idea as `findOrphanNodes`, applied to
-    /// sketches instead of nodes.
+    /// operation in `steps` -- same "leftover once the referenced ones are
+    /// excluded" idea as `nodesOffTheChain`, applied to sketches instead of
+    /// nodes. `steps` must include consumed bodies as well: a sketch cut into
+    /// the model is used, even though the body that used it is invisible.
     private static func unusedSketchIDs(
-        in sketches: [SketchID: Sketch], features: [FeatureStep], stagedBodies: [FeatureStep]
+        in sketches: [SketchID: Sketch], usedBy steps: [FeatureStep]
     ) -> [SketchID] {
-        let used = Set((features + stagedBodies).map(\.operation).compactMap(referencedSketchID))
+        let used = Set(steps.map(\.operation).compactMap(referencedSketchID))
         return sketches.keys.filter { !used.contains($0) }
     }
 
@@ -506,7 +650,7 @@ final class AppModel: ObservableObject {
     /// already remove a profile from `unconsumedSketchOrder` the moment
     /// it's used.
     var finishedSketches: [FinishedSketch] {
-        let used = Set((features + stagedBodies).map(\.operation).compactMap(Self.referencedSketchID))
+        let used = Set((features + stagedBodies + consumedBodies).map(\.operation).compactMap(Self.referencedSketchID))
         return unconsumedSketchOrder
             .filter { !used.contains($0) }
             .compactMap { id in sketches[id].map { FinishedSketch(sketchID: id, entityCount: $0.entities.count) } }
@@ -564,6 +708,13 @@ final class AppModel: ObservableObject {
                 self.currentShape = shape
             }
 
+            // ROADMAP.md Phase 6b: a face pick needs the *shape* behind the
+            // picked face index to ask it for a plane, and re-opening a
+            // face-seated sketch needs the shape its plane refers to, which
+            // isn't necessarily the tip. Both read this.
+            self.evaluatedShapes = result.shapes.compactMapValues { try? $0.get() }
+            self.refreshFaceSelection()
+
             let shapes = displayNodeIDs.compactMap { id -> Shape? in
                 if case .success(let shape) = result.shapes[id] { return shape }
                 return nil
@@ -608,22 +759,25 @@ final class AppModel: ObservableObject {
                 self.mesh = merged.mesh
                 self.edges = merged.edges
                 self.pickableEdgeIndexLimit = merged.pickableEdgeIndexLimit
+                self.pickableFaceIndexLimit = merged.pickableFaceIndexLimit
             }
         }
     }
 
     /// Concatenates several tessellated shapes into one mesh + one edge set,
     /// renumbering face and edge IDs so they stay unique across shapes.
-    /// Returns the exclusive upper bound of the *first* shape's edge indices
-    /// as `pickableEdgeIndexLimit` -- edges at or above it belong to a staged
-    /// body and must not be offered as fillet/chamfer targets on the tip.
+    /// Returns the exclusive upper bounds of the *first* shape's edge and
+    /// face indices -- anything at or above them belongs to a staged body,
+    /// which must not be offered as a fillet/chamfer target (Phase 6a) or as
+    /// a sketch plane (Phase 6b) on the tip.
     nonisolated private static func merged(_ tessellated: [(mesh: Mesh, edges: EdgePolylines)])
-        -> (mesh: Mesh, edges: EdgePolylines, pickableEdgeIndexLimit: Int)? {
+        -> (mesh: Mesh, edges: EdgePolylines, pickableEdgeIndexLimit: Int, pickableFaceIndexLimit: Int)? {
         guard !tessellated.isEmpty else { return nil }
         if tessellated.count == 1 {
             let only = tessellated[0]
             let limit = (only.edges.polylines.map(\.edgeIndex).max()).map { $0 + 1 } ?? 0
-            return (only.mesh, only.edges, limit)
+            let faceLimit = (only.mesh.faceIds.max()).map { Int($0) + 1 } ?? 0
+            return (only.mesh, only.edges, limit, faceLimit)
         }
 
         var vertices: [Float] = []
@@ -634,6 +788,7 @@ final class AppModel: ObservableObject {
         var faceIdOffset: UInt32 = 0
         var edgeIndexOffset = 0
         var pickableEdgeIndexLimit = 0
+        var pickableFaceIndexLimit = 0
 
         for (index, piece) in tessellated.enumerated() {
             vertices += piece.mesh.vertices
@@ -646,13 +801,17 @@ final class AppModel: ObservableObject {
             vertexOffset += UInt32(piece.mesh.vertexCount)
             faceIdOffset += (piece.mesh.faceIds.max() ?? 0) + 1
             edgeIndexOffset += (piece.edges.polylines.map(\.edgeIndex).max() ?? 0) + 1
-            if index == 0 { pickableEdgeIndexLimit = edgeIndexOffset }
+            if index == 0 {
+                pickableEdgeIndexLimit = edgeIndexOffset
+                pickableFaceIndexLimit = Int(faceIdOffset)
+            }
         }
 
         return (
             Mesh(vertices: vertices, indices: indices, faceIds: faceIds),
             EdgePolylines(polylines: polylines),
-            pickableEdgeIndexLimit
+            pickableEdgeIndexLimit,
+            pickableFaceIndexLimit
         )
     }
 
@@ -710,6 +869,10 @@ final class AppModel: ObservableObject {
         guard let tip = features.last, stagedBodies.contains(where: { $0.nodeID == body.nodeID }) else { return }
         features.append(FeatureStep(nodeID: NodeID(), operation: .boolean(op: op, target: tip.nodeID, tool: body.nodeID)))
         stagedBodies.removeAll { $0.nodeID == body.nodeID }
+        // Moved, not dropped -- the boolean still points at this node, and a
+        // document without it evaluates to `.missingNode`. See
+        // `consumedBodies`.
+        consumedBodies.append(body)
         reevaluate()
     }
 
@@ -733,7 +896,8 @@ final class AppModel: ObservableObject {
         }
         previewingStagedBodyID = body.nodeID
         let previewDocument = Self.makeDocument(
-            features: features, sketches: sketches, stagedBodies: stagedBodies, displayNodeID: body.nodeID
+            features: features, sketches: sketches, stagedBodies: stagedBodies,
+            consumedBodies: consumedBodies, displayNodeID: body.nodeID
         )
         runEvaluation(on: previewDocument, displaying: [body.nodeID], exportNodeID: body.nodeID)
     }
@@ -782,18 +946,44 @@ final class AppModel: ObservableObject {
     /// Only the last feature -- keeps this a stack, not general tree
     /// editing (matches "no general node deletion" scope decision).
     func deleteLastFeature() {
-        guard !features.isEmpty else { return }
-        features.removeLast()
+        guard let removed = features.popLast() else { return }
+        // Deleting a boolean un-consumes whatever it merged in: the body
+        // comes back as staged rather than being stranded in the document
+        // with nothing referencing it and no way to see or discard it.
+        if case .boolean(_, _, let tool) = removed.operation,
+           let index = consumedBodies.firstIndex(where: { $0.nodeID == tool }) {
+            stagedBodies.append(consumedBodies.remove(at: index))
+        }
         reevaluate()
     }
 
     // MARK: - Phase 4/5: sketching
 
-    /// Starts a new sketch on the world-XY plane (SS15 #5: no custom-datum
-    /// UX in v1) and selects the line tool. Any previous unfinished sketch
-    /// (one the user never committed) is discarded.
+    /// Starts a new sketch on the world-XY plane. Any previous unfinished
+    /// sketch (one the user never committed) is discarded.
     func beginSketch() {
-        activeSketch = Sketch(datum: BuiltInDatum.worldXY)
+        beginSketch(on: .datum(BuiltInDatum.worldXY))
+    }
+
+    /// Starts a new sketch on the face last picked in the viewport
+    /// (ROADMAP.md Phase 6b). The sketch stores a `FaceRef` -- the face's
+    /// centroid and outward normal, not a face *index* -- so the plane is
+    /// re-resolved against the body as it exists at each evaluation, and
+    /// resizing the base body carries the sketch (and anything extruded from
+    /// it) along with the face it was drawn on.
+    func beginSketchOnSelectedFace() {
+        guard let face = selectedFace else { return }
+        beginSketch(on: .face(FaceRef(node: face.node, point: face.point, normal: face.normal)))
+    }
+
+    private func beginSketch(on plane: SketchPlaneRef) {
+        guard let datum = resolveSketchDatum(for: plane) else {
+            sketchErrorMessage = "Couldn't place a sketch on that face -- try picking it again."
+            return
+        }
+        activeSketch = Sketch(plane: plane)
+        activeSketchDatum = datum
+        clearFaceSelection()
         solvedSketch = nil
         strokeStart = nil
         sketchErrorMessage = nil
@@ -818,9 +1008,10 @@ final class AppModel: ObservableObject {
     func editSketchFeature(_ step: FeatureStep) {
         let sketchID: SketchID
         switch step.operation {
-        case .extrude(let id, _, let distance, _):
+        case .extrude(let id, _, let distance, let direction):
             sketchID = id
             extrudeDistance = distance
+            extrudeDirection = direction
             sketchOpMode = .extrude
         case .revolve(let id, _, _, let angle):
             sketchID = id
@@ -829,9 +1020,12 @@ final class AppModel: ObservableObject {
         default:
             return // only sketch-based features are re-editable this phase
         }
-        guard let sketch = sketches[sketchID] else { return }
+        guard let sketch = sketches[sketchID],
+              let datum = resolveSketchDatum(for: sketch.plane) else { return }
 
         activeSketch = sketch
+        activeSketchDatum = datum
+        clearFaceSelection()
         editingNodeID = step.nodeID
         editingSketchID = sketchID
         selectedSketchEntity = nil
@@ -848,8 +1042,11 @@ final class AppModel: ObservableObject {
     /// brand-new sketch session): `finishSketch()` will just re-save the
     /// edited profile back into `sketches`, still unattached.
     func editProfile(_ sketchID: SketchID) {
-        guard let sketch = sketches[sketchID] else { return }
+        guard let sketch = sketches[sketchID],
+              let datum = resolveSketchDatum(for: sketch.plane) else { return }
         activeSketch = sketch
+        activeSketchDatum = datum
+        clearFaceSelection()
         editingNodeID = nil
         editingSketchID = sketchID
         selectedSketchEntity = nil
@@ -862,6 +1059,7 @@ final class AppModel: ObservableObject {
 
     func cancelSketch() {
         activeSketch = nil
+        activeSketchDatum = nil
         solvedSketch = nil
         strokeStart = nil
         sketchErrorMessage = nil
@@ -918,7 +1116,7 @@ final class AppModel: ObservableObject {
         let operation: CadKernel.Operation
         switch sketchOpMode {
         case .extrude:
-            operation = .extrude(sketch: sketchID, region: selectedRegion, distance: extrudeDistance, direction: .positive)
+            operation = .extrude(sketch: sketchID, region: selectedRegion, distance: extrudeDistance, direction: extrudeDirection)
         case .revolve:
             operation = .revolve(sketch: sketchID, region: selectedRegion, axis: .datum(BuiltInDatum.worldXY), angle: revolveAngle)
         }
@@ -962,7 +1160,7 @@ final class AppModel: ObservableObject {
     /// "Finish Sketch" is what leaves sketch mode now.
     func extrudeSelectedRegion() {
         commitRegionOperation { sketchID, region in
-            .extrude(sketch: sketchID, region: region, distance: extrudeDistance, direction: .positive)
+            .extrude(sketch: sketchID, region: region, distance: extrudeDistance, direction: extrudeDirection)
         }
     }
 
@@ -990,7 +1188,20 @@ final class AppModel: ObservableObject {
         // Deselect: the next extrude should be a deliberate "pick that face,
         // now this depth", not a second body from a still-armed selection.
         clearRegionSelection()
-        appendAsTipOrStaged(makeOperation(sketchID, region))
+
+        let operation = makeOperation(sketchID, region)
+        // ROADMAP.md Phase 6b: join/cut do the boolean in the same gesture.
+        // With no tip to combine against there's nothing to join *to*, so it
+        // falls back to a new body rather than failing silently.
+        guard let booleanOp = extrudeResult.booleanOp, let tip = features.last else {
+            appendAsTipOrStaged(operation)
+            return
+        }
+        let body = FeatureStep(nodeID: NodeID(), operation: operation)
+        consumedBodies.append(body)
+        features.append(FeatureStep(
+            nodeID: NodeID(), operation: .boolean(op: booleanOp, target: tip.nodeID, tool: body.nodeID)))
+        reevaluate()
     }
 
     /// Starts a dimension drag from `ContentView`'s label overlay (ROADMAP.md
@@ -1761,7 +1972,9 @@ final class AppModel: ObservableObject {
         switch pick {
         case .face(let index):
             selectionLabel = "Face \(index)"
+            selectFace(at: index)
         case .edge(let index):
+            clearFaceSelection()
             selectionLabel = "Edge \(index)"
             // Only the tip's own edges are fillet/chamfer targets: a staged
             // body is drawn alongside it (ROADMAP.md Phase 6a) but isn't
@@ -1776,7 +1989,71 @@ final class AppModel: ObservableObject {
             }
         case nil:
             selectionLabel = nil
+            clearFaceSelection()
         }
+    }
+
+    // MARK: - Phase 6b: picking a face to sketch on
+
+    /// Turns a picked face index into a sketch plane candidate, or explains
+    /// why it can't be one. Everything a sketch needs is resolved *now*, at
+    /// pick time, so the sidebar can say whether the button will work before
+    /// the user presses it -- rather than starting a sketch and failing.
+    private func selectFace(at index: Int) {
+        guard activeSketch == nil else {
+            // Mid-sketch, a viewport tap means "select a region" (Phase 6a),
+            // and the face that seated this sketch is already recorded in it.
+            clearFaceSelection()
+            return
+        }
+        guard previewingStagedBodyID == nil else {
+            selectedFace = nil
+            faceSelectionProblem = "Stop previewing the staged body to sketch on the model."
+            return
+        }
+        guard let tip = features.last, index < pickableFaceIndexLimit else {
+            selectedFace = nil
+            faceSelectionProblem = features.isEmpty
+                ? nil
+                : "That face belongs to a staged body -- combine it in first."
+            return
+        }
+        guard let shape = evaluatedShapes[tip.nodeID] else {
+            selectedFace = nil
+            faceSelectionProblem = nil
+            return
+        }
+        do {
+            let plane = try shape.planarFace(at: index)
+            selectedFace = FaceSelection(
+                node: tip.nodeID, faceIndex: index, point: plane.origin, normal: plane.normal)
+            faceSelectionProblem = nil
+        } catch {
+            selectedFace = nil
+            faceSelectionProblem = "That face is curved -- a sketch needs a flat one."
+        }
+    }
+
+    private func clearFaceSelection() {
+        selectedFace = nil
+        faceSelectionProblem = nil
+    }
+
+    /// Re-resolves the standing face selection against the shape that just
+    /// finished evaluating -- an edit elsewhere in the timeline can move (or
+    /// remove) the face that was picked before it, and a stale centroid would
+    /// seat the next sketch somewhere the user never pointed at.
+    private func refreshFaceSelection() {
+        guard let selectedFace else { return }
+        guard let tip = features.last, tip.nodeID == selectedFace.node,
+              let shape = evaluatedShapes[selectedFace.node],
+              let plane = try? shape.planarFace(nearestTo: selectedFace.point, facing: selectedFace.normal)
+        else {
+            clearFaceSelection()
+            return
+        }
+        self.selectedFace = FaceSelection(
+            node: selectedFace.node, faceIndex: plane.faceIndex, point: plane.origin, normal: plane.normal)
     }
 
     private static func midpoint(of polyline: EdgePolylines.Polyline) -> Point3 {

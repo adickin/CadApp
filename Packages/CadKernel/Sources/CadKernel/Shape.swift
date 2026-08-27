@@ -120,6 +120,36 @@ public final class Shape {
         return out.asIntArray()
     }
 
+    /// Number of faces, in the enumeration order `Mesh.faceIds` and
+    /// `planarFace(at:)` share.
+    public var faceCount: Int {
+        Int(k_face_count(handle))
+    }
+
+    /// The plane of face `index`. Throws if the face isn't planar -- see
+    /// `FacePlane`.
+    public func planarFace(at index: Int) throws -> FacePlane {
+        var out = KFacePlane()
+        try check(k_face_plane(handle, UInt32(index), &out))
+        return FacePlane(out)
+    }
+
+    /// The *planar* face nearest to `point` among those facing roughly the
+    /// same way as `normal` -- the resolution step behind a sketch placed on
+    /// a face (`SketchPlaneRef.face`), the face-level twin of
+    /// `nearestEdge(to:)` (cad-app-design.md SS3.4's fuzzy references).
+    /// See `k_planar_face_at_point`'s header comment for why direction is
+    /// matched before distance.
+    public func planarFace(
+        nearestTo point: Point3, facing normal: Vector3, angleToleranceDegrees: Double = 15
+    ) throws -> FacePlane {
+        var out = KFacePlane()
+        try check(k_planar_face_at_point(
+            handle, point.x, point.y, point.z,
+            normal.x, normal.y, normal.z, angleToleranceDegrees, &out))
+        return FacePlane(out)
+    }
+
     public func nearestEdge(to point: Point3) throws -> Int {
         var outIndex: UInt32 = 0
         let result = k_nearest_edge_to_point(handle, point.x, point.y, point.z, &outIndex)
@@ -273,6 +303,35 @@ extension BooleanOp {
         case .subtract: return K_BOOLEAN_SUBTRACT
         case .intersect: return K_BOOLEAN_INTERSECT
         }
+    }
+}
+
+/// One planar face's plane (ROADMAP.md Phase 6b), as resolved by
+/// `Shape.planarFace(at:)`/`planarFace(nearestTo:)`. `origin` is the face's
+/// own centre of mass -- guaranteed on the plane, and what a
+/// `SketchPlaneRef.face` stores to find the same face again after a rebuild.
+/// `normal` points *out* of the material, so a sketch seated here extrudes
+/// outward along local +Z and cuts inward along -Z.
+///
+/// Deliberately carries no in-plane X axis: OCCT's own `gp_Pln::XDirection`
+/// comes from the surface parametrization and doesn't survive the face being
+/// re-created by a rebuild. `Datum.init(origin:normal:)` derives the in-plane
+/// axes from `normal` alone, deterministically.
+public struct FacePlane: Hashable, Sendable {
+    public let faceIndex: Int
+    public let origin: Point3
+    public let normal: Vector3
+
+    init(_ raw: KFacePlane) {
+        faceIndex = Int(raw.faceIndex)
+        origin = Point3(x: raw.originX, y: raw.originY, z: raw.originZ)
+        normal = Vector3(x: raw.normalX, y: raw.normalY, z: raw.normalZ)
+    }
+
+    public init(faceIndex: Int, origin: Point3, normal: Vector3) {
+        self.faceIndex = faceIndex
+        self.origin = origin
+        self.normal = normal
     }
 }
 

@@ -248,6 +248,63 @@ KResult k_revolve_face(const KShape* face,
                         double axisDx, double axisDy, double axisDz,
                         double angleDegrees, KShape** outShape);
 
+/// A planar face's plane, resolved from a face index or a fuzzy point
+/// reference (ROADMAP.md Phase 6b: sketching on an extruded surface).
+/// `origin` is the face's own centre of mass -- a point guaranteed to lie on
+/// the plane, and the natural thing to store as the fuzzy reference for
+/// re-resolving the same face later. `normal` is the *outward* unit normal
+/// (the face's TopAbs_Orientation already folded in), so extruding a sketch
+/// along local +Z adds material and along -Z cuts into the body.
+///
+/// Only the plane is reported, not an in-plane X axis: OCCT's own
+/// gp_Pln::XDirection comes from the surface's parametrization, which is not
+/// stable across a rebuild that re-creates the face. The Swift side derives
+/// the in-plane axes deterministically from `normal` instead (see
+/// `Datum.init(origin:normal:)`).
+typedef struct {
+    uint32_t faceIndex;   // same enumeration k_tessellate's faceIds use
+    double originX, originY, originZ;
+    double normalX, normalY, normalZ;
+} KFacePlane;
+
+/// Number of faces in `shape`, in the same enumeration order k_tessellate's
+/// `faceIds` and k_face_plane's `faceIndex` use.
+uint32_t k_face_count(const KShape* shape);
+
+/// The plane of face `faceIndex` of `shape`. Fails if the index is out of
+/// range or the face isn't planar -- a sketch needs a flat plane to sit on,
+/// and silently substituting some tangent plane of a cylinder would place
+/// the sketch somewhere the user never pointed at.
+KResult k_face_plane(const KShape* shape, uint32_t faceIndex, KFacePlane* outPlane);
+
+/// The *planar* face of `shape` nearest to (px,py,pz) whose outward normal
+/// is within `angleToleranceDegrees` of (nx,ny,nz) -- the resolution step
+/// behind a sketch placed on a face (`SketchPlaneRef.face`), and the same
+/// fuzzy-reference mechanism k_nearest_edge_to_point implements for edges
+/// (cad-app-design.md SS3.4).
+///
+/// Two filters, both load-bearing:
+///
+/// - Non-planar faces are excluded from the search rather than rejected once
+///   picked, so a curved wall passing closer to the stored point than the
+///   flat face it came from can never steal the reference.
+/// - The normal filter is what makes the reference survive the base body
+///   being *resized*, which is the whole reason it's fuzzy. Nearest-by-
+///   distance alone is degenerate: the centroid of a 20mm-tall box's top face
+///   is 15mm from the top face of the same box grown to 35mm -- and exactly
+///   15mm from two of its side faces as well. Which face won that tie decided
+///   whether a boss stayed on top or jumped onto the side. A face's direction
+///   barely moves under the edits a face reference has to survive, so
+///   agreeing on direction first and distance second is stable where distance
+///   alone is not.
+///
+/// Fails if no planar face faces the right way -- the honest answer when the
+/// body has genuinely been reoriented out from under the sketch, and better
+/// than silently seating it on some unrelated face.
+KResult k_planar_face_at_point(const KShape* shape, double px, double py, double pz,
+                                double nx, double ny, double nz,
+                                double angleToleranceDegrees, KFacePlane* outPlane);
+
 /// Writes `shape` to `path` as STEP AP242. cad-app-design.md SS9: this is a
 /// dumb solid (exact geometry, no feature history) -- expected and correct.
 KResult k_export_step(const KShape* shape, const char* path);

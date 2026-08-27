@@ -37,6 +37,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -45,6 +46,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepGProp.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
@@ -56,6 +58,8 @@
 #include <GC_MakeArcOfCircle.hxx>
 #include <GC_MakeCircle.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom_Circle.hxx>
 #include <Geom_TrimmedCurve.hxx>
@@ -85,6 +89,7 @@
 #include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
 #include <gp_GTrsf.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Trsf.hxx>
@@ -136,6 +141,41 @@ std::vector<TopoDS_Face> enumerateFaces(const TopoDS_Shape& shape) {
         faces.push_back(TopoDS::Face(faceMap.FindKey(i)));
     }
     return faces;
+}
+
+/// Fills `out` with `face`'s plane, or returns false if it isn't planar
+/// (ROADMAP.md Phase 6b). `origin` is the face's centre of mass -- always on
+/// the plane for a planar face, and the stable, geometry-derived point a
+/// `SketchPlaneRef.face` stores to find this same face again later.
+/// `normal` is flipped for a REVERSED face so it always points out of the
+/// material, matching faceNormalNearEdge's convention above.
+bool fillFacePlane(const TopoDS_Face& face, uint32_t faceIndex, KFacePlane& out) {
+    BRepAdaptor_Surface surface(face, true);
+    if (surface.GetType() != GeomAbs_Plane) {
+        return false;
+    }
+    gp_Pln plane = surface.Plane();
+    gp_Dir normal = plane.Axis().Direction();
+    if (face.Orientation() == TopAbs_REVERSED) {
+        normal.Reverse();
+    }
+
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face, props);
+    gp_Pnt centre = props.CentreOfMass();
+    // A planar face's centre of mass is on its own plane analytically, but
+    // project anyway so `origin` is exactly on it regardless of how the
+    // integration rounded.
+    gp_Pnt origin = centre.Translated(gp_Vec(normal) * -(gp_Vec(plane.Location(), centre).Dot(gp_Vec(normal))));
+
+    out.faceIndex = faceIndex;
+    out.originX = origin.X();
+    out.originY = origin.Y();
+    out.originZ = origin.Z();
+    out.normalX = normal.X();
+    out.normalY = normal.Y();
+    out.normalZ = normal.Z();
+    return true;
 }
 
 KIndexList makeIndexList(const std::vector<uint32_t>& values) {
@@ -329,20 +369,59 @@ KResult k_transform_shape(const KShape* shape, const double matrix[16], KShape**
     }
 
     try {
-        gp_GTrsf gtrsf;
-        for (int row = 0; row < 3; ++row) {
-            for (int col = 0; col < 4; ++col) {
-                gtrsf.SetValue(row + 1, col + 1, matrix[row * 4 + col]);
+        // A rigid (or uniformly scaled) matrix goes through gp_Trsf and
+        // BRepBuilderAPI_Transform, not BRepBuilderAPI_GTransform.
+        //
+        // This is not an optimization. GTransform runs every surface through
+        // BRepTools_GTrsfModification, which re-approximates it -- so a box's
+        // six planes come back as general surfaces that BRepAdaptor_Surface
+        // no longer reports as GeomAbs_Plane, even for an identity transform.
+        // Datum placement (Evaluator's `.placement`) goes through here for
+        // every primitive and every sketch profile, so before this branch
+        // *nothing* in a document had an analytic planar face at all, and
+        // sketching on a face (ROADMAP.md Phase 6b) found no plane to sit on.
+        // Measured, not assumed: a Shape.box has 6 planar faces, the same box
+        // through an identity `.placement` had 0.
+        //
+        // gp_Trsf::SetValues is itself the test -- it accepts a matrix that
+        // is orthogonal up to a uniform scale and throws
+        // Standard_ConstructionError otherwise, which is exactly the class of
+        // matrix BRepBuilderAPI_Transform can handle. A genuinely non-rigid
+        // matrix (SS3.3 allows one) still falls through to GTransform.
+        TopoDS_Shape transformed;
+        bool rigid = true;
+        gp_Trsf trsf;
+        try {
+            trsf.SetValues(
+                matrix[0], matrix[1], matrix[2], matrix[3],
+                matrix[4], matrix[5], matrix[6], matrix[7],
+                matrix[8], matrix[9], matrix[10], matrix[11]);
+        } catch (const Standard_Failure&) {
+            rigid = false;
+        }
+
+        if (rigid) {
+            BRepBuilderAPI_Transform transform(shape->shape, trsf, false);
+            if (!transform.IsDone()) {
+                setError(result, "transform did not complete (IsDone() == false)");
+                return result;
             }
+            transformed = transform.Shape();
+        } else {
+            gp_GTrsf gtrsf;
+            for (int row = 0; row < 3; ++row) {
+                for (int col = 0; col < 4; ++col) {
+                    gtrsf.SetValue(row + 1, col + 1, matrix[row * 4 + col]);
+                }
+            }
+            BRepBuilderAPI_GTransform transform(shape->shape, gtrsf, false);
+            if (!transform.IsDone()) {
+                setError(result, "transform did not complete (IsDone() == false)");
+                return result;
+            }
+            transformed = transform.Shape();
         }
 
-        BRepBuilderAPI_GTransform transform(shape->shape, gtrsf, false);
-        if (!transform.IsDone()) {
-            setError(result, "transform did not complete (IsDone() == false)");
-            return result;
-        }
-
-        TopoDS_Shape transformed = transform.Shape();
         BRepCheck_Analyzer analyzer(transformed);
         if (!analyzer.IsValid()) {
             setError(result, "transform result failed BRepCheck_Analyzer validation");
@@ -1350,6 +1429,101 @@ KResult k_revolve_face(const KShape* face,
         }
 
         *outShape = new KShape{revolved};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+uint32_t k_face_count(const KShape* shape) {
+    if (shape == nullptr) {
+        return 0;
+    }
+    return static_cast<uint32_t>(enumerateFaces(shape->shape).size());
+}
+
+KResult k_face_plane(const KShape* shape, uint32_t faceIndex, KFacePlane* outPlane) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+
+    if (shape == nullptr) {
+        setError(result, "k_face_plane: shape is null");
+        return result;
+    }
+
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        if (faceIndex >= faces.size()) {
+            setError(result, "k_face_plane: face index is out of range for this shape");
+            return result;
+        }
+        if (!fillFacePlane(faces[faceIndex], faceIndex, *outPlane)) {
+            setError(result, "that face isn't flat -- a sketch needs a planar face to sit on");
+            return result;
+        }
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_planar_face_at_point(const KShape* shape, double px, double py, double pz,
+                                double nx, double ny, double nz,
+                                double angleToleranceDegrees, KFacePlane* outPlane) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+
+    if (shape == nullptr) {
+        setError(result, "k_planar_face_at_point: shape is null");
+        return result;
+    }
+
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        gp_Pnt target(px, py, pz);
+        TopoDS_Vertex targetVertex = BRepBuilderAPI_MakeVertex(target).Vertex();
+
+        double referenceLength = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (referenceLength < 1e-12) {
+            setError(result, "k_planar_face_at_point: reference normal is degenerate");
+            return result;
+        }
+        double minCosine = std::cos(angleToleranceDegrees * M_PI / 180.0);
+
+        double bestDist = -1;
+        KFacePlane best{};
+        for (uint32_t i = 0; i < faces.size(); ++i) {
+            KFacePlane candidate{};
+            if (!fillFacePlane(faces[i], i, candidate)) {
+                continue; // not planar -- never a sketch plane, so never a candidate
+            }
+            double cosine = (candidate.normalX * nx + candidate.normalY * ny + candidate.normalZ * nz)
+                / referenceLength;
+            if (cosine < minCosine) {
+                continue; // faces the wrong way -- see the header's note on why this comes first
+            }
+            BRepExtrema_DistShapeShape extrema(faces[i], targetVertex);
+            if (!extrema.IsDone() || extrema.NbSolution() == 0) {
+                continue;
+            }
+            double d = extrema.Value();
+            if (bestDist < 0 || d < bestDist) {
+                bestDist = d;
+                best = candidate;
+            }
+        }
+
+        if (bestDist < 0) {
+            setError(result,
+                     "the sketch's reference face is gone -- this body has no flat face pointing the same way near where the sketch was placed");
+            return result;
+        }
+
+        *outPlane = best;
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);

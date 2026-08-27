@@ -84,7 +84,15 @@ public actor Evaluator {
             var hasher = Hasher()
             hasher.combine(node.operation)
             hasher.combine(node.isSuppressed)
-            for dependency in node.operation.referencedNodeIDs {
+            // `Document.dependencies`, not `node.operation.referencedNodeIDs`
+            // -- a sketch seated on another body's face depends on that body
+            // without naming it in its own operation (ROADMAP.md Phase 6b),
+            // and hashing only the operation's own references would serve a
+            // stale cached extrude after the base body was resized.
+            if let sketchID = node.operation.referencedSketchID, let sketch = document.sketches[sketchID] {
+                hasher.combine(sketch)
+            }
+            for dependency in document.dependencies(of: node) {
                 hasher.combine(try hash(of: dependency))
             }
             let result = hasher.finalize()
@@ -203,7 +211,8 @@ private func evaluateOperation(
 
     case .extrude(let sketchID, let region, let distance, let direction):
         guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
-        guard let datum = document.datums[sketch.datum] else { throw EvaluationError.missingDatum(sketch.datum) }
+        let datum = try SketchPlaneResolver.datum(
+            for: sketch.plane, datums: document.datums, shapeForNode: shape(for:))
         let profile = try profileSegments(sketch: sketch, region: region)
         var face = try Shape.face(fromProfile: profile)
 
@@ -231,11 +240,12 @@ private func evaluateOperation(
         }
 
         let extruded = try face.extruded(by: extrudeVector)
-        return (try extruded.transformed(by: .placement(origin: .zero, datum: datum)), nil)
+        return (try extruded.transformed(by: .placement(datum: datum)), nil)
 
     case .revolve(let sketchID, let region, let axis, let angle):
         guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
-        guard let datum = document.datums[sketch.datum] else { throw EvaluationError.missingDatum(sketch.datum) }
+        let datum = try SketchPlaneResolver.datum(
+            for: sketch.plane, datums: document.datums, shapeForNode: shape(for:))
         let profile = try profileSegments(sketch: sketch, region: region)
         let face = try Shape.face(fromProfile: profile)
 
@@ -244,7 +254,7 @@ private func evaluateOperation(
         // point+direction) -- place the face onto its datum *first*, then
         // revolve about the world-space axis directly; no further
         // transform is needed afterward.
-        let worldFace = try face.transformed(by: .placement(origin: .zero, datum: datum))
+        let worldFace = try face.transformed(by: .placement(datum: datum))
         let (axisOrigin, axisDirection) = try resolveAxis(axis, document: document)
         return (try worldFace.revolved(axisOrigin: axisOrigin, axisDirection: axisDirection, angleDegrees: angle), nil)
 

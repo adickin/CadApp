@@ -5,6 +5,119 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6b: Sketch on a face, extrude or cut with it
+
+Adam: "implement the ability to draw a sketch on top of an extruded surface.
+I should then be able to extrude or do subtractions with the new sketch."
+
+This was on the backlog as explicitly-not-v1 (§15 open question 5:
+"reintroduces the topological-naming problem the whole document model was
+designed to avoid"). It doesn't have to. Naming the face by a *point and a
+direction* rather than a persistent topological ID is the same answer
+`JunctionRef.nearPoint` already gives for edges and `SketchRegionRef` gives
+for sketch regions — nothing stores "face 4 of the box," and every evaluation
+re-resolves against the body as it exists then.
+
+### Added
+- `CadKernel/Sketch.swift`: `FaceRef` (node + a point on the face + the
+  face's outward normal) and `SketchPlaneRef` (`.datum` | `.face`).
+  `Sketch.datum: DatumID` became `Sketch.plane: SketchPlaneRef`, with
+  hand-written `Codable` that still decodes the pre-6b bare `"datum"` key —
+  proven by a test decoding a hand-written legacy sketch, so existing
+  autosaves load.
+- `CadKernel/SketchPlaneResolver.swift`: the single implementation of
+  "`SketchPlaneRef` → `Datum`", shared by `Evaluator` (to place the profile)
+  and `AppModel` (to draw the grid/strokes and un-project touches). Two
+  implementations that disagreed by even a rotation would mean drawing on one
+  plane and extruding from another.
+- `KernelBridge`: `k_face_count`, `k_face_plane` (plane of face *i*, fails on
+  a curved face), `k_planar_face_at_point` (nearest planar face facing a
+  given direction). Surfaced as `Shape.faceCount`, `Shape.planarFace(at:)`,
+  `Shape.planarFace(nearestTo:facing:)`, and a `FacePlane` value type.
+- `CadKernel/Datum.swift`: `init(origin:normal:)` derives the in-plane axes
+  from the normal alone (deterministically — OCCT's own `gp_Pln::XDirection`
+  comes from the surface parametrization and doesn't survive a rebuild, so a
+  sketch's 2D points would silently rotate), plus `projecting(_:)` and
+  `offsetAlongNormal(by:)`.
+- `CadKernel/Document.swift`: `dependencies(of:)` — the operation's own
+  references *plus* the base body of a face-seated sketch. `Evaluator` hashes
+  against this, so resizing the base body re-evaluates everything sketched on
+  its faces instead of serving a stale cached solid.
+- `AppModel`: `selectedFace`/`faceSelectionProblem` (a tapped face resolved
+  to a plane at pick time, so the sidebar can explain *why* it's unusable —
+  "that face is curved" — before the button is pressed),
+  `beginSketchOnSelectedFace()`, `isSketchingOnAFace`, `evaluatedShapes`,
+  `pickableFaceIndexLimit`.
+- `extrudeDirection` (Out / Into / Both) and `extrudeResult`
+  (New Body / Join / Cut). Join and Cut append the extrude *and* the boolean
+  in one gesture, so one undo takes back the whole intent; choosing Cut flips
+  the direction into the material, which the user can still override (with a
+  warning when the combination would remove nothing).
+
+### Fixed
+- **`BRepBuilderAPI_GTransform` was destroying every analytic surface in the
+  document.** It runs surfaces through `BRepTools_GTrsfModification`, which
+  re-approximates them — so a box's six planes came back as general surfaces
+  that `BRepAdaptor_Surface` no longer reports as `GeomAbs_Plane`, *even for
+  an identity transform*. Datum placement goes through `k_transform_shape`
+  for every primitive and every sketch profile, so nothing in a document had
+  an analytic planar face at all and sketch-on-face found no plane to sit on.
+  `k_transform_shape` now routes rigid/uniformly-scaled matrices through
+  `gp_Trsf` + `BRepBuilderAPI_Transform` (using `gp_Trsf::SetValues`'s own
+  throw as the rigidity test), falling back to `GTransform` only for a
+  genuinely non-rigid matrix. Measured, not reasoned: a `Shape.box` has 6
+  planar faces, the same box through an identity `.placement` had 0.
+- **A boolean's tool node was dropped out of the document.**
+  `combineWithStagedBody` removed the body from `stagedBodies` without
+  putting it anywhere else, and `makeDocument` builds `nodes` from
+  `features + stagedBodies` — so every combine emitted a `.boolean` pointing
+  at a `NodeID` that wasn't in `Document.nodes`, failing with `.missingNode`.
+  New `consumedBodies` list (rebuilt from the document by
+  `nodesOffTheChain`, which now splits off-chain nodes into *staged* — 
+  referenced by nothing — and *consumed* — referenced by something).
+  Deleting a boolean returns its tool to the staged list.
+- **A sketch's own content wasn't in the evaluator's content hash.** Only the
+  `Operation` was, so re-dimensioning a profile without also changing the
+  extrude's parameters produced an identical hash and served the previous
+  solid from cache. `Sketch` is now `Hashable` and folded into the hash.
+- `Matrix4.placement(origin:datum:)` used the passed-in origin as the
+  translation and ignored the datum's own. Every built-in datum sits at the
+  world origin, so this was invisible until a face datum had a real one.
+  New `placement(datum:)` for the sketch-profile case.
+
+### Verified
+- Screenshots from the iPad Pro 11" (M4) simulator via a temporary seeded
+  path (removed before commit), since this environment has no touch
+  injection. Three states: a sketch open *on* the box's top face (grid seated
+  on the face, green region highlight, dimension labels, no z-fighting
+  against the face triangles it sits on); Join → a fused boss; Cut → a
+  rectangular pocket.
+- Numbers, not just pixels — dumped from the running app: box 40×30×20 with a
+  16×12 region centred on the top face. Join at 12mm → bbox z 0..32, 11
+  faces. Cut at 8mm → bbox unchanged at z 0..20 (outer envelope preserved),
+  11 faces. No evaluation errors or diagnostics in either, and no leftover
+  staged bodies or unconsumed profiles — which also demonstrates the
+  boolean-tool-node fix above, since the boolean actually evaluated.
+- `swift test`: 104/104 (83 existing + 21 new `FaceSketchTests`), covering
+  face-plane resolution, the direction filter's tie-break, the derived
+  `Datum` frame, legacy sketch decoding, the new dependency edge, and the
+  evaluator end-to-end including "resize the base body, the boss rides the
+  top face up."
+- Clean simulator and device builds, no new warnings.
+- **Not** verified: nobody has tapped a face on a real device yet — in
+  particular whether picking the face you meant is comfortable at typical
+  zoom.
+
+### Known limits
+- Rotating the base body (`.transform`) past 15° would fail to re-resolve a
+  face reference rather than following it. `.transform` has no user-facing UX
+  in v1, so nothing can currently trigger this; the failure is loud, not
+  silent.
+- Only the *tip* is sketchable. A staged body's faces are drawn but not
+  offered, the same rule that already keeps fillets off staged bodies.
+- Nesting is still not holes (Phase 6a limit, unchanged): a circle drawn
+  inside a rectangle is a second region, not a hole in the first.
+
 ## [Unreleased] — Phase 6a: Multi-region sketches, face selection, sidebar extrude tool
 
 ### Added

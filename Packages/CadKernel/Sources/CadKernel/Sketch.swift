@@ -88,27 +88,138 @@ public enum SketchConstraint: Codable, Hashable, Sendable {
     case radius(SketchEntityID, Double)
 }
 
+/// A fuzzy reference to a planar face of an evaluated body -- which node
+/// produced the body, plus a 3D point on the face (ROADMAP.md Phase 6b).
+///
+/// The design doc's SS15 open question 5 pushed sketch-on-face out of v1
+/// because it "reintroduces the topological-naming problem the whole
+/// document model was designed to avoid." It doesn't have to: naming the
+/// face by a *point* rather than by a persistent topological ID is the same
+/// answer `JunctionRef.nearPoint` (SS3.4) already gives for edges and
+/// `SketchRegionRef` gives for sketch regions. Nothing stores "face 4 of the
+/// box"; every evaluation re-runs `Shape.planarFace(nearestTo:)` against the
+/// body as it exists *now*, and the reference fails loudly -- rather than
+/// silently landing on some unrelated face -- only when the body genuinely
+/// no longer has a flat face near that point.
+///
+/// `point` is the face's centre of mass at the moment the user picked it.
+/// A centroid is used rather than the raw tap position because it's a
+/// property of the face itself, so it stays near the middle of the same face
+/// under the edits that actually happen (the body growing, an adjacent
+/// feature being added) instead of drifting toward a neighbour's territory.
+///
+/// `normal` is stored alongside it because position alone is not enough to
+/// re-find a face: growing a 20mm box to 35mm leaves the old top-face
+/// centroid exactly equidistant from the new top face and two side faces, and
+/// which one won that tie decided whether a boss stayed on top or jumped onto
+/// the side of the part. A face's direction barely moves under the edits this
+/// reference has to survive, so it's matched first and distance only breaks
+/// ties among faces already pointing the right way.
+public struct FaceRef: Codable, Hashable, Sendable {
+    /// The node whose evaluated shape owns the face.
+    public var node: NodeID
+    /// A point on the face, in world space -- re-resolved every evaluation.
+    public var point: Point3
+    /// The face's outward normal when it was picked.
+    public var normal: Vector3
+
+    public init(node: NodeID, point: Point3, normal: Vector3) {
+        self.node = node
+        self.point = point
+        self.normal = normal
+    }
+}
+
+/// Where a sketch lives: on one of the document's datum planes (every
+/// sketch through Phase 6a), or on a planar face of an already-evaluated
+/// body (ROADMAP.md Phase 6b).
+///
+/// The face case is what makes a sketch *depend on a node*, which nothing
+/// about a sketch did before -- see `Document.dependencies(of:)`, which is
+/// where that dependency joins the evaluation graph so a change to the base
+/// body correctly re-evaluates everything sketched on it.
+public enum SketchPlaneRef: Codable, Hashable, Sendable {
+    case datum(DatumID)
+    case face(FaceRef)
+
+    /// The node this plane depends on, if any -- `nil` for a datum plane,
+    /// which is fixed document data and depends on no evaluation.
+    public var referencedNodeID: NodeID? {
+        switch self {
+        case .datum: return nil
+        case .face(let ref): return ref.node
+        }
+    }
+}
+
 /// SS5: "entirely kernel-independent... a self-contained 2D subsystem."
 /// Points are the shared atoms -- entities reference them by `SketchPointID`
 /// rather than storing coordinates inline, so two entities sharing a point
 /// ID are structurally coincident with no constraint needed (mirrors how
 /// planegcs's own KPointRef sharing works in SketchBridge.h/SketchSolver).
-public struct Sketch: Codable, Equatable, Sendable {
-    public var datum: DatumID
+/// `Hashable` since Phase 6b -- `Evaluator` folds the whole sketch into a
+/// sketch-based node's content hash. Before that only the `Operation` was
+/// hashed, so re-dimensioning a profile without also changing the extrude's
+/// own parameters produced an identical hash and served the *previous*
+/// solid from cache.
+public struct Sketch: Codable, Hashable, Sendable {
+    /// Where this sketch sits (ROADMAP.md Phase 6b) -- a datum plane, as
+    /// every sketch did through Phase 6a, or a face of an evaluated body.
+    public var plane: SketchPlaneRef
     public var points: [SketchPointID: Point2]
     public var entities: [SketchEntityID: SketchEntity]
     public var constraints: [SketchConstraintID: SketchConstraint]
 
+    public init(
+        plane: SketchPlaneRef,
+        points: [SketchPointID: Point2] = [:],
+        entities: [SketchEntityID: SketchEntity] = [:],
+        constraints: [SketchConstraintID: SketchConstraint] = [:]
+    ) {
+        self.plane = plane
+        self.points = points
+        self.entities = entities
+        self.constraints = constraints
+    }
+
+    /// Convenience for the overwhelmingly common datum-plane case -- the
+    /// only kind of sketch that existed before Phase 6b.
     public init(
         datum: DatumID,
         points: [SketchPointID: Point2] = [:],
         entities: [SketchEntityID: SketchEntity] = [:],
         constraints: [SketchConstraintID: SketchConstraint] = [:]
     ) {
-        self.datum = datum
-        self.points = points
-        self.entities = entities
-        self.constraints = constraints
+        self.init(plane: .datum(datum), points: points, entities: entities, constraints: constraints)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case plane, datum, points, entities, constraints
+    }
+
+    /// Hand-written purely for backward compatibility: through Phase 6a a
+    /// sketch stored a bare `"datum": <DatumID>`, and existing `.icad` files
+    /// and autosaves are full of them. A document written before Phase 6b
+    /// therefore has no `plane` key at all, and decodes to `.datum(...)` --
+    /// exactly what it meant. New documents write `plane` only.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let plane = try container.decodeIfPresent(SketchPlaneRef.self, forKey: .plane) {
+            self.plane = plane
+        } else {
+            self.plane = .datum(try container.decode(DatumID.self, forKey: .datum))
+        }
+        points = try container.decode([SketchPointID: Point2].self, forKey: .points)
+        entities = try container.decode([SketchEntityID: SketchEntity].self, forKey: .entities)
+        constraints = try container.decode([SketchConstraintID: SketchConstraint].self, forKey: .constraints)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(plane, forKey: .plane)
+        try container.encode(points, forKey: .points)
+        try container.encode(entities, forKey: .entities)
+        try container.encode(constraints, forKey: .constraints)
     }
 
     @discardableResult

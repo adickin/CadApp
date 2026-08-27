@@ -57,6 +57,19 @@ public enum Operation: Codable, Hashable, Sendable {
         }
     }
 
+    /// The `SketchID` this operation builds its profile from, if it's a
+    /// sketch-based one. Lets `Document.dependencies(of:)` reach the sketch
+    /// side table to find a face-seated sketch's base body (ROADMAP.md
+    /// Phase 6b) without every caller re-writing the same two-case switch.
+    public var referencedSketchID: SketchID? {
+        switch self {
+        case .extrude(let sketch, _, _, _), .revolve(let sketch, _, _, _):
+            return sketch
+        case .box, .cylinder, .boolean, .fillet, .chamfer, .transform:
+            return nil
+        }
+    }
+
     public var referencedNodeIDs: [NodeID] {
         switch self {
         case .box, .cylinder, .extrude, .revolve:

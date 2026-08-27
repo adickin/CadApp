@@ -110,6 +110,31 @@ public struct Document: Codable, Equatable, Sendable {
         nodes[id]
     }
 
+    /// Every upstream node `node`'s evaluation depends on -- `Node.inputs`
+    /// (the operation's own references) *plus* dependencies that live
+    /// outside the operation.
+    ///
+    /// There's exactly one of those, and it arrived with ROADMAP.md Phase
+    /// 6b: an extrude/revolve whose sketch is seated on another body's face
+    /// (`SketchPlaneRef.face`) depends on that body, even though its
+    /// `Operation` mentions only a `SketchID`. The sketch lives in the
+    /// `sketches` side table, so only the `Document` can see the link --
+    /// which is why this is a method here rather than another case in
+    /// `Operation.referencedNodeIDs`.
+    ///
+    /// `Evaluator` hashes against this, not `Node.inputs`, so editing the
+    /// base body correctly re-evaluates everything sketched on its faces
+    /// instead of serving a stale cached shape.
+    public func dependencies(of node: Node) -> [NodeID] {
+        var result = node.operation.referencedNodeIDs
+        if let sketchID = node.operation.referencedSketchID,
+           let planeNode = sketches[sketchID]?.plane.referencedNodeID,
+           !result.contains(planeNode) {
+            result.append(planeNode)
+        }
+        return result
+    }
+
     /// Adds `node` to the document. `addAsRoot` controls whether it's also
     /// appended to `roots` -- pass false when the caller is about to
     /// reference it from another node's operation (e.g. as a fillet's

@@ -1475,6 +1475,106 @@ into the tip, or forcing one to be resolved before the next.
 - [ ] The region seed point is stored in the operation, so it *is*
   persisted — unlike `dimensionPlacements`, which remains session-only.
 
+## Phase 6b — Sketch on a face, extrude or cut with it — STATUS: verified on simulator, on-device confirmation pending
+
+Adam: "implement the ability to draw a sketch on top of an extruded surface.
+I should then be able to extrude or do subtractions with the new sketch."
+
+This was in the backlog below as explicitly-not-v1, on the grounds that it
+"reintroduces the topological-naming problem the whole document model was
+designed to avoid" (design doc §15 open question 5). That premise turned out
+to be wrong, and the document model already contained the counter-argument:
+`JunctionRef.nearPoint` names an *edge* without a topological ID, and
+Phase 6a's `SketchRegionRef` names a *region* the same way. A face can be
+named the same way too, so nothing here stores a persistent face name.
+
+1. [x] **`FaceRef`: a point *and* a direction.** A point alone is not enough,
+   and this is the one non-obvious thing in the whole phase. Growing a
+   40×30×20 box to 35 tall leaves the old top-face centroid exactly 15mm from
+   the new top face **and** exactly 15mm from two of its side faces — a
+   three-way tie that nearest-by-distance resolves arbitrarily, and which in
+   practice moved a boss from the top of the part onto its side. Caught by
+   the resize test, not by reading the code. A face's *direction* barely
+   moves under the edits this reference has to survive, so
+   `k_planar_face_at_point` filters by normal first (within 15°) and uses
+   distance only to break ties among faces already pointing the right way.
+   Non-planar faces are excluded from the search rather than rejected once
+   picked, so a curved wall can't steal the reference from the flat face it
+   was taken from.
+2. [x] **The frame is derived from the normal, never from OCCT.**
+   `Datum.init(origin:normal:)` picks the world axis least parallel to the
+   normal (fixed X, Y, Z order) and projects it in. Using `gp_Pln`'s own
+   `XDirection` would have been one line, and would have silently rotated
+   every stored 2D point whenever a rebuild re-created the face, because that
+   direction is a surface-parametrization detail. The origin is `FaceRef
+   .point` *projected onto the resolved plane*, not the live centroid: that
+   makes it a pure function of stored data plus the plane, so it follows the
+   face when the face moves and stays put when the face is merely resized
+   around it.
+3. [x] **The dependency joins the graph.** An extrude whose sketch sits on a
+   face depends on that body, but its `Operation` names only a `SketchID` —
+   the link is only visible to the `Document`, since sketches live in a side
+   table. Hence `Document.dependencies(of:)`, which `Evaluator` hashes
+   against instead of `Operation.referencedNodeIDs`. Without it, resizing the
+   base body served a stale cached solid. Node *classification*
+   (staged vs. consumed) deliberately still uses the operation's own
+   references: a body whose face something is sketched on has not been
+   consumed and keeps its place in the timeline.
+4. [x] **Three real bugs found on the way, all pre-existing.** Worth listing
+   because none of them were visible from reading the code that contained
+   them:
+   - `BRepBuilderAPI_GTransform` re-approximates every surface it touches, so
+     **no shape in any document had an analytic planar face at all** — a
+     `Shape.box` has 6, the same box through an *identity* `.placement` had
+     0. Rigid matrices now go through `gp_Trsf`/`BRepBuilderAPI_Transform`.
+     This one also quietly improves fillet robustness and STEP quality
+     everywhere, since analytic surfaces survive placement now.
+   - **Every boolean was failing with `.missingNode`**:
+     `combineWithStagedBody` dropped the tool body from `stagedBodies`
+     without putting it anywhere `makeDocument` would find it.
+   - **Sketch content wasn't in the content hash**, so re-dimensioning a
+     profile alone re-served the cached solid.
+5. [x] **Drawn a hair off the surface, built exactly on it.** Strokes,
+   grid, dimensions, and the region highlight all sit exactly where the face
+   triangles are and z-fought. The App layer draws against the plane lifted
+   0.1mm along its own normal; the document and `Evaluator` use the true
+   plane. `Datum.offsetAlongNormal` is safe precisely because a normal-ward
+   origin shift cancels out of `localCoordinates` — the same 2D point means
+   the same thing in both frames, so there's no second coordinate system to
+   keep in sync.
+6. [x] **Cut is one gesture, not three.** `extrudeResult`
+   (New Body / Join / Cut) appends the extrude and the boolean together, so
+   one undo takes back the whole intent. `extrudeDirection` became real (it
+   was hardcoded `.positive`): on a face, `.positive` is the outward normal,
+   so Join adds a boss and Cut drives into the material. Picking Cut flips
+   the direction for you, and the sidebar warns if you override it into a
+   combination that would remove nothing.
+7. [x] **Verified on the simulator by screenshot and by numbers**, via a
+   temporary seeded path (removed): a sketch open on a box's top face; Join →
+   a fused boss, bbox z 0..32 on a 20-tall box; Cut → a pocket, outer
+   envelope unchanged at z 0..20, 11 faces. `swift test`: 104/104 (83
+   existing + 21 new `FaceSketchTests`). Clean simulator and device builds.
+
+**Still genuinely open:**
+
+- [ ] Not tested on device by anyone yet — in particular whether tapping the
+  face you meant is comfortable at typical zoom, given a face pick and an
+  edge pick come from the same tap.
+- [ ] Rotating the base body more than 15° would fail to re-resolve a face
+  reference rather than following it. Nothing in v1 can rotate a body
+  (`.transform` has no UX), and the failure is loud rather than silent, so
+  this is a documented limit rather than a bug — revisit if a transform UI
+  ever lands.
+- [ ] Only the tip is sketchable; a staged body's faces are drawn but not
+  offered, matching the existing fillet rule.
+- [ ] The 200mm sketch grid, unchanged since Phase 5b, is visually heavy when
+  it's seated on a 40mm part's own face rather than lying under it at Z=0.
+  Worth scaling to the part, but that's a Phase 6 polish item, not this one.
+- [ ] Nesting is still not holes (unchanged Phase 6a limit) — a circle inside
+  a rectangle is a second region. Cutting one with the new Cut tool is now
+  the practical workaround, which takes most of the pressure off `Shape.face`
+  ever accepting inner wires.
+
 ## Phase 6 — Export, Files, polish (= M6, in full)
 
 STEP AP214 fallback writer, `UIDocumentBrowserViewController` + UTI
@@ -1516,9 +1616,10 @@ Everything the design doc's Non-Goals (§1) and §11/§12 explicitly push out:
 - Second backend research: Fidget (Rust, Apache-2.0, active successor to the
   now-dormant libfive) as an SDF backend for unfailing live-preview fillets,
   per §12. Explicitly not v1; revisit only after Phase 7 ships.
-- Sketch-on-face (§15 open question #5 — reintroduces the topological-naming
-  problem the whole document model was designed to avoid; datum-planes-only
-  is the safe default until there's a specific reason to revisit).
+- ~~Sketch-on-face (§15 open question #5)~~ — **done in Phase 6b.** The
+  stated reason for deferring it (topological naming) didn't survive contact:
+  a face is named by a point plus a direction, re-resolved every evaluation,
+  exactly like `JunctionRef.nearPoint` and `SketchRegionRef` already are.
 - Assemblies, mates, multi-part documents, full parametric history with
   topological naming, drawings/dimensioning/GD&T/BOM, sweeps/lofts/complex
   surfacing, and any collaboration/sync — all explicit v1 Non-Goals (§1),

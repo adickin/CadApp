@@ -194,6 +194,14 @@ struct ContentView: View {
         }
     }
 
+    private static func extrudeButtonTitle(for result: ExtrudeResult) -> String {
+        switch result {
+        case .newBody: return "Extrude Selected Face"
+        case .join: return "Extrude and Join"
+        case .cut: return "Cut with Selected Face"
+        }
+    }
+
     private func isSketchBased(_ operation: CadKernel.Operation) -> Bool {
         switch operation {
         case .extrude, .revolve: return true
@@ -280,6 +288,37 @@ struct ContentView: View {
             }
         } else {
             Button("New Sketch") { model.beginSketch() }
+
+            // ROADMAP.md Phase 6b. Two separate buttons rather than one that
+            // silently changes meaning with the selection: "which plane am I
+            // about to draw on" is the single most important thing to be sure
+            // of before starting a sketch, and a button whose behavior
+            // depends on invisible state is exactly how you end up with a
+            // profile on the wrong plane.
+            Button("Sketch on Selected Face") { model.beginSketchOnSelectedFace() }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.selectedFace == nil)
+
+            if let problem = model.faceSelectionProblem {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.selectedFace == nil {
+                Text(model.features.isEmpty
+                     ? "Add a body first, then tap one of its flat faces."
+                     : "Tap a flat face of the model to sketch on it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let sketchErrorMessage = model.sketchErrorMessage {
+                Text(sketchErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -311,7 +350,29 @@ struct ContentView: View {
             if model.sketchOpMode == .extrude {
                 labeledField("Extrude distance", value: $model.extrudeDistance)
                     .disabled(!model.canExtrudeSelectedRegion)
-                Button("Extrude Selected Face") { model.extrudeSelectedRegion() }
+
+                // ROADMAP.md Phase 6b. Both pickers are shown for any sketch,
+                // not just a face-seated one -- the same choices are just as
+                // meaningful on a datum plane -- but the labels name the
+                // face's own normal when there is one, since "positive" is
+                // meaningless and "out of the face" is not.
+                Picker("Direction", selection: $model.extrudeDirection) {
+                    Text(model.isSketchingOnAFace ? "Out" : "Up").tag(ExtrudeDirection.positive)
+                    Text(model.isSketchingOnAFace ? "Into" : "Down").tag(ExtrudeDirection.negative)
+                    Text("Both").tag(ExtrudeDirection.symmetric)
+                }
+                .pickerStyle(.segmented)
+                .disabled(!model.canExtrudeSelectedRegion)
+
+                Picker("Result", selection: $model.extrudeResult) {
+                    Text("New Body").tag(ExtrudeResult.newBody)
+                    Text("Join").tag(ExtrudeResult.join)
+                    Text("Cut").tag(ExtrudeResult.cut)
+                }
+                .pickerStyle(.segmented)
+                .disabled(!model.canExtrudeSelectedRegion || model.features.isEmpty)
+
+                Button(Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!model.canExtrudeSelectedRegion)
             } else {
@@ -328,6 +389,14 @@ struct ContentView: View {
                      : "Tap inside a face to select it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.sketchOpMode == .extrude, model.extrudeResult == .cut,
+                      model.extrudeDirection == .positive {
+                // Easy to do by accident after overriding the direction, and
+                // it silently produces a boolean that removes nothing.
+                Text("Cutting outward from the face won't remove any material.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             } else if model.regionCount > 1 {
                 Text("\(model.regionCount) faces -- extrude them one at a time, each to its own depth.")
