@@ -26,8 +26,14 @@ public enum BooleanOp: Codable, Hashable, Sendable {
 public enum Operation: Codable, Hashable, Sendable {
     case box(origin: Point3, size: Vector3, datum: DatumID)
     case cylinder(base: Point3, axis: Vector3, radius: Double, height: Double)
-    case extrude(sketch: SketchID, distance: Double, direction: ExtrudeDirection)
-    case revolve(sketch: SketchID, axis: AxisRef, angle: Double)
+    /// `region` names *which* closed loop of the sketch to build the face
+    /// from (ROADMAP.md Phase 6a) -- a sketch can hold several disjoint
+    /// regions, each extrudable to its own depth. `nil` means "the sketch's
+    /// only region," which is both the pre-Phase-6a behavior and what an
+    /// operation decoded from an older document gets, so existing files keep
+    /// evaluating unchanged.
+    case extrude(sketch: SketchID, region: SketchRegionRef?, distance: Double, direction: ExtrudeDirection)
+    case revolve(sketch: SketchID, region: SketchRegionRef?, axis: AxisRef, angle: Double)
     case boolean(op: BooleanOp, target: NodeID, tool: NodeID)
     case fillet(junction: JunctionRef, radius: Double)
     case chamfer(junction: JunctionRef, distance: Double, angle: Double?)

@@ -3,8 +3,15 @@ import CadKernel
 
 struct ContentView: View {
     @StateObject private var model = AppModel()
+    @StateObject private var labelOverlay = SketchLabelOverlay()
     @State private var shareURL: URL?
     @State private var exportError: String?
+    /// ROADMAP.md Phase 5h: lets a dimension label's drag gesture convert
+    /// its own screen position to a sketch-plane point, same unprojection
+    /// raw touches already use -- filled in by `MetalView.updateUIView`.
+    /// `@State` here only to keep one instance across body re-evaluations;
+    /// see `SketchPlaneUnprojector` for why it isn't a `@State` closure.
+    @State private var unprojector = SketchPlaneUnprojector()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -12,15 +19,54 @@ struct ContentView: View {
                 mesh: model.mesh,
                 edges: model.edges,
                 sketchPolylines: model.sketchPolylines,
+                sketchDimensionLabels: model.sketchDimensionLabels,
+                sketchDimensionLines: model.sketchDimensionLines,
+                sketchSelectedRegionOutline: model.selectedRegionOutline,
+                sketchSnapHighlight: model.sketchSnapHighlight,
+                activeSketchPointPositions: model.activeSketchPointPositions,
+                activeDimensionLinePositions: model.activeDimensionLinePositions,
                 toolMode: model.toolMode,
                 sketchDatum: model.sketchDatum,
-                onPick: { model.handlePick($0) },
+                onPick: { hideKeyboard(); model.handlePick($0) },
                 onCameraDistanceChanged: { model.updateAdaptiveTessellation(cameraDistance: $0) },
-                onSketchTouchBegan: { model.sketchTouchBegan($0) },
+                onSketchTouchBegan: { hideKeyboard(); model.sketchTouchBegan($0, grabbedTarget: $1) },
                 onSketchTouchMoved: { model.sketchTouchMoved($0) },
                 onSketchTouchEnded: { model.sketchTouchEnded($0) },
-                onSketchTouchCancelled: { model.sketchTouchCancelled() }
+                onSketchTouchCancelled: { model.sketchTouchCancelled() },
+                onSketchTapped: { model.sketchTapped($0) },
+                onLabelsProjected: { labelOverlay.labels = $0 },
+                unprojector: unprojector
             )
+            .overlay(alignment: .topLeading) {
+                // ROADMAP.md Phase 5b: every sketch entity's current
+                // length/radius, always visible and directly tappable --
+                // replaces "precise, unmarked 3mm geometric tap" as the
+                // primary way to discover/edit a dimension. Phase 5h: also
+                // draggable (a line dimension only -- see `AppModel
+                // .updateDimensionPlacement`'s own guard), since the raw-touch
+                // grab-the-line path from Phase 5g left the label itself
+                // undraggable (it's a SwiftUI view sitting on top of
+                // `MetalView` and never receives a raw touch at all).
+                ForEach(labelOverlay.labels) { label in
+                    SketchDimensionLabelButton(label: label, model: model, unprojector: unprojector)
+                }
+
+            }
+            // ROADMAP.md Phase 5i -- **must stay below `.overlay`**, not
+            // above it (where it sat through Phase 5h). `Renderer.project`
+            // returns points in the `MTKView`'s own bounds, so the overlay
+            // that positions labels with them has to be laid out in exactly
+            // that rectangle. Applied *above* the overlay, `ignoresSafeArea`
+            // expanded only the Metal view, leaving the overlay in the
+            // un-expanded safe-area rectangle -- so every label and the
+            // extrude pill drew shifted by the safe-area inset. Measured on
+            // the iPhone 16 Pro simulator in landscape: `MTKView` at
+            // (0, 0, 512, 402) in window coordinates, the overlay laid out
+            // at (62, 0, 450, 381) -- a 62pt rightward shift of every label,
+            // matching the offset visible in Adam's screenshot, and smaller
+            // on a device with smaller insets (why it read as "worse on the
+            // phone"). Applied here, both expand together and share one
+            // rectangle -- re-measured as identical.
             .ignoresSafeArea()
 
             ScrollView {
@@ -33,9 +79,13 @@ struct ContentView: View {
 
                     Divider()
 
+                    profilesSection
+
+                    Divider()
+
                     addBodySection
 
-                    if model.stagedBody != nil {
+                    if !model.stagedBodies.isEmpty {
                         Divider()
                         stagedBodySection
                     }
@@ -157,9 +207,9 @@ struct ContentView: View {
             return "Box \(Int(size.x))\u{00D7}\(Int(size.y))\u{00D7}\(Int(size.z))"
         case .cylinder(_, _, let radius, let height):
             return "Cylinder r=\(radius) h=\(height)"
-        case .extrude(_, let distance, _):
-            return "Extrude \(distance)"
-        case .revolve(_, _, let angle):
+        case .extrude(_, let region, let distance, _):
+            return region == nil ? "Extrude \(distance)" : "Extrude face, \(distance)"
+        case .revolve(_, _, _, let angle):
             return "Revolve \(angle)\u{00B0}"
         case .boolean(let op, _, _):
             return "Boolean \(op)"
@@ -180,6 +230,7 @@ struct ContentView: View {
 
         if model.activeSketchIsPresent {
             HStack {
+                toolButton("Select", .none)
                 toolButton("Line", .line)
                 toolButton("Rect", .rectangle)
                 toolButton("Circle", .circle)
@@ -193,20 +244,31 @@ struct ContentView: View {
                 .id(selected)
             }
 
-            Picker("Result", selection: $model.sketchOpMode) {
-                Text("Extrude").tag(SketchOpMode.extrude)
-                Text("Revolve").tag(SketchOpMode.revolve)
-            }
-            .pickerStyle(.segmented)
+            extrudeRevolveTool
 
-            if model.sketchOpMode == .extrude {
-                labeledField("Extrude distance", value: $model.extrudeDistance)
-            } else {
-                labeledField("Revolve angle", value: $model.revolveAngle)
+            // The extrude/revolve choice only reappears here when re-editing
+            // an already-committed feature (`editSketchFeature`) -- that
+            // feature already made this choice, so re-finishing it re-applies
+            // the same one. A brand-new sketch (or `editProfile`'s re-edit of
+            // an unattached profile) just finishes as a plain profile; what
+            // to do with it, if anything, is a separate, independent choice
+            // made afterward in "Profiles" below (ROADMAP.md Phase 5b).
+            if model.isEditingExistingSketch {
+                Picker("Result", selection: $model.sketchOpMode) {
+                    Text("Extrude").tag(SketchOpMode.extrude)
+                    Text("Revolve").tag(SketchOpMode.revolve)
+                }
+                .pickerStyle(.segmented)
+
+                if model.sketchOpMode == .extrude {
+                    labeledField("Extrude distance", value: $model.extrudeDistance)
+                } else {
+                    labeledField("Revolve angle", value: $model.revolveAngle)
+                }
             }
 
             HStack {
-                Button(model.isEditingExistingSketch ? "Update" : "Commit") { model.commitSketchOperation() }
+                Button(model.isEditingExistingSketch ? "Update" : "Finish Sketch") { model.finishSketch() }
                 Button("Cancel", role: .destructive) { model.cancelSketch() }
             }
 
@@ -218,6 +280,101 @@ struct ContentView: View {
             }
         } else {
             Button("New Sketch") { model.beginSketch() }
+        }
+    }
+
+    // MARK: - Extrude/Revolve tool (ROADMAP.md Phase 6a)
+
+    /// The sketch's extrude/revolve tool, living in the sidebar rather than
+    /// as a pill floating in the 3D view (which is where Phase 5c put it,
+    /// and where it competed with the geometry it was sitting on top of).
+    ///
+    /// Ghosted until a region is actually selected: a sketch can hold
+    /// several disjoint closed regions, each extrudable to its own depth, so
+    /// "extrude" has no meaning until the user has said *which face*. The
+    /// hint below the button says which of the two reasons it's disabled --
+    /// nothing selected yet, or this sketch has no closed region at all --
+    /// since a permanently greyed-out button with no explanation is the
+    /// thing that makes an app feel broken.
+    @ViewBuilder
+    private var extrudeRevolveTool: some View {
+        if !model.isEditingExistingSketch {
+            Divider()
+
+            Picker("Result", selection: $model.sketchOpMode) {
+                Text("Extrude").tag(SketchOpMode.extrude)
+                Text("Revolve").tag(SketchOpMode.revolve)
+            }
+            .pickerStyle(.segmented)
+            .disabled(!model.canExtrudeSelectedRegion)
+
+            if model.sketchOpMode == .extrude {
+                labeledField("Extrude distance", value: $model.extrudeDistance)
+                    .disabled(!model.canExtrudeSelectedRegion)
+                Button("Extrude Selected Face") { model.extrudeSelectedRegion() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.canExtrudeSelectedRegion)
+            } else {
+                labeledField("Revolve angle", value: $model.revolveAngle)
+                    .disabled(!model.canExtrudeSelectedRegion)
+                Button("Revolve Selected Face") { model.revolveSelectedRegion() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.canExtrudeSelectedRegion)
+            }
+
+            if !model.canExtrudeSelectedRegion {
+                Text(model.regionCount == 0
+                     ? "No closed region yet -- a face needs a closed loop."
+                     : "Tap inside a face to select it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.regionCount > 1 {
+                Text("\(model.regionCount) faces -- extrude them one at a time, each to its own depth.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - Profiles: finished sketches not yet extruded/revolved (Phase 5b, trimmed Phase 5c)
+
+    /// Secondary/fallback path for revisiting a profile finished earlier --
+    /// the primary way to extrude/revolve one is now the in-viewport
+    /// tap-the-area popup (ROADMAP.md Phase 5c), reached from here via Edit
+    /// (`editProfile` reopens it as the active sketch, landing in Select,
+    /// which immediately shows that popup again if it's still a valid
+    /// closed loop). No Extrude/Revolve buttons here any more -- this list
+    /// is management (see it, edit it, discard it) only.
+    @ViewBuilder
+    private var profilesSection: some View {
+        Text("Profiles").font(.headline)
+
+        if model.finishedSketches.isEmpty {
+            Text("Finish a sketch to see it here.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(model.finishedSketches) { profile in
+                HStack {
+                    Text("\(profile.entityCount) entities")
+                        .font(.caption)
+                    Spacer()
+                    Button {
+                        model.editProfile(profile.sketchID)
+                    } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .buttonStyle(.borderless)
+                    Button(role: .destructive) {
+                        model.deleteProfile(profile.sketchID)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
         }
     }
 
@@ -245,20 +402,18 @@ struct ContentView: View {
         Button("Add Cylinder") { model.addPrimitive(.cylinder) }
     }
 
-    // MARK: - Staged body + boolean (Phase 5)
+    // MARK: - Staged bodies + boolean (Phase 5, widened Phase 6a)
 
+    /// Every un-combined body, each with its own preview/combine/discard --
+    /// ROADMAP.md Phase 6a made this a list rather than a single slot,
+    /// because extruding two regions of one sketch to two depths puts two
+    /// bodies in flight at once. They're all drawn alongside the tip
+    /// already (see `AppModel.evaluateAndAutosave`); this section is where
+    /// each one gets resolved into the timeline.
     @ViewBuilder
     private var stagedBodySection: some View {
-        Text("Staged Body").font(.headline)
-        if let stagedBody = model.stagedBody {
-            Text(Self.label(for: stagedBody.operation))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-
-        Button(model.isPreviewingStagedBody ? "Back to Body" : "Preview Staged Body") {
-            model.togglePreviewStagedBody()
-        }
+        Text(model.stagedBodies.count == 1 ? "Staged Body" : "Staged Bodies (\(model.stagedBodies.count))")
+            .font(.headline)
 
         Picker("Combine", selection: $booleanOp) {
             Text("Union").tag(BooleanOp.union)
@@ -267,9 +422,25 @@ struct ContentView: View {
         }
         .pickerStyle(.segmented)
 
-        HStack {
-            Button("Combine") { model.combineWithStagedBody(booleanOp) }
-            Button("Discard", role: .destructive) { model.discardStagedBody() }
+        ForEach(model.stagedBodies, id: \.nodeID) { body in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Self.label(for: body.operation))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button(model.previewingStagedBodyID == body.nodeID ? "Back" : "Preview") {
+                        model.togglePreviewStagedBody(body)
+                    }
+                    .buttonStyle(.borderless)
+                    Button("Combine") { model.combineWithStagedBody(body, booleanOp) }
+                        .buttonStyle(.borderless)
+                        .disabled(model.features.isEmpty)
+                    Button("Discard", role: .destructive) { model.discardStagedBody(body) }
+                        .buttonStyle(.borderless)
+                }
+                .font(.caption)
+            }
+            .padding(.vertical, 2)
         }
     }
 
@@ -326,9 +497,124 @@ struct ContentView: View {
     }
 }
 
+/// ROADMAP.md Phase 5d: tapping back into the 3D view (to orbit, pick, or
+/// draw) didn't dismiss a numeric field's keyboard -- `MetalView` is a raw
+/// `UIViewRepresentable` capturing its own touches, so SwiftUI's usual
+/// "tap outside a text field" dismissal never got a chance to fire. Called
+/// from `onPick`/`onSketchTouchBegan` (`ContentView.body`), which together
+/// cover every kind of touch-down into the 3D view.
+@MainActor
+private func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
 private struct IdentifiableURL: Identifiable {
     let url: URL
     var id: URL { url }
+}
+
+/// Holds the latest screen-projected sketch dimension labels
+/// (`Renderer.onLabelsProjected`, forwarded through `MetalView`) for the
+/// SwiftUI `.overlay` in `ContentView.body` -- a separate `ObservableObject`
+/// rather than `AppModel` state, since it's re-published every rendered
+/// frame while sketching (camera tracking) and has no business being part
+/// of `AppModel`'s own document/undo state.
+private final class SketchLabelOverlay: ObservableObject {
+    @Published var labels: [Renderer.ProjectedLabel] = []
+}
+
+/// A single dimension label -- tap to select it for numeric editing
+/// (unchanged Phase 5b behavior), or drag it to reposition (ROADMAP.md
+/// Phase 5h, fixed 5i). `@State private var dragAnchor` needs its own view
+/// instance per label (SwiftUI gives each `ForEach` row one), which is why
+/// this is a dedicated `View` rather than inlined in `ContentView.body`.
+private struct SketchDimensionLabelButton: View {
+    let label: Renderer.ProjectedLabel
+    let model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    /// Where this label sat when the current drag started -- `nil` when no
+    /// drag is in flight, which is also how a tap is told from a drag.
+    /// Load-bearing, see `currentSketchPoint`.
+    @State private var dragAnchor: CGPoint?
+
+    /// How far the finger must travel before this stops being a tap.
+    private static let dragThreshold: CGFloat = 4
+
+    var body: some View {
+        Text(label.text)
+            .font(.caption2)
+            .foregroundStyle(.tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            // Opaque, not `.thinMaterial`: the pill has to *break* the
+            // dimension line it sits on for `|<---28.8--->|` to read as one
+            // annotation rather than a number scribbled over a line
+            // (ROADMAP.md Phase 5i). A translucent pill let the line show
+            // straight through the digits.
+            .background(.background, in: Capsule())
+            .overlay(Capsule().strokeBorder(.tint.opacity(dragAnchor == nil ? 0.5 : 1),
+                                            lineWidth: dragAnchor == nil ? 1 : 2))
+            .contentShape(Capsule())
+            .accessibilityAddTraits(.isButton)
+            .position(label.screenPosition)
+            // ROADMAP.md Phase 5j: one gesture doing both tap and drag,
+            // rather than Phase 5h's `Button` + `simultaneousGesture` pair.
+            // A `Button`'s own gesture and a simultaneous drag competing for
+            // the same touch is exactly the kind of thing that works or
+            // doesn't depending on SwiftUI version and enclosing style, and
+            // this label is small enough that losing the race is invisible;
+            // discriminating tap-from-drag by distance here is boring and
+            // deterministic instead. `.global`, *not* the default `.local`:
+            // this view moves during its own drag (the label follows the
+            // dimension it's repositioning), and a `.local` translation is
+            // measured in the moving view's own space, so it cancels itself
+            // out as fast as the label tracks the finger. A global
+            // translation is immune to that -- and since global and view
+            // space differ only by a fixed offset, a delta in one is the
+            // same delta in the other.
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { value in
+                        if dragAnchor == nil {
+                            let travelled = hypot(value.translation.width, value.translation.height)
+                            guard travelled > Self.dragThreshold else { return } // still a tap
+                            dragAnchor = label.screenPosition
+                            model.beginDimensionDrag(for: label.id)
+                        }
+                        guard let local = currentSketchPoint(for: value) else { return }
+                        model.sketchTouchMoved(local)
+                    }
+                    .onEnded { value in
+                        guard dragAnchor != nil else {
+                            model.selectSketchEntity(label.id) // never moved: a tap
+                            return
+                        }
+                        if let local = currentSketchPoint(for: value) {
+                            model.sketchTouchEnded(local)
+                        } else {
+                            model.sketchTouchCancelled()
+                        }
+                        dragAnchor = nil
+                    }
+            )
+    }
+
+    /// The drag's current screen position, in the same view-coordinate space
+    /// `label.screenPosition` (and so the unprojection) expects -- the *anchor*
+    /// (this label's position when the drag began) plus the gesture's
+    /// translation. Anchoring is what stops the drag running away: adding
+    /// the cumulative translation to `label.screenPosition` instead, as
+    /// Phase 5h did, fed the label's own live movement back in every frame,
+    /// so each frame re-applied the whole translation from a position that
+    /// had already moved by it and the dimension shot off the screen.
+    private func currentSketchPoint(for value: DragGesture.Value) -> Point2? {
+        guard let dragAnchor else { return nil }
+        let current = CGPoint(
+            x: dragAnchor.x + value.translation.width,
+            y: dragAnchor.y + value.translation.height)
+        return unprojector.unproject?(current)
+    }
 }
 
 #Preview {

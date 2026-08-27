@@ -27,14 +27,38 @@ struct MetalView: UIViewRepresentable {
     var mesh: Mesh?
     var edges: EdgePolylines?
     var sketchPolylines: [[SIMD3<Float>]]
+    var sketchDimensionLabels: [SketchDimensionLabel]
+    var sketchDimensionLines: [[SIMD3<Float>]]
+    /// The selected region's boundary (ROADMAP.md Phase 6a), highlighted so
+    /// it's obvious which face an extrude would consume.
+    var sketchSelectedRegionOutline: [SIMD3<Float>]?
+    var sketchSnapHighlight: [SIMD3<Float>]?
+    /// Every draggable sketch point's current position (ROADMAP.md Phase
+    /// 5e), for `Coordinator`'s grab-a-point hit-test -- plain, like
+    /// `sketchDatum`, not `@Published`-driven.
+    var activeSketchPointPositions: [SketchPointID: Point2]
+    /// Every line entity's current dimension-line endpoints (ROADMAP.md
+    /// Phase 5g), for `Coordinator`'s grab-a-dimension hit-test -- same
+    /// plain, non-`@Published` shape as the point positions above.
+    var activeDimensionLinePositions: [SketchEntityID: DimensionLineSegment]
     var toolMode: ToolMode
     var sketchDatum: Datum?
     var onPick: ((PickResult?) -> Void)?
     var onCameraDistanceChanged: ((Float) -> Void)?
-    var onSketchTouchBegan: ((Point2) -> Void)?
+    var onSketchTouchBegan: ((Point2, SketchGrabTarget?) -> Void)?
     var onSketchTouchMoved: ((Point2) -> Void)?
     var onSketchTouchEnded: ((Point2) -> Void)?
     var onSketchTouchCancelled: (() -> Void)?
+    /// A plain Select-mode tap on the sketch plane (ROADMAP.md Phase 6a) --
+    /// drives region selection; see `Coordinator.handleTap`.
+    var onSketchTapped: ((Point2) -> Void)?
+    var onLabelsProjected: (([Renderer.ProjectedLabel]) -> Void)?
+    /// Written by `updateUIView` with a screen-to-sketch-plane unprojection
+    /// query (ROADMAP.md Phase 5h) -- lets `ContentView`'s dimension-label
+    /// drag gesture (a plain SwiftUI overlay, never a raw touch) reuse the
+    /// exact same unprojection raw touches already get, rather than a
+    /// second, approximate implementation.
+    var unprojector: SketchPlaneUnprojector
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -102,14 +126,30 @@ struct MetalView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MTKView, context: Context) {
+        // ROADMAP.md Phase 5j: written into a plain reference box, *not*
+        // handed back through a closure that assigns to `@State`. The Phase
+        // 5h version did the latter from inside `makeUIView` -- i.e. during
+        // SwiftUI's own view update, where a state write is undefined and in
+        // practice gets dropped -- so `ContentView`'s unprojection stayed nil
+        // for the whole session and every label drag silently no-op'd.
+        // Writing a non-`@Published` property on a plain class here is safe:
+        // it invalidates nothing, and the box is read at gesture time.
+        unprojector.unproject = { [weak coordinator = context.coordinator] location in
+            coordinator?.unprojectToSketchPlane(at: location)
+        }
         context.coordinator.onPick = onPick
         context.coordinator.renderer?.onDistanceChanged = onCameraDistanceChanged
         context.coordinator.toolMode = toolMode
         context.coordinator.sketchDatum = sketchDatum
+        context.coordinator.activeSketchPointPositions = activeSketchPointPositions
+        context.coordinator.activeDimensionLinePositions = activeDimensionLinePositions
         context.coordinator.onSketchTouchBegan = onSketchTouchBegan
         context.coordinator.onSketchTouchMoved = onSketchTouchMoved
         context.coordinator.onSketchTouchEnded = onSketchTouchEnded
         context.coordinator.onSketchTouchCancelled = onSketchTouchCancelled
+        context.coordinator.onSketchTapped = onSketchTapped
+        context.coordinator.renderer?.sketchDimensionLabels = sketchDimensionLabels
+        context.coordinator.renderer?.onLabelsProjected = onLabelsProjected
 
         // SS7.6's one narrow branch point: which gesture drives which
         // camera method flips here, everything else about `Camera` is
@@ -130,6 +170,10 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.update(mesh: mesh ?? .empty)
         context.coordinator.renderer?.update(edges: edges ?? .empty)
         context.coordinator.renderer?.update(sketchPolylines: sketchPolylines)
+        context.coordinator.renderer?.update(sketchDimensionLines: sketchDimensionLines)
+        context.coordinator.renderer?.update(sketchSnapHighlight: sketchSnapHighlight ?? [])
+        context.coordinator.renderer?.update(sketchSelectedRegion: sketchSelectedRegionOutline ?? [])
+        context.coordinator.renderer?.update(sketchDatum: sketchDatum)
         uiView.setNeedsDisplay(uiView.bounds)
     }
 
@@ -143,10 +187,13 @@ struct MetalView: UIViewRepresentable {
         var onPick: ((PickResult?) -> Void)?
         var toolMode: ToolMode = .none
         var sketchDatum: Datum?
-        var onSketchTouchBegan: ((Point2) -> Void)?
+        var activeSketchPointPositions: [SketchPointID: Point2] = [:]
+        var activeDimensionLinePositions: [SketchEntityID: DimensionLineSegment] = [:]
+        var onSketchTouchBegan: ((Point2, SketchGrabTarget?) -> Void)?
         var onSketchTouchMoved: ((Point2) -> Void)?
         var onSketchTouchEnded: ((Point2) -> Void)?
         var onSketchTouchCancelled: (() -> Void)?
+        var onSketchTapped: ((Point2) -> Void)?
 
         /// Selection made by a tap, kept displayed while a hover isn't
         /// active over something else -- hover shows a live preview
@@ -156,7 +203,20 @@ struct MetalView: UIViewRepresentable {
         // MARK: Camera gestures (finger-only, SS7.1)
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            touch.type != .pencil
+            guard touch.type != .pencil else { return false }
+            // ROADMAP.md Phase 5e (widened Phase 5g): a one-finger
+            // touch-down on an existing sketch point or dimension, in
+            // Select mode, must go to dragging instead of orbit --
+            // rejecting it here (before `orbitRecognizer` ever begins
+            // recognizing) is what lets `SketchCapableMTKView`'s raw-touch
+            // stream claim it instead, the same way disabling
+            // `orbitRecognizer` entirely already does while a draw tool is
+            // armed (see that type's own doc comment).
+            if gestureRecognizer === orbitRecognizer, toolMode == .none, let view,
+               grabbableTarget(at: touch.location(in: view), in: view) != nil {
+                return false
+            }
+            return true
         }
 
         func gestureRecognizer(
@@ -202,6 +262,18 @@ struct MetalView: UIViewRepresentable {
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view, let renderer else { return }
+
+            // ROADMAP.md Phase 6a: while a sketch is open in Select mode,
+            // a tap also means "select the region I tapped inside" (or
+            // "deselect", tapping elsewhere). This is the only tap path that
+            // reaches the App layer in Select mode -- the raw-touch stream
+            // claims a touch there only when it lands on a grabbable point
+            // or dimension -- so region selection has to hang off it.
+            if toolMode == .none, sketchDatum != nil, let metalView = self.view,
+               let local = sketchPoint(at: gesture.location(in: metalView), in: metalView) {
+                onSketchTapped?(local)
+            }
+
             let pick = renderer.pick(at: gesture.location(in: view), viewSize: view.bounds.size)
             selected = pick
             renderer.highlight = pick
@@ -242,9 +314,64 @@ struct MetalView: UIViewRepresentable {
             return sketchDatum.localCoordinates(of: worldPoint)
         }
 
+        /// Public wrapper around `sketchPoint(at:in:)` for callers outside
+        /// the raw-touch path (ROADMAP.md Phase 5h: `ContentView`'s
+        /// dimension-label drag gesture, a plain SwiftUI overlay that never
+        /// sees raw touches, needs the exact same screen-to-sketch-plane
+        /// unprojection raw touches already get -- reusing it here avoids a
+        /// second, approximate implementation).
+        func unprojectToSketchPlane(at location: CGPoint) -> Point2? {
+            guard let view else { return nil }
+            return sketchPoint(at: location, in: view)
+        }
+
+        /// Shortest distance from `p` to the segment `a`-`b` -- mirrors the
+        /// private helper of the same shape in `AppModel.swift`, not shared
+        /// across the module boundary since it's this small.
+        private static func distance(from p: Point2, toSegment a: Point2, _ b: Point2) -> Double {
+            let abx = b.x - a.x, aby = b.y - a.y
+            let lengthSquared = abx * abx + aby * aby
+            guard lengthSquared > 1e-12 else { return p.distance(to: a) }
+            let t = max(0, min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / lengthSquared))
+            return p.distance(to: Point2(x: a.x + abx * t, y: a.y + aby * t))
+        }
+
+        /// Nearest grabbable sketch point or dimension within grab radius
+        /// of `location` (a view-coordinate point), or `nil` -- shared by
+        /// `gestureRecognizer(_:shouldReceive:)` (deciding whether orbit
+        /// should even consider this touch) and `SketchCapableMTKView`
+        /// (deciding whether to start capturing it) so both agree on
+        /// exactly the same touch (ROADMAP.md Phase 5e, widened Phase 5g).
+        /// Points are checked first: an inline (unoffset) dimension is
+        /// visually coincident with its entity, so without this ordering,
+        /// grabbing an endpoint to drag it (Phase 5e) could ambiguously
+        /// grab the dimension instead.
+        func grabbableTarget(at location: CGPoint, in view: MTKView) -> SketchGrabTarget? {
+            guard toolMode == .none, let local = sketchPoint(at: location, in: view) else { return nil }
+
+            var bestPoint: (id: SketchPointID, distance: Double)?
+            for (id, position) in activeSketchPointPositions {
+                let d = local.distance(to: position)
+                if d <= AppModel.entitySelectionRadius, bestPoint == nil || d < bestPoint!.distance {
+                    bestPoint = (id, d)
+                }
+            }
+            if let bestPoint { return .point(bestPoint.id) }
+
+            var bestDimension: (id: SketchEntityID, distance: Double)?
+            for (id, segment) in activeDimensionLinePositions {
+                let d = Self.distance(from: local, toSegment: segment.a, segment.b)
+                if d <= AppModel.entitySelectionRadius, bestDimension == nil || d < bestDimension!.distance {
+                    bestDimension = (id, d)
+                }
+            }
+            return bestDimension.map { .dimension($0.id) }
+        }
+
         func sketchTouchBegan(_ touch: UITouch, in view: MTKView) {
             guard let point = sketchPoint(at: touch.preciseLocation(in: view), in: view) else { return }
-            onSketchTouchBegan?(point)
+            let grabbedTarget = grabbableTarget(at: touch.preciseLocation(in: view), in: view)
+            onSketchTouchBegan?(point, grabbedTarget)
             view.setNeedsDisplay()
         }
 
@@ -281,7 +408,15 @@ struct MetalView: UIViewRepresentable {
 /// above -- disabling `orbit` while a tool is active (see
 /// `MetalView.updateUIView`) stops it from ever recognizing, but doesn't
 /// stop UIKit from delivering raw touches to the view itself, so this and
-/// the camera gestures never fight over the same one-finger touch.
+/// the camera gestures never fight over the same one-finger touch. In
+/// Select mode (`toolMode == .none`), `orbit` stays enabled instead --
+/// ROADMAP.md Phase 5e's grab-a-point case (widened Phase 5g to also grab a
+/// dimension) rejects the specific touch from `orbit` via
+/// `gestureRecognizer(_:shouldReceive:)` (not a blanket disable), so this
+/// view only claims a one-finger touch there when its own
+/// `grabbableTarget(at:in:)` hit-test agrees the touch actually landed on a
+/// draggable point or dimension -- everywhere else in Select mode, the
+/// touch is left alone and `orbit` handles it normally.
 ///
 /// Only one touch drives sketching at a time: a Pencil touch always wins
 /// (SS7.1 -- Pencil draws/selects unconditionally when a tool is active);
@@ -294,13 +429,27 @@ private final class SketchCapableMTKView: MTKView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        guard let coordinator, coordinator.toolMode != .none else { return }
+        guard let coordinator else { return }
+        let toolActive = coordinator.toolMode != .none
 
         if activeSketchTouch == nil {
             if let pencilTouch = touches.first(where: { $0.type == .pencil }) {
-                activeSketchTouch = pencilTouch
+                // Pencil behavior is unchanged by Phase 5e -- it only drives
+                // sketching while a draw tool is armed, same as before;
+                // point-dragging below is a finger/Select-mode-only addition,
+                // mirroring how orbit itself is finger-only (SS7.1).
+                if toolActive { activeSketchTouch = pencilTouch }
             } else if (event?.allTouches?.count ?? touches.count) == 1, let touch = touches.first {
-                activeSketchTouch = touch
+                if toolActive {
+                    activeSketchTouch = touch
+                } else if coordinator.grabbableTarget(at: touch.location(in: self), in: self) != nil {
+                    // ROADMAP.md Phase 5e/5g: Select mode, but this
+                    // one-finger touch-down landed on an existing sketch
+                    // point or dimension -- `gestureRecognizer(_:shouldReceive:)`
+                    // already rejected it for `orbitRecognizer`, so claim it
+                    // here instead of letting it fall through to nothing.
+                    activeSketchTouch = touch
+                }
             }
         }
         guard let activeSketchTouch, touches.contains(activeSketchTouch) else { return }
@@ -326,4 +475,22 @@ private final class SketchCapableMTKView: MTKView {
         coordinator.sketchTouchCancelled()
         self.activeSketchTouch = nil
     }
+}
+
+/// A stable box holding "convert this screen point to a point on the active
+/// sketch's plane" -- written by `MetalView.updateUIView`, read by
+/// `ContentView`'s dimension-label drag gesture (ROADMAP.md Phase 5h,
+/// re-plumbed 5j).
+///
+/// Deliberately a plain reference type rather than SwiftUI state: the
+/// producer (`updateUIView`) runs *during* a view update, where writing
+/// `@State` is undefined behavior and silently drops the value -- the
+/// original Phase 5h bug. Nothing here needs to trigger a re-render either;
+/// the consumer reads `unproject` lazily, inside a gesture callback, by
+/// which time `updateUIView` has long since run. Held by `ContentView` in
+/// `@State` purely so the same instance survives every body re-evaluation.
+final class SketchPlaneUnprojector {
+    /// `nil` only before the first `updateUIView` -- i.e. before the Metal
+    /// view exists at all, when there's nothing on screen to drag anyway.
+    var unproject: ((CGPoint) -> Point2?)?
 }

@@ -92,7 +92,7 @@ final class EvaluatorTests: XCTestCase {
         var document = Document()
         let sketchID = SketchID()
         document.sketches[sketchID] = sketch
-        let node = Node(operation: .extrude(sketch: sketchID, distance: 20, direction: .positive))
+        let node = Node(operation: .extrude(sketch: sketchID, region: nil, distance: 20, direction: .positive))
         document.add(node)
 
         let evaluator = Evaluator()
@@ -113,7 +113,7 @@ final class EvaluatorTests: XCTestCase {
         var document = Document()
         let sketchID = SketchID()
         document.sketches[sketchID] = sketch
-        let node = Node(operation: .extrude(sketch: sketchID, distance: 20, direction: .positive))
+        let node = Node(operation: .extrude(sketch: sketchID, region: nil, distance: 20, direction: .positive))
         document.add(node)
 
         let evaluator = Evaluator()
@@ -149,7 +149,7 @@ final class EvaluatorTests: XCTestCase {
         var document = Document()
         let sketchID = SketchID()
         document.sketches[sketchID] = sketch
-        let node = Node(operation: .extrude(sketch: sketchID, distance: 20, direction: .symmetric))
+        let node = Node(operation: .extrude(sketch: sketchID, region: nil, distance: 20, direction: .symmetric))
         document.add(node)
 
         let evaluator = Evaluator()
@@ -177,6 +177,7 @@ final class EvaluatorTests: XCTestCase {
         document.sketches[sketchID] = sketch
         let node = Node(operation: .revolve(
             sketch: sketchID,
+            region: nil,
             axis: .explicit(origin: .zero, direction: Vector3(x: 0, y: 1, z: 0)),
             angle: 360
         ))
@@ -198,7 +199,7 @@ final class EvaluatorTests: XCTestCase {
         var document = Document()
         let sketchID = SketchID()
         document.sketches[sketchID] = sketch
-        let node = Node(operation: .extrude(sketch: sketchID, distance: 10, direction: .positive))
+        let node = Node(operation: .extrude(sketch: sketchID, region: nil, distance: 10, direction: .positive))
         document.add(node)
 
         let evaluator = Evaluator()

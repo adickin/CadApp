@@ -17,8 +17,12 @@ struct Uniforms {
     /// wholesale (SS6's wide-line pipeline) rather than a new one -- this
     /// just tints them apart from B-Rep edges and keeps them out of the
     /// face/edge ID-buffer picking space (sketch entities aren't pickable
-    /// through that path in v1).
-    var isSketch: UInt32
+    /// through that path in v1). Phase 5b widened this from a bool to a
+    /// small kind tag so the same pipeline can also draw the active sketch
+    /// plane's grid/axes; Phase 5c added dimension annotations, Phase 5e a
+    /// point-drag snap highlight (0 = B-Rep edge, 1 = sketch stroke,
+    /// 2 = datum grid/axis, 3 = dimension annotation, 4 = snap highlight).
+    var lineKind: UInt32
 }
 
 /// One expanded vertex of a wide-line edge quad (cad-app-design.md SS6.2).
@@ -83,6 +87,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let facePipelineState: MTLRenderPipelineState
     private let edgePipelineState: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
+    /// `.lessEqual` variant, for overlays drawn deliberately coincident with
+    /// geometry already in the depth buffer -- see its creation in `init`.
+    private let coincidentDepthState: MTLDepthStencilState
 
     private var vertexBuffer: MTLBuffer?
     private var indexBuffer: MTLBuffer?
@@ -94,12 +101,40 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Sketch strokes (ROADMAP.md Phase 4) -- separate buffer/draw call from
     /// `edgeVertexBuffer`'s B-Rep edges, same pipeline, tinted via
-    /// `Uniforms.isSketch`. `edgeId` here is a per-entity index local to the
+    /// `Uniforms.lineKind`. `edgeId` here is a per-entity index local to the
     /// active sketch, not a kernel edge index -- not fed into the ID-buffer
     /// picking space.
     private var sketchVertexBuffer: MTLBuffer?
     private var sketchIndexBuffer: MTLBuffer?
     private var sketchIndexCount = 0
+
+    /// The active sketch plane's grid + X/Y axes (ROADMAP.md Phase 5b) --
+    /// same pipeline/buffers shape as `sketchVertexBuffer`, distinguished by
+    /// `Uniforms.lineKind == 2`; `EdgeVertex.edgeId` here is repurposed as a
+    /// small kind tag (0 = grid line, 1 = X axis, 2 = Y axis) rather than a
+    /// per-entity index, read by `fragment_edge` to color axes apart from
+    /// plain grid lines. See `update(sketchDatum:)`.
+    /// Real CAD-style dimension annotations (ROADMAP.md Phase 5c) --
+    /// extension lines, offset dimension lines, and arrowhead chevrons,
+    /// same pipeline/buffer shape as `sketchVertexBuffer`, distinguished by
+    /// `Uniforms.lineKind == 3`.
+    private var dimensionVertexBuffer: MTLBuffer?
+    private var dimensionIndexBuffer: MTLBuffer?
+    private var dimensionIndexCount = 0
+
+    /// The snap-candidate highlight ring while dragging an existing sketch
+    /// point (ROADMAP.md Phase 5e) -- same pipeline/buffer shape again,
+    /// `Uniforms.lineKind == 4`.
+    private var snapHighlightVertexBuffer: MTLBuffer?
+    private var snapHighlightIndexBuffer: MTLBuffer?
+    private var snapHighlightIndexCount = 0
+    private var selectedRegionVertexBuffer: MTLBuffer?
+    private var selectedRegionIndexBuffer: MTLBuffer?
+    private var selectedRegionIndexCount = 0
+
+    private var datumVertexBuffer: MTLBuffer?
+    private var datumIndexBuffer: MTLBuffer?
+    private var datumIndexCount = 0
 
     private var idTexture: MTLTexture?
     /// Flipped to true in a completed frame's completion handler (marshaled
@@ -111,6 +146,24 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     var camera = Camera()
     var highlight: PickResult?
+
+    /// Screen position for every currently-visible sketch dimension label
+    /// (ROADMAP.md Phase 5b) -- set by `MetalView` from `AppModel`'s
+    /// `sketchDimensionLabels`, re-projected every frame in `draw(in:)` via
+    /// the already-existing `project(_:viewSize:)` and handed back out
+    /// through `onLabelsProjected` so `ContentView` can overlay tappable
+    /// SwiftUI labels that track the camera with no extra plumbing --
+    /// same "renderer reports, App layer owns the closure" shape as
+    /// `onDistanceChanged`.
+    var sketchDimensionLabels: [SketchDimensionLabel] = []
+    var onLabelsProjected: (([ProjectedLabel]) -> Void)?
+
+
+    struct ProjectedLabel: Identifiable {
+        let id: SketchEntityID
+        let text: String
+        let screenPosition: CGPoint
+    }
 
     /// Called (at most once per frame) when the camera distance has moved
     /// enough to warrant re-tessellating at a different deflection
@@ -185,6 +238,17 @@ final class Renderer: NSObject, MTKViewDelegate {
             fatalError("Renderer: could not create depth stencil state")
         }
         self.depthState = depthState
+
+        // ROADMAP.md Phase 6a: the selected-region highlight traces the exact
+        // same geometry as the sketch strokes it's highlighting, so under the
+        // `.less` state above it loses the depth test to the already-drawn
+        // blue stroke at every pixel and is invisible. `.lessEqual`, plus
+        // being drawn last, lets equal-depth pixels win.
+        depthDescriptor.depthCompareFunction = .lessEqual
+        guard let coincidentDepthState = device.makeDepthStencilState(descriptor: depthDescriptor) else {
+            fatalError("Renderer: could not create coincident-overlay depth stencil state")
+        }
+        self.coincidentDepthState = coincidentDepthState
 
         super.init()
     }
@@ -274,6 +338,163 @@ final class Renderer: NSObject, MTKViewDelegate {
         sketchIndexBuffer = device.makeBuffer(
             bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
         sketchIndexCount = indices.count
+    }
+
+    /// Real dimension annotations (ROADMAP.md Phase 5c) -- see
+    /// `AppModel.dimensionLines(sketch:solved:datum:)` for how these
+    /// world-space polylines (extension lines, offset dimension lines,
+    /// arrowhead chevrons) are generated. Same wide-line quad-expansion as
+    /// `update(sketchPolylines:)`; `edgeId` here is meaningless (these
+    /// aren't per-entity or pickable) and unused by `fragment_edge`'s
+    /// `lineKind == 3` branch.
+    func update(sketchDimensionLines: [[SIMD3<Float>]]) {
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        for points in sketchDimensionLines where points.count >= 2 {
+            for i in 0..<(points.count - 1) {
+                let p0 = points[i]
+                let p1 = points[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: 0))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            dimensionVertexBuffer = nil
+            dimensionIndexBuffer = nil
+            dimensionIndexCount = 0
+            return
+        }
+        dimensionVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        dimensionIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        dimensionIndexCount = indices.count
+    }
+
+    /// The snap-candidate highlight ring while dragging an existing sketch
+    /// point (ROADMAP.md Phase 5e) -- `AppModel.sketchSnapHighlight` is
+    /// already a single world-space circle polyline (or empty), so this is
+    /// the exact same wide-line quad-expansion as `update(sketchDimensionLines:)`.
+    func update(sketchSnapHighlight: [SIMD3<Float>]) {
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        if sketchSnapHighlight.count >= 2 {
+            for i in 0..<(sketchSnapHighlight.count - 1) {
+                let p0 = sketchSnapHighlight[i]
+                let p1 = sketchSnapHighlight[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: 0))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            snapHighlightVertexBuffer = nil
+            snapHighlightIndexBuffer = nil
+            snapHighlightIndexCount = 0
+            return
+        }
+        snapHighlightVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        snapHighlightIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        snapHighlightIndexCount = indices.count
+    }
+
+    /// The boundary of the sketch region currently selected for extrude
+    /// (ROADMAP.md Phase 6a) -- one closed world-space polyline (or empty),
+    /// so this is the exact same wide-line quad-expansion as
+    /// `update(sketchSnapHighlight:)`, just drawn in its own color.
+    func update(sketchSelectedRegion: [SIMD3<Float>]) {
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        if sketchSelectedRegion.count >= 2 {
+            for i in 0..<(sketchSelectedRegion.count - 1) {
+                let p0 = sketchSelectedRegion[i]
+                let p1 = sketchSelectedRegion[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: 0))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            selectedRegionVertexBuffer = nil
+            selectedRegionIndexBuffer = nil
+            selectedRegionIndexCount = 0
+            return
+        }
+        selectedRegionVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        selectedRegionIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        selectedRegionIndexCount = indices.count
+    }
+
+    /// The active sketch plane's grid + X (red) / Y (green) axes
+    /// (ROADMAP.md Phase 5b: "no way to see what axis something is drawn
+    /// on"), generated straight from the datum's own origin/xAxis/yAxis --
+    /// no `CadKernel` support needed. Clearing the buffers when
+    /// `sketchDatum` is nil means the grid is only ever drawn while a
+    /// sketch is actually active.
+    func update(sketchDatum: Datum?) {
+        guard let datum = sketchDatum else {
+            datumVertexBuffer = nil
+            datumIndexBuffer = nil
+            datumIndexCount = 0
+            return
+        }
+
+        let extent = 200.0 // mm
+        let spacing = 10.0 // mm
+
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+
+        func worldFloat(_ local: Point2) -> SIMD3<Float> {
+            let world = datum.worldPoint(from: local)
+            return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
+        }
+
+        // `kind` reuses `EdgeVertex.edgeId` (meaningless here as a "which
+        // entity" index, since these lines aren't pickable) to tell
+        // `fragment_edge` grid lines from axes: 0 = grid, 1 = X axis, 2 = Y
+        // axis.
+        func addLine(_ a: Point2, _ b: Point2, kind: UInt32) {
+            let wa = worldFloat(a)
+            let wb = worldFloat(b)
+            let base = UInt32(verts.count)
+            verts.append(EdgeVertex(ownPosition: wa, otherPosition: wb, side: -1, edgeId: kind))
+            verts.append(EdgeVertex(ownPosition: wa, otherPosition: wb, side: 1, edgeId: kind))
+            verts.append(EdgeVertex(ownPosition: wb, otherPosition: wa, side: 1, edgeId: kind))
+            verts.append(EdgeVertex(ownPosition: wb, otherPosition: wa, side: -1, edgeId: kind))
+            indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+        }
+
+        var offset = spacing
+        while offset <= extent {
+            addLine(Point2(x: -extent, y: offset), Point2(x: extent, y: offset), kind: 0)
+            addLine(Point2(x: -extent, y: -offset), Point2(x: extent, y: -offset), kind: 0)
+            addLine(Point2(x: offset, y: -extent), Point2(x: offset, y: extent), kind: 0)
+            addLine(Point2(x: -offset, y: -extent), Point2(x: -offset, y: extent), kind: 0)
+            offset += spacing
+        }
+        addLine(Point2(x: -extent, y: 0), Point2(x: extent, y: 0), kind: 1) // X axis
+        addLine(Point2(x: 0, y: -extent), Point2(x: 0, y: extent), kind: 2) // Y axis
+
+        datumVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        datumIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        datumIndexCount = indices.count
     }
 
     /// Current projection matrix, for the App layer's raw-touch-to-sketch-
@@ -368,7 +589,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             viewportSize: SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height)),
             lineWidthPx: 2.0 * screenScale,
             highlightId: highlight?.encodedId ?? 0,
-            isSketch: 0
+            lineKind: 0
         )
 
         encoder.setDepthStencilState(depthState)
@@ -396,8 +617,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                 indexBuffer: edgeIndexBuffer, indexBufferOffset: 0)
         }
 
+        if let datumVertexBuffer, let datumIndexBuffer, datumIndexCount > 0 {
+            uniforms.lineKind = 2
+            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(datumVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: datumIndexCount, indexType: .uint32,
+                indexBuffer: datumIndexBuffer, indexBufferOffset: 0)
+        }
+
         if let sketchVertexBuffer, let sketchIndexBuffer, sketchIndexCount > 0 {
-            uniforms.isSketch = 1
+            uniforms.lineKind = 1
             encoder.setRenderPipelineState(edgePipelineState)
             encoder.setCullMode(.none)
             encoder.setVertexBuffer(sketchVertexBuffer, offset: 0, index: 0)
@@ -406,6 +639,47 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.drawIndexedPrimitives(
                 type: .triangle, indexCount: sketchIndexCount, indexType: .uint32,
                 indexBuffer: sketchIndexBuffer, indexBufferOffset: 0)
+        }
+
+        if let dimensionVertexBuffer, let dimensionIndexBuffer, dimensionIndexCount > 0 {
+            uniforms.lineKind = 3
+            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(dimensionVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: dimensionIndexCount, indexType: .uint32,
+                indexBuffer: dimensionIndexBuffer, indexBufferOffset: 0)
+        }
+
+        if let snapHighlightVertexBuffer, let snapHighlightIndexBuffer, snapHighlightIndexCount > 0 {
+            uniforms.lineKind = 4
+            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(snapHighlightVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: snapHighlightIndexCount, indexType: .uint32,
+                indexBuffer: snapHighlightIndexBuffer, indexBufferOffset: 0)
+        }
+
+        if let selectedRegionVertexBuffer, let selectedRegionIndexBuffer, selectedRegionIndexCount > 0 {
+            uniforms.lineKind = 5
+            // Wider than a plain stroke as well as depth-equal, so the
+            // highlight reads as a band around the region's boundary rather
+            // than a recolor of a line that's already there.
+            uniforms.lineWidthPx = 5.0 * screenScale
+            encoder.setDepthStencilState(coincidentDepthState)
+            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(selectedRegionVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: selectedRegionIndexCount, indexType: .uint32,
+                indexBuffer: selectedRegionIndexBuffer, indexBufferOffset: 0)
         }
 
         encoder.endEncoding()
@@ -423,6 +697,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         if lastNotifiedDistance == nil || abs(distance - lastNotifiedDistance!) / distance > 0.15 {
             lastNotifiedDistance = distance
             onDistanceChanged?(distance)
+        }
+
+        // ROADMAP.md Phase 5b: re-project every sketch dimension label's
+        // world position to screen space each frame, same "renderer reports
+        // every frame, App layer's closure decides what to do with it"
+        // shape as `onDistanceChanged` above -- this is what keeps the
+        // SwiftUI label overlay tracking the camera during orbit/pan/zoom
+        // with no separate update loop.
+        if !sketchDimensionLabels.isEmpty || onLabelsProjected != nil {
+            let viewSize = view.bounds.size
+            let projected = sketchDimensionLabels.compactMap { label -> ProjectedLabel? in
+                project(label.worldPosition, viewSize: viewSize).map {
+                    ProjectedLabel(id: label.id, text: label.text, screenPosition: $0)
+                }
+            }
+            onLabelsProjected?(projected)
         }
     }
 }

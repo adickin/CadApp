@@ -10,8 +10,12 @@ struct Uniforms {
     float lineWidthPx;
     uint highlightId;    // 0 = none; otherwise a face/edge id per the
                           // encoding documented on Renderer.pickIdFlag
-    uint isSketch;        // ROADMAP.md Phase 4: tints edge-pipeline draws of
-                          // sketch strokes apart from B-Rep edges
+    uint lineKind;        // 0 = B-Rep edge, 1 = sketch stroke, 2 = active
+                          // sketch plane's grid/axis, 3 = dimension
+                          // annotation, 4 = point-drag snap highlight
+                          // (ROADMAP.md Phase 4's bool widened in Phase 5b,
+                          // 5c added dimensions, 5e added the snap
+                          // highlight)
 };
 
 // Edge ids are flagged with the top bit so the same [[color(1)]] id-buffer
@@ -156,9 +160,53 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
     // written to the ID-buffer picking space (id 0 = background) -- sketch
     // entities aren't pickable through the B-Rep face/edge picking path in
     // v1.
-    if (uniforms.isSketch != 0) {
+    if (uniforms.lineKind == 1) {
         EdgeFragmentOut out;
         out.color = float4(0.25, 0.55, 1.0, 1.0);
+        out.id = 0;
+        return out;
+    }
+
+    // Active sketch plane's grid/axes (ROADMAP.md Phase 5b): `in.edgeId` is
+    // repurposed here (these lines aren't pickable, and aren't per-entity)
+    // as a kind tag -- 1 = X axis (red), 2 = Y axis (green), else a plain
+    // grid line (dim neutral).
+    if (uniforms.lineKind == 2) {
+        EdgeFragmentOut out;
+        float3 color = in.edgeId == 1 ? float3(0.85, 0.25, 0.25)
+                     : in.edgeId == 2 ? float3(0.25, 0.75, 0.35)
+                                      : float3(0.45, 0.45, 0.48);
+        out.color = float4(color, 1.0);
+        out.id = 0;
+        return out;
+    }
+
+    // Real dimension annotations (ROADMAP.md Phase 5c): extension lines,
+    // offset dimension line, arrowheads -- a warm amber, distinct from the
+    // sketch-stroke blue and the grid/axis colors above.
+    if (uniforms.lineKind == 3) {
+        EdgeFragmentOut out;
+        out.color = float4(0.95, 0.8, 0.3, 1.0);
+        out.id = 0;
+        return out;
+    }
+
+    // Snap-candidate highlight while dragging an existing sketch point
+    // (ROADMAP.md Phase 5e) -- bright cyan, distinct from every other kind.
+    if (uniforms.lineKind == 4) {
+        EdgeFragmentOut out;
+        out.color = float4(0.3, 0.95, 0.95, 1.0);
+        out.id = 0;
+        return out;
+    }
+
+    // The sketch region currently selected for extrude/revolve (ROADMAP.md
+    // Phase 6a) -- a saturated green that reads as "this face is armed",
+    // clearly apart from the sketch-stroke blue it's drawn on top of and
+    // from the snap-highlight cyan.
+    if (uniforms.lineKind == 5) {
+        EdgeFragmentOut out;
+        out.color = float4(0.35, 0.95, 0.45, 1.0);
         out.id = 0;
         return out;
     }

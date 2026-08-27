@@ -54,6 +54,15 @@ public struct EdgePolylines {
         public let edgeIndex: Int
 
         public var pointCount: Int { points.count / 3 }
+
+        /// Public so the App layer can renumber edges when it concatenates
+        /// several shapes' polylines for display (ROADMAP.md Phase 6a's
+        /// tip-plus-staged-bodies view) -- the only reason to build one of
+        /// these outside the `KEdgePolylinesOut` bridge.
+        public init(points: [Float], edgeIndex: Int) {
+            self.points = points
+            self.edgeIndex = edgeIndex
+        }
     }
 
     public let polylines: [Polyline]

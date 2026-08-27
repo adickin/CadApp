@@ -39,8 +39,8 @@ final class DocumentTests: XCTestCase {
         let operations: [CadKernel.Operation] = [
             .box(origin: Point3(x: 1, y: 2, z: 3), size: Vector3(x: 4, y: 5, z: 6), datum: BuiltInDatum.worldXY),
             .cylinder(base: Point3(x: 0, y: 0, z: 0), axis: Vector3(x: 0, y: 0, z: 1), radius: 5, height: 10),
-            .extrude(sketch: sketch, distance: 12, direction: .symmetric),
-            .revolve(sketch: sketch, axis: .datum(BuiltInDatum.worldXZ), angle: 90),
+            .extrude(sketch: sketch, region: nil, distance: 12, direction: .symmetric),
+            .revolve(sketch: sketch, region: nil, axis: .datum(BuiltInDatum.worldXZ), angle: 90),
             .boolean(op: .subtract, target: a, tool: b),
             .fillet(junction: .between(a, b), radius: 2),
             .fillet(junction: .selection(node: a, filter: .nearPoint(Point3(x: 1, y: 1, z: 1), tolerance: 0.5)), radius: 1),
@@ -113,7 +113,7 @@ final class DocumentTests: XCTestCase {
         // error (.missingSketch), not .notYetImplemented. Golden-shape
         // extrude/revolve tests live in EvaluatorTests.swift.
         let sketchID = SketchID()
-        let node = Node(operation: .extrude(sketch: sketchID, distance: 10, direction: .positive))
+        let node = Node(operation: .extrude(sketch: sketchID, region: nil, distance: 10, direction: .positive))
         var document = Document()
         document.add(node)
 

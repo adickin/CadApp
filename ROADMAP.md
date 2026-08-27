@@ -767,6 +767,714 @@ surfaced to the caller. *Manual:* deliberately trigger each heuristic
 diagnosis on a real part (radius too large, 3-way corner blend, near-tangent
 boolean) and confirm the message is accurate, not just present.
 
+## Phase 5b — Independent workflow rework — STATUS: implemented, pending on-device validation
+
+Reopens two decisions Phase 5 shipped, based on Adam's direct workflow
+feedback after using the app: sketching had no visible orientation cue, and
+sketch/extrude/fillet weren't actually independent tools. In his words:
+there wasn't a way to see what axis something was drawn on; drawing a shape
+and being forced into an extrude decision right away didn't make sense; there
+was no discoverable way to set or edit an exact dimension on a drawn
+line/entity; each tool should be independent rather than defaulting into the
+next one automatically. A lettered sub-phase rather than a renumbered Phase 6
+— avoids renumbering the design doc's M6/M7 section titles and
+`ShareSheet.swift`'s existing "Phase 6" comment.
+
+All four fixes are App-target-only (`AppModel`, `ContentView`, the Metal
+renderer) — no `CadKernel` changes. `Document.sketches` was already a side
+table independent of the feature DAG, and `FeatureTimeline.linearize` never
+touches it, so "a finished sketch not yet consumed by any feature" already
+survived undo/redo/autosave with zero kernel plumbing; this was purely a
+matter of no longer forcing the extrude/revolve decision inside the old
+`commitSketchOperation`.
+
+1. [x] **No more default box+fillet seed.** `AppModel.defaultFeatures()` (a
+   hardcoded Box 40×30×20 + Fillet r=3 seeded into every brand-new document)
+   is gone; a fresh document now starts genuinely empty. Also fixed a second,
+   previously-hidden instance of the same bug: the autosave-restore path used
+   to silently re-seed the same demo box+fillet any time the feature list
+   legitimately emptied out (delete-your-last-feature, relaunch), since an
+   intentionally-empty document was indistinguishable from "never had one."
+2. [x] **Finishing a sketch no longer forces an extrude/revolve decision.**
+   `commitSketchOperation()` is replaced by `finishSketch()`, which just
+   saves the profile into `Document.sketches` — the Extrude/Revolve picker
+   and distance/angle field, previously shown unconditionally the whole time
+   a sketch was active, now only appear when re-editing an already-committed
+   feature (`editSketchFeature`, which already made that choice and should
+   keep it). A new `AppModel.finishedSketches` (backed by a small ordered
+   `unconsumedSketchOrder`, mirroring the existing `findOrphanNode` "leftover
+   node" pattern but for sketches) surfaces every finished-but-unattached
+   profile in a new, always-visible "Profiles" `ContentView` section, each
+   with its own independent Extrude/Revolve/Edit/Delete actions
+   (`extrudeProfile`/`revolveProfile`/`editProfile`/`deleteProfile`) —
+   sketching, extruding, and filleting are now three genuinely separate,
+   user-invoked steps instead of one fused action.
+3. [x] **Visible sketch-plane grid + axes.** The renderer previously drew
+   nothing for the active sketch plane besides the user's own strokes — no
+   way to see orientation while drawing. `Renderer.update(sketchDatum:)`
+   generates a fixed ±200mm/10mm-spacing grid plus a red X-axis and green
+   Y-axis line straight from the sketch's own `Datum.origin/xAxis/yAxis` (no
+   kernel change needed), reusing the existing wide-line edge pipeline —
+   `Uniforms.isSketch: UInt32` widened to `Uniforms.lineKind` (0 = B-Rep
+   edge, 1 = sketch stroke, 2 = grid/axis, colored in `fragment_edge` by
+   repurposing `EdgeVertex.edgeId` as a kind tag rather than a per-entity
+   index). Grid/axes are tied directly to `sketchDatum != nil`, so they only
+   ever show while a sketch is actually active.
+4. [x] **Discoverable dimension labels.** Dimension editing already existed
+   mechanically (`selectNearestEntity`/`commitDimension`, from Phase 5's own
+   "resize things" fix) but was invisible — no on-screen indication of an
+   entity's current value, and selecting one required an exact, unmarked
+   tap-not-drag within 3mm. Every sketched line/circle/arc's current
+   length/radius is now always shown as an on-screen label (`AppModel`
+   computes `sketchDimensionLabels` from the same solved-sketch data
+   `updateSketchRenderGeometry` already builds polylines from;
+   `Renderer.project(_:viewSize:)` — already present since Phase 4/5 but
+   never actually called until now — re-projects them to screen space every
+   frame, alongside the existing `onDistanceChanged` hook, so a SwiftUI
+   `.overlay` on `MetalView` can render them as tappable capsules that track
+   the camera for free). Tapping a label calls the new
+   `AppModel.selectSketchEntity(_:)`, sharing the same dimension-seeding
+   logic `selectNearestEntity`'s geometric tap-to-select already had (now a
+   fallback, not the only path).
+5. [x] **Compiles and builds.** `swift test` in `Packages/CadKernel` — same
+   70/70 passing headlessly (nothing here touches `CadKernel`). Regenerated
+   the Xcode project via `xcodegen generate` and built the App target for
+   the iPad Pro 11" (M4) simulator via `xcodebuild` — clean build, no new
+   warnings in any touched file. Installed and launched on that simulator: a
+   fresh document's sidebar shows an empty "Features" list and an empty
+   "Profiles" section (`"Finish a sketch to see it here."`), confirming the
+   default-fillet removal end-to-end (screenshot taken during this build).
+
+**Still genuinely open, not just unblocking-but-unresolved:**
+
+- [ ] **No interactive on-device/simulator pass at all**, same caveat every
+  prior phase has carried — no touch-injection tooling is available in this
+  environment, so the actual draw-a-rectangle → see the grid/axes →
+  Finish Sketch → see it in Profiles → Extrude independently → apply a
+  fillet only when explicitly asked, and draw-a-line → see its length label
+  → tap it → retype the dimension → watch it resize flows were never
+  interactively exercised here — only build+launch+screenshot. This is the
+  item that actually matters most for this phase, since it's exactly the
+  workflow gap Adam asked to fix.
+- [ ] Whether the SwiftUI `.overlay`-on-`MetalView` label buttons actually
+  hit-test cleanly against the MTKView's own gesture recognizers (orbit pan,
+  tap, hover) underneath them is unverified — flagged as a real risk in
+  planning, not assumed to just work. If tap targets prove unreliable on
+  device, the documented fallback is a `UIHostingController`-backed UIKit
+  overlay instead of the SwiftUI one.
+- [ ] The grid is a fixed ±200mm/10mm extent regardless of zoom, and only
+  ever shows while a sketch is active (no always-on world-origin grid
+  outside sketch mode) — both deliberate scope trims for this pass, not
+  fixed.
+- [ ] `entitySelectionRadius`/`tapVsDragThreshold` (Phase 5) are still
+  mm-based, not screen-pixel-based, so the geometric tap-to-select fallback's
+  effective tolerance still shrinks/grows with zoom. The label overlay is
+  now the primary way to select an entity, so this matters less than it did,
+  but it's still a real papercut, not fixed by this pass.
+
+*Automated:* none new — everything in this pass is either UIKit/SwiftUI/Metal
+glue or thin `AppModel` logic over already-tested `CadKernel` primitives,
+with no App-level XCTest target to put new tests in (same established
+project convention). *Manual:* the full sketch → grid/axes → Finish Sketch →
+Profiles → Extrude/Revolve → Fillet/Chamfer flow, and the draw → dimension
+label → tap → retype → resize flow, both need a real interactive pass on
+Adam's device.
+
+## Phase 5c — Sketch interaction redesign — STATUS: implemented, pending on-device validation
+
+Adam installed Phase 5b on his iPhone 14 Pro and tested it directly, then
+reported four real problems with the actual interaction feel: no way to
+deselect a tool (so no way to orbit while sketching — only a hidden
+two-finger-twist gesture worked, undiscovered); a tool stays armed after
+drawing a shape, inviting an accidental second one; dimensions render as a
+bare floating number instead of a real CAD-style dimension line
+(`<------12.0------>`); and Extrude/Revolve lived in a permanently-visible
+sidebar section even while still mid-sketch, when he explicitly didn't want
+extrude competing for attention while still setting up dimensions — instead
+wanting to select the drawn area and only then see extrude options. This
+phase reopens those four Phase 5b decisions. All four fixes are App-target-
+only, same as 5b — no `CadKernel` changes; investigated first and confirmed
+`SketchProfileBuilder` only ever supports one simple closed loop per sketch
+(no holes, no multiple regions), so "select the area" never needs region
+disambiguation — there's at most one, ever.
+
+1. [x] **Tool deselect.** `ToolMode.none` already meant "select/orbit," but
+   nothing reachable ever set it once a sketch started. `AppModel.selectTool(_:)`
+   now toggles (`toolMode = (toolMode == mode) ? .none : mode`); a new
+   "Select" button joins Line/Rect/Circle in `ContentView`'s tool row;
+   `beginSketch()`/`editSketchFeature`/`editProfile` all default to `.none`
+   instead of `.line` on entry, landing in Select (grid/axes visible, free
+   orbit) rather than immediately arming a draw tool. No `MetalView` change
+   needed — its `orbitRecognizer?.isEnabled = !toolActive` wiring already
+   does the right thing the moment `toolMode` is genuinely `.none`.
+2. [x] **One-shot tools.** `commitEntity` now reports whether it actually
+   added an entity (a degenerate near-zero-length drag still no-ops);
+   `sketchTouchEnded` sets `toolMode = .none` after a real commit, so
+   drawing a second shape requires re-tapping the tool button.
+3. [x] **Real CAD-style dimension lines.** New `AppModel.dimensionLines(sketch:solved:datum:)`
+   (published as `sketchDimensionLines`) generates extension lines from each
+   line entity's endpoints out to a fixed perpendicular standoff (6mm), an
+   offset dimension line between them, and outward-facing arrowhead chevrons
+   at both ends (`<------12.0------>`, matching what was asked for) — plus,
+   for a circle/arc, an actual radial line from center to the labeled edge
+   point with one arrowhead (there wasn't a line there before, only the
+   floating label). The dimension label itself moves to sit on the offset
+   dimension line rather than overlapping the stroke. Rendered via a fourth
+   `Uniforms.lineKind = 3` through the same wide-line pipeline the grid/axes
+   (`lineKind = 2`) already use — a new `Renderer.update(sketchDimensionLines:)`
+   + buffer + draw pass, and a `lineKind == 3` color branch (warm amber) in
+   `fragment_edge`. One fixed perpendicular offset direction, not
+   polygon-interior-aware — on a concave profile a dimension line can
+   occasionally cross the shape's interior; a known limitation, not solved
+   here.
+4. [x] **Tap the area, then see Extrude/Revolve.** New `AppModel.sketchProfileOutline`
+   (world-space, flattened from `SketchProfileBuilder.buildProfile`'s
+   `[ProfileSegment]` whenever the sketch currently forms one valid closed
+   loop — correctly respecting `ProfileSegment.arc`'s `reversed` flag when
+   flattening, which does not renegotiate start/end angle, only traversal
+   order, so a naive flatten would bowtie any profile with a chained arc)
+   is re-projected to screen space every frame exactly like the existing
+   dimension labels (`Renderer.onProfileOutlineProjected`, no new GPU
+   pipeline). `ContentView` draws a non-interactive translucent fill
+   (`.allowsHitTesting(false)` — a large gesture-recognized region risked
+   eating one-finger orbit drags starting inside it, so this was designed,
+   then deliberately rejected during planning) plus a small capsule pill —
+   the same proven tap-target pattern the dimension labels already use —
+   near the outline's centroid, shown only once drawing has stopped
+   (`toolMode == .none`) and only for a fresh/reopened profile
+   (`!isEditingExistingSketch`; a re-edit of an already-committed feature
+   keeps the existing sidebar "Update" path). Tapping it opens a floating
+   Extrude/Revolve card calling new `extrudeActiveSketch()`/
+   `revolveActiveSketch()`, which collapse the old `finishSketch()` +
+   by-ID-extrude two-step into one action. The sidebar "Profiles" section
+   stays as the secondary/fallback path for a profile finished earlier and
+   revisited later, trimmed down to entity-count + Edit + Delete — its
+   Extrude/Revolve buttons and typed fields are gone, since Edit reopens the
+   profile as the active sketch (landing in Select per fix 1), immediately
+   showing the same contextual popup again if it's still valid. The old
+   by-ID `extrudeProfile`/`revolveProfile` methods were deleted as dead code
+   once nothing called them any more, rather than left stranded.
+5. [x] **Compiles and builds.** `swift test` in `Packages/CadKernel` — same
+   70/70 passing (nothing here touches `CadKernel`). Regenerated the Xcode
+   project and built the App target clean (no new warnings in any touched
+   file) for both the iPad Pro 11" (M4) simulator and, once his phone was
+   reachable again mid-session, directly on Adam's iPhone 14 Pro via
+   `xcrun devicectl`, so he could re-test the actual interaction feel
+   immediately rather than waiting on a simulator screenshot proxy.
+
+**Still genuinely open:**
+
+- [ ] This entire phase is about tap/gesture feel more than any prior one —
+  automated/screenshot verification here only confirms "builds and
+  renders," not "feels right." The tap-vs-orbit-drag conflict (even the
+  small-pill version — same risk category Phase 5b's labels already
+  carried, just not yet confirmed safe), dimension-line standoff
+  readability at various zoom levels, and whether one-shot tools feel right
+  or just annoying once actually used for a real part are all questions
+  only Adam's on-device pass can answer.
+- [ ] Dimension-line offset uses one fixed perpendicular direction (item 3)
+  — not polygon-interior-aware, so a concave profile can render a dimension
+  line across its own interior. Not solved this pass.
+- [ ] The grid/axes scope trims from Phase 5b (fixed extent, sketch-only
+  visibility) and the mm-based (not screen-px-based) tap tolerances from
+  Phase 5 are both still open, unchanged by this phase.
+
+## Phase 5d — On-device fixes from Adam's first real test pass — STATUS: two fixes implemented, rest under discussion
+
+Adam installed Phase 5c on his iPhone and actually drew with it. Two real
+bugs came back immediately; the rest of his feedback surfaces open design
+questions bigger than a same-pass fix — see "Still genuinely open" below for
+those, not silently deferred.
+
+1. [x] **Dimension lines rendered visibly wrong on a rectangle.**
+   Phase 5c's perpendicular-offset design (extension lines out to a
+   standoff, matching standard drafting style) has a real bug on any closed
+   loop of consistently-wound connected lines: a single fixed
+   left-hand-normal direction per segment offsets *every* side toward the
+   same side consistently, which for a closed rectangle means toward the
+   interior on some sides and away on others — visibly crossing the shape,
+   exactly what Adam saw ("dimensions appear offset from the actual rect").
+   Fixed per his own direction after seeing it on-device: dimension
+   arrowheads now sit **inline** with the entity itself (`<---12.0--->`
+   coincident with the line, no perpendicular offset at all) — this is what
+   the original single-line case already looked like before any offset was
+   added, and it's now applied uniformly. `lineDimensionOffset`/the
+   standoff constant are deleted; `dimensionLines`/`dimensionLabels`
+   (`AppModel.swift`) simplified accordingly. Circle/arc radial dimensions
+   were already inline by construction and are unchanged.
+2. [x] **Stuck keyboard.** Tapping back into the 3D view (to orbit, pick, or
+   draw) after typing into a numeric field didn't dismiss its keyboard at
+   all — `MetalView` is a raw `UIViewRepresentable` capturing its own
+   touches, so SwiftUI's usual "tap outside a text field" dismissal never
+   got a chance to fire. Fixed with an explicit `resignFirstResponder`
+   dispatch (`hideKeyboard()`, `ContentView.swift`) called from `onPick`/
+   `onSketchTouchBegan`, which together cover every touch-down into the 3D
+   view.
+
+3. [x] **Don't show a redundant dimension on a rectangle's equal opposite
+   side.** Editing one side moving the other is inherent to how a
+   rectangle is built (`SketchConstructionHelpers.rectangle`: shared
+   corners + horizontal/vertical constraints topologically force opposite
+   sides equal — no separate "equal length" constraint is doing it) — not a
+   bug, and Adam's call once he understood that was to keep editing-one-
+   moves-both as-is, but stop showing a dimension on both. New
+   `AppModel.suppressedParallelDuplicateLines` groups line entities by
+   (solved length, sign-canonicalized direction) — no `CadKernel`/
+   constraint-model change, purely a display-layer dedup — and within any
+   group of 2+, hides all but one from `dimensionLabels`/`dimensionLines`.
+   The hidden side stays editable indirectly through the one still shown.
+
+**Still genuinely open — real design questions, not yet resolved:**
+
+- [ ] **Draggable line endpoints with snap/unsnap.** Grab an endpoint and
+  move it; snap (coincident constraint) when dragged near another
+  endpoint; pull away to unsnap. Real, substantial new sketch interaction
+  (endpoint hit-testing distinct from entity hit-testing, live constraint
+  solving while dragging, snap-radius + constraint add/remove on
+  snap/unsnap) — comparable in scope to the original Phase 4 sketch-drawing
+  work itself. Adam asked for this to get its own planning pass rather than
+  being built speculatively alongside everything else here — see Phase 5e.
+- [ ] Dragging a dimension's own position (both "move the dimension line"
+  and "slide it along the entity") was asked for against the *old*
+  perpendicular-offset design; with dimensions now inline (fix 1), there's
+  no offset position left to drag — revisit only if inline dimensions
+  themselves turn out to need repositioning for readability once tested.
+- [ ] The "select two sides, specify the distance between them" idea from
+  Adam's original message is still unresolved as a concept — not attempted,
+  since the dedup above (fix 3) addresses the actual annoyance (redundant
+  display) without needing a new distance-between-two-parallel-lines
+  constraint type that doesn't exist in the model yet. Revisit only if the
+  dedup heuristic itself proves insufficient on a real part.
+
+## Phase 5e — Draggable sketch points with snap/unsnap — STATUS: implemented, pending on-device validation
+
+Adam's own ask, given its own planning pass per his request: "if I put a
+line down, i should be able to grab the ends and move them around, if I
+move close to another end of a line, we should snap to connect, if I pull
+after the snap then we can unsnap the ends so I can move it elsewhere."
+
+Turned out not to need any `CadKernel` change at all —
+`SketchConstraint.coincident` already exists and is already how
+`SketchInference` snaps a brand-new stroke's endpoint to an existing point
+on commit; reusing that exact idiom for drag-to-snap/pull-to-unsnap means
+snap = add a `.coincident` constraint between two point IDs, unsnap =
+remove it. No point-ID merging, no ambiguity about which entity was meant —
+a rectangle corner's single *shared* point ID (structural, not a
+constraint) has nothing to unsnap and just moves as one joint, same as
+dimension-editing already does.
+
+1. [x] **Grab, drag, snap, unsnap.** `AppModel.sketchTouchBegan` grows a
+   `grabbedPoint: SketchPointID?` parameter — non-nil only when
+   `MetalView.Coordinator`'s hit-test (`grabbablePoint(at:in:)`) found an
+   existing point under a Select-mode touch. While dragging: a cheap,
+   solve-free preview (mutating a copy of the last `solvedSketch`, fed
+   through the existing `committedPolylines`) — no `SketchSolver.solve`
+   call per frame, matching how drawing a brand-new entity already previews
+   before its real solve. Past a small movement threshold
+   (`unsnapDragThreshold`), any existing `.coincident` constraint on the
+   grabbed point is removed once (the unsnap). On release: the real
+   position is written in, a new `.coincident` constraint is added if
+   another point is within `SketchInference.defaultSnapRadius`, then one
+   real `resolveActiveSketch()` — this is where a snap actually pulls into
+   place and where a dragged rectangle corner's own constraints reconcile
+   the drag into whatever's still valid. A live cyan highlight ring
+   (`sketchSnapHighlight`, new `Uniforms.lineKind = 4`) shows the current
+   snap candidate while dragging.
+2. [x] **The touch-routing change this needed.** This is the first change
+   in the whole Phase 5b–5e arc to touch actual gesture-recognizer-vs-raw-
+   touch arbitration, not just add new overlay/rendering on top of it.
+   Previously, one-finger orbit was simply *disabled* whenever a draw tool
+   was armed (`orbitRecognizer.isEnabled = !toolActive`) — a blanket
+   per-mode toggle, not per-touch. Select-mode point-dragging needs a single
+   one-finger touch-down to mean two different things depending on *where*
+   it landed, so `Coordinator.gestureRecognizer(_:shouldReceive:)` (already
+   existed, previously only excluding Pencil touches) now also rejects the
+   touch for `orbitRecognizer` specifically when it's within grab radius of
+   an existing point — orbit never starts recognizing for that touch at
+   all, and `SketchCapableMTKView.touchesBegan`'s capture gate widens
+   (using the same hit-test) to claim it for the raw-touch stream instead.
+   Everywhere else in Select mode, both are completely unchanged.
+3. [x] **Compiles and builds.** `swift test` in `Packages/CadKernel` — same
+   70/70 passing (nothing here touches `CadKernel`, confirmed deliberately
+   during planning). Regenerated the Xcode project and built the App target
+   clean for both the simulator and Adam's iPhone 14 Pro (`xcrun devicectl`)
+   — no new warnings in any touched file.
+
+**Still genuinely open:**
+
+- [ ] This is entirely gesture/touch-routing behavior, more so than any
+  prior phase in this arc — a clean build confirms nothing regressed at
+  compile time, but whether orbit still feels right everywhere *except*
+  directly on a point, and whether grabbing/dragging/snapping itself feels
+  right, are both real questions only Adam's on-device pass can answer.
+- [ ] Only literal `Sketch.points` entries are draggable (line endpoints,
+  circle/arc centers) — an arc's start/end are derived, not stored
+  (`SketchEntity.arc`'s own doc comment), so they aren't independently
+  draggable this pass.
+- [ ] No live re-solve during the drag (by design, for performance —
+  `SketchSolver.solve` rebuilds its `GCS::System` from scratch every call)
+  means a dragged rectangle corner won't visibly "fight" its own
+  constraints until release, where it snaps into whatever's actually valid.
+  Whether that feels right versus a live constrained-drag is untested.
+
+## Phase 5f — Remove the extrude-area fill — STATUS: implemented, pending on-device confirmation
+
+Adam, testing Phase 5e on the iPad simulator, reported "there's this blue
+box behind the rectangle with dimensions rather than something like
+`|<-----dimension---->|`." Screenshotted the actual simulator state (a
+rectangle left over from earlier testing) and confirmed by sight: the
+translucent profile-outline fill from Phase 5c/5d (`Color.accentColor
+.opacity(0.18)`, drawn to visually hint "this area is extrudable") was
+sitting directly on top of the Phase 5d inline dimension arrows, muddying
+them, and its edges didn't even align cleanly with the actual rectangle
+sketch strokes — worth investigating further on its own, but moot once
+removed. It was always decorative only (per Phase 5c's own planning
+review, the small pill button was the actual tap target even when the fill
+was still there), so the fix is a straight deletion: the
+`Path { ... }.fill(...)` block in `ContentView.swift`'s tap-to-extrude
+overlay is gone; only the pill remains as the extrude/revolve trigger.
+
+Couldn't re-screenshot the exact same rectangle afterward to visually
+confirm — the in-memory active-sketch state that produced it isn't
+persisted across a relaunch (by design; only finished/committed sketches
+survive in `Document`), and there's no touch-injection tooling in this
+environment to redraw one. Confirmed instead via a clean rebuild (no
+warnings) and direct code inspection that the fill can no longer render at
+all. Needs Adam's own on-device look to close out.
+
+## Phase 5g — Draggable dimension offset — STATUS: implemented, pending on-device confirmation
+
+Adam drew a rectangle and found `<---32.2--->` locked exactly onto the line
+it measures, with no way to move it above/away from the geometry for
+readability. Asked for drag-to-reposition specifically (over a simpler
+tap-to-cycle-preset alternative offered during planning), understanding it
+extends the same touch-routing layer Phase 5e's point-dragging just built.
+
+1. [x] **Grab a dimension, drag it off its line, release.** New
+   `AppModel.dimensionOffsets: [SketchEntityID: Double]` (signed
+   perpendicular offset, mm; absent/0 = today's inline default,
+   unchanged code path — zero regression risk on the common case).
+   `SketchGrabTarget` (new small enum: `.point`/`.dimension`) replaces the
+   Phase 5e closure's bare `SketchPointID?`, so a Select-mode touch-down now
+   resolves to one of three things: nothing, a point to drag (Phase 5e,
+   byte-for-byte unchanged), or a dimension to reposition (new). Repositioning
+   needs no solver call at all (dimension position is pure display, doesn't
+   affect geometry) — `sketchTouchMoved` just projects the touch onto the
+   line's perpendicular and writes the offset directly, live, every frame.
+   `dimensionLines`/`dimensionLabels` resurrect the extension-line/offset
+   shape Phase 5c originally had and Phase 5d deleted — safe to bring back
+   now because the offset is always user-chosen, never auto-computed, so
+   Phase 5d's actual bug (one fixed direction being wrong on some sides of
+   a closed loop) can't recur.
+2. [x] **Grab-target hit-test ordering.** `MetalView.Coordinator.grabbablePoint`
+   became `grabbableTarget`: checks sketch points first (unchanged Phase 5e
+   radius/logic), dimensions second (point-to-segment distance against each
+   dimension's *current*, possibly-already-offset line). Points-first is
+   load-bearing: an inline (offset-0) dimension sits exactly on top of its
+   own entity, so without checking points first, grabbing an endpoint to
+   drag it (Phase 5e) could ambiguously grab the dimension instead.
+3. [x] **Compiles and builds.** `swift test` in `Packages/CadKernel` — same
+   70/70 passing (no `CadKernel` changes — dimension position never touches
+   the solver or the persisted `Document`). Clean rebuild (no new warnings)
+   for both the simulator and Adam's iPhone.
+
+**Still genuinely open:**
+
+- [ ] Same caveat as every gesture-touching phase this session: untestable
+  beyond "builds" without Adam's hands on it. Specifically worth his check:
+  dragging a dimension away doesn't make its line's own *endpoints* harder
+  to grab afterward (the points-first ordering above is the guard against
+  that), and that the interaction feels natural rather than fiddly at
+  typical zoom levels.
+- [ ] `dimensionOffsets` is session-scoped, not part of `Document` — a
+  chosen position is lost on relaunch (though it does survive re-opening
+  the same sketch later in the same app run, since entity IDs are stable
+  and the dict is never explicitly cleared). Persisting it properly would
+  need a `CadKernel` model change; not attempted here.
+- [ ] Only line-entity dimensions are draggable. Circle/arc radial
+  dimensions stay fixed inline — repositioning those is a rotate-around-
+  center interaction, not a perpendicular offset, and wasn't asked for.
+
+## Phase 5h — Drag via the dimension label too — STATUS: item 1 implemented; item 2 root-caused and fixed in Phase 5i
+
+Adam tried Phase 5g on-device and found two problems: dragging only worked
+by grabbing the dimension line itself, not its label (the pill showing the
+value); and separately, on the simulator, the label doesn't actually sit on
+its own dimension line.
+
+1. [x] **Drag via the label.** Root cause: the label is a plain SwiftUI
+   `Button` in `ContentView`'s overlay, sitting on top of `MetalView` —
+   it never receives a raw `UITouch` at all, so none of Phase 5g's
+   raw-touch grab machinery could ever see a drag starting there. Rather
+   than build a second, approximate screen-space offset calculation for
+   the label, `MetalView.Coordinator.sketchPoint(at:in:)` (the exact
+   unprojection raw touches already use) is now exposed as a public
+   `unprojectToSketchPlane(at:)`, handed to `ContentView` once via a new
+   `onUnprojectReady` closure. A new small `SketchDimensionLabelButton`
+   view wraps each label with a `simultaneousGesture(DragGesture(...))`
+   that converts its own screen position + the gesture's translation back
+   to a sketch-plane point through that exact function, then drives the
+   *same* `AppModel.sketchTouchMoved`/`sketchTouchEnded` a raw-touch grab
+   already uses (new tiny `beginDimensionDrag(for:)` entry point). Taps
+   still select the entity for numeric editing, unchanged.
+2. [x] **Label not on the line, on the simulator ("even worse" on the
+   phone, unconfirmed by screenshot — no screenshot tooling for a physical
+   device in this environment).** Root-caused and fixed in Phase 5i below.
+   The investigation recorded here was right that the geometry was never
+   wrong, and wrong to keep looking inside the geometry — the divergence was
+   one layer up, in SwiftUI layout. Original notes, unedited:
+   `dimensionLabels` and `dimensionLines` (`AppModel.swift`) both
+   call the exact same `lineOffsetEndpoints(a:b:offset:)` with identical
+   arguments, so the label's midpoint is provably the same point,
+   mathematically, as the dimension line's own midpoint in local
+   sketch-plane space — and both go through the same `datum.worldPoint(from:)`
+   and the same per-frame projection matrix in `Renderer.draw(in:)`. No
+   divergence found in the data flow either: both `renderer.sketchDimensionLabels`
+   (read fresh every Metal frame) and the dimension-line GPU buffer are
+   updated together, in the same `MetalView.updateUIView` call. Genuinely
+   unresolved — worth checking next: does the misalignment happen on a
+   *settled* dimension (finger lifted) or only while actively mid-drag
+   (finger still down)? That would distinguish a real, persistent placement
+   bug from a one-frame-lag artifact that resolves at rest.
+3. [x] **Compiles and builds.** `swift test` in `Packages/CadKernel` — same
+   70/70 passing (no `CadKernel` changes). Clean rebuild (no new warnings)
+   for the simulator; pushed to Adam's iPhone.
+
+## Phase 5i — Dimension label: placement, drag, and the `|<--->|` render — STATUS: placement/render verified by simulator screenshot, drag pending on-device confirmation
+
+Adam, on a landscape iPhone screenshot: the dimension *line* draws
+correctly, but the label "isn't showing up correctly, it's not able to be
+moved around inside the line, and it renders incorrectly" — wanting
+`|<------28.8--------->|`. Three separate bugs behind that one sentence.
+
+1. [x] **The label sits on its line again (Phase 5h's open item 2).** Root
+   cause is SwiftUI layout, not geometry: in `ContentView`,
+   `.ignoresSafeArea()` sat *above* `.overlay(...)`, so it expanded only the
+   Metal view while the overlay stayed laid out in the un-expanded
+   safe-area rectangle. `Renderer.project` returns points in the `MTKView`'s
+   own bounds, so every label — and the "Extrude / Revolve" pill, which
+   shifted with them — drew offset by the safe-area inset. **Measured**, by
+   temporarily logging both frames on the iPhone 16 Pro simulator in
+   landscape: `MTKView` at `(0, 0, 512, 402)` in window coordinates, the
+   overlay at `(62, 0, 450, 381)` — a 62pt rightward shift, which is exactly
+   the offset visible in Adam's screenshot. Because it's inset-sized it
+   varies per device and orientation, which is why the iPad simulator (small
+   top inset, no side inset) looked only slightly off while the phone looked
+   badly wrong. Fix: move `.ignoresSafeArea()` below `.overlay` so both
+   expand together — re-measured as identical frames.
+2. [x] **Dragging the label works.** Two bugs, both in Phase 5h's
+   `SketchDimensionLabelButton`. (a) It added the gesture's *cumulative*
+   translation to the label's *live* screen position — but the drag moves
+   that position, so every frame re-applied the whole translation from an
+   already-moved anchor and the dimension ran away off-screen. Now anchored
+   to the label's position at drag start. (b) The gesture used the default
+   `.local` coordinate space, measured in the very view the drag moves, so a
+   label that tracks the finger cancels its own translation out; switched to
+   `.global`, whose offset from view space is fixed, so a delta in one is
+   the same delta in the other.
+3. [x] **"Moved around inside the line."** `dimensionOffsets:
+   [SketchEntityID: Double]` became `dimensionPlacements: [SketchEntityID:
+   DimensionPlacement]`, carrying both a perpendicular offset (Phase 5g,
+   unchanged meaning) and an `alongFraction`. One drag now sets both: the
+   annotation moves off the geometry *and* the number slides between the two
+   arrowheads, clamped to `0...1` so it can never leave the dimension it
+   belongs to. `0.5` (centred) remains the never-dragged default.
+4. [x] **Renders as `|<------28.8------>|`.** Added a perpendicular
+   terminator bar at each end of an inline dimension line
+   (`dimensionTickHalfLength`, 2mm half-height). An offset dimension already
+   draws extension lines at those ends and gets no extra tick. The label
+   pill went from `.thinMaterial` to opaque with a tinted border, so it
+   breaks the line rather than letting it show through the digits.
+5. [x] **Verified by screenshot**, not just by build: seeded a rectangle
+   sketch (one dimension deliberately offset and slid to `alongFraction`
+   0.75) behind a temporary env-var-gated hook, screenshotted the iPhone 16
+   Pro simulator, confirmed labels sit on their lines with terminator bars
+   and outward arrowheads, then removed the hook. `swift test` in
+   `Packages/CadKernel`: 70/70, unchanged (no `CadKernel` changes — dimension
+   placement is display-only). Clean simulator build, no new warnings.
+
+**Still genuinely open:**
+
+- [x] The two drag fixes were shipped un-exercised (no touch injection for
+  the simulator here) — Adam tested on device and found label dragging still
+  dead. Root-caused and fixed in Phase 5j below. The Phase 5i fixes were
+  both real, but neither was *the* reason a label wouldn't drag.
+- [ ] The "Extrude / Revolve" pill (`centroid + 28pt`) can still cover a
+  dimension label — visible in the verification screenshot. It's a plain
+  z-order/placement collision in the same overlay, unrelated to the
+  coordinate-space bug, and predates it; not touched here.
+- [ ] The gap the number sits in is the opaque pill, not a real break in the
+  polyline. A true break would have to be computed in screen space (the text
+  is a fixed on-screen size while the line is world-space), which means
+  splitting the dimension polyline in `Renderer` rather than `AppModel`;
+  deliberately not attempted.
+- [ ] `dimensionPlacements` inherits Phase 5g's session-scoping — a chosen
+  position is still lost on relaunch.
+
+## Phase 5j — The label drag was never wired up at all — STATUS: root cause proven on simulator, on-device confirmation pending
+
+Adam, on the Phase 5i device build: "I can drag the lines up and down but if
+I grab the label itself it won't drag. I can click the label and change the
+value." A clean split — the raw-touch path (Phase 5g, grabbing the dimension
+*line*) works; the SwiftUI label path (Phase 5h) does not; and tapping the
+label works, so touches do reach it.
+
+1. [x] **Root cause: `unproject` was nil for the entire session.** Proven,
+   not guessed: a temporary on-screen readout of
+   `unprojectToSketchPlane == nil`, screenshotted on the simulator, read
+   `DIAG unproject NIL`. Phase 5h handed the unprojection to `ContentView`
+   by calling `onUnprojectReady?(...)` from inside `MetalView.makeUIView`,
+   whose closure assigned to a `@State` property — but `makeUIView` runs
+   *during* SwiftUI's view update, where a state write is undefined and in
+   practice silently dropped. So `unprojectToSketchPlane` stayed nil
+   forever, `currentSketchPoint` returned nil on every drag frame, and
+   `onChanged` bailed before touching the model. Tapping was unaffected
+   because it never calls the unprojection. This also explains why Phase
+   5i's two drag fixes (anchor, `.global` space) changed nothing observable:
+   both are downstream of a value that never arrived.
+2. [x] **Fix: a plain reference box, read at gesture time.** New
+   `SketchPlaneUnprojector` (`MetalView.swift`) is written by
+   `updateUIView` — safe, because it's not SwiftUI state and invalidates
+   nothing — and read lazily inside the gesture callback rather than
+   captured at view construction. `ContentView` holds it in `@State` purely
+   so one instance survives body re-evaluation. `onUnprojectReady` is gone.
+   Re-measured with the same on-screen readout: `DIAG unproject OK`.
+3. [x] **Hardened the gesture while in there.** Phase 5h's `Button` +
+   `.simultaneousGesture(DragGesture)` pair had two gestures racing for one
+   touch — behaviour that varies with SwiftUI version and enclosing button
+   style, and impossible to rule out from here without touch injection.
+   Replaced with a single `DragGesture(minimumDistance: 0)` on a plain
+   `Text` pill that discriminates tap from drag by distance (4pt), calling
+   `selectSketchEntity` on a tap and driving the drag otherwise. Boring and
+   deterministic. Note this was *defensive*: unlike item 1 it was never
+   proven to be broken, and it is not the fix that mattered.
+4. [x] **Verified as far as this environment allows.** `DIAG unproject OK`
+   on the simulator; clean device build; 70/70 `CadKernel` tests unchanged
+   (no `CadKernel` changes). Installed and launched on Adam's iPhone.
+
+**Still genuinely open:**
+
+- [ ] The actual drag gesture is *still* unexercised here — the fix removes
+  the proven blocker and the plausible one, but "the label now moves when
+  dragged" has not been observed by anyone yet. Adam's hands remain the
+  only test.
+- [ ] Lesson worth keeping: two rounds of this bug were shipped on
+  "compiles + reasoning" alone. The on-screen-readout trick used here
+  (render the suspect value, screenshot the simulator) tests non-touch
+  state cheaply and should be the first move next time, not the third.
+
+## Phase 6a — Multi-region sketches, face selection, sidebar extrude tool — STATUS: verified on simulator, on-device confirmation pending
+
+Adam: "change it so the extrude button isn't in the 3d view. Instead the
+side bar should have a tool for extrude/revolve that unghosts when it's
+applicable. I also should have to select the face I want to extrude because
+I should be able to have multiple faces in a sketch and they might want
+different extrude amounts."
+
+Three asks, but the third is the one with teeth: `SketchProfileBuilder`
+supported *exactly one* closed loop, and `AppModel` allowed *exactly one*
+staged body. Both had to go.
+
+**Decision taken with Adam before building** (asked, three options offered):
+extruding face A then face B leaves **several staged bodies** in flight, to
+be combined when the user chooses — rather than auto-joining each extrude
+into the tip, or forcing one to be resolved before the next.
+
+1. [x] **Multi-region decomposition (`CadKernel`).** `SketchProfileBuilder
+   .buildRegions(sketch:solved:)` walks *every* closed loop out of the
+   entity set, instead of demanding the pieces form exactly one. Each
+   standalone circle is its own region; mixed circle-plus-rectangle content
+   is now legal (it used to be rejected outright). Anything not part of a
+   closed loop — an open chain, a dangling line — still throws, since a
+   half-drawn sketch has no well-defined regions and guessing would hide the
+   mistake. Nesting is deliberately *not* interpreted: a loop drawn inside
+   another is a second region, not a hole, because `Shape.face` doesn't take
+   inner wires in v1.
+2. [x] **Naming a region: `SketchRegionRef`, a seed point.** Not an index
+   (reshuffles), not the bounding entity set (breaks the moment a region is
+   split or re-drawn) — a point *inside* the region, re-resolved against the
+   current solved geometry on every evaluation. Same fuzzy-reference
+   philosophy as `JunctionRef.nearPoint` (SS3.4), and it falls out of the
+   interaction for free: the tap that selects a face *is* the seed point.
+   It fails only when the point genuinely stops being inside any region,
+   which is exactly when the reference has stopped meaning anything.
+3. [x] **`Operation.extrude`/`.revolve` carry `region: SketchRegionRef?`.**
+   `nil` means "the sketch's only region" — the pre-6a behavior, and what
+   an older document decodes to. **Verified, not assumed:** a test decodes a
+   hand-written legacy `extrude` JSON with no `region` key and asserts it
+   comes back with `region == nil` and its other fields intact, so existing
+   autosaves don't die on load.
+4. [x] **Several staged bodies.** `stagedBody: FeatureStep?` →
+   `stagedBodies: [FeatureStep]`; `isPreviewingStagedBody: Bool` →
+   `previewingStagedBodyID: NodeID?`. Combine/discard/preview are per-body.
+   `findOrphanNode` → `findOrphanNodes`, sorted by node ID so the sidebar
+   list doesn't reshuffle on every rebuild (`Document.nodes` is a
+   dictionary).
+5. [x] **All staged bodies are actually drawn.** Not in the original ask,
+   but without it the feature is half-blind: extrude face A (becomes the
+   tip, visible), extrude face B (staged, *invisible*) is not a working
+   answer to "two faces at different depths." Two parts: `Evaluator` only
+   walks out from `Document.roots`, so a display-only copy of the document
+   roots every drawn body (the saved document still roots the tip alone,
+   which is what `FeatureTimeline.linearize`/`findOrphanNodes` read); and
+   the tessellated meshes/edge sets are concatenated, renumbering face and
+   edge IDs so they stay unique. The tip keeps the *low* ID range and
+   `pickableEdgeIndexLimit` marks where it ends, so a tap on a staged body's
+   edge can be told apart in `handlePick` and never becomes a fillet target
+   on the tip.
+6. [x] **Tap a face to select it.** `MetalView.Coordinator.handleTap` is the
+   only tap path that reaches the App layer in Select mode (the raw-touch
+   stream claims a touch there only when it lands on something grabbable),
+   so region selection hangs off it. Tapping inside a closed region selects
+   it; tapping anywhere else deselects.
+7. [x] **The selection is visible.** New `lineKind == 5` draws the selected
+   region's boundary in green. This needed a second depth-stencil state:
+   the highlight traces the *exact same geometry* as the sketch strokes it
+   highlights, so under the shared `.less` state it lost the depth test at
+   every pixel and was completely invisible — caught on the simulator, not
+   by reading the code. `.lessEqual` plus drawing last (and a wider line)
+   fixes it.
+8. [x] **The tool moved to the sidebar, ghosted until applicable.** The
+   in-viewport pill and its whole supporting cast are gone:
+   `sketchProfileOutline`, `profileSelected`, `ProfileOutlineOverlay`,
+   `onProfileOutlineProjected`, and the per-frame outline projection in
+   `Renderer.draw`. The sidebar tool is disabled unless a region is
+   selected, and says *which* reason it's disabled — "no closed region yet"
+   vs "tap inside a face to select it" — since a permanently greyed button
+   with no explanation is what makes an app feel broken.
+9. [x] **Extruding no longer ends the sketch.** It used to `cancelSketch()`.
+   Extruding region A and then region B only works if the sketch is still
+   open to select B in, so the sketch stays active and re-uses the same
+   `SketchID`; "Finish Sketch" is what leaves sketch mode now.
+10. [x] **Verified on the simulator by screenshot**, via a temporary
+    env-var-gated seeded sketch (two disjoint rectangles), since this
+    environment has no touch injection: two faces extruded to 10mm and 30mm
+    both render as separate solids at their own depths; the selected face
+    highlights green while the other stays blue; with nothing selected the
+    tool is greyed out with the "tap inside a face" hint. Seed removed.
+    `swift test`: 83/83 (70 existing + 13 new `SketchRegionTests`). Clean
+    simulator and device builds, no new warnings.
+
+**Still genuinely open:**
+
+- [ ] Not tested on device by anyone yet — in particular whether tapping a
+  face is *comfortable* at typical zoom, and whether tap-to-deselect fights
+  with the existing tap-to-pick-an-edge behavior when a solid overlaps the
+  sketch plane.
+- [ ] Nested loops are separate regions, not holes. Drawing a circle inside
+  a rectangle and extruding gives two overlapping solids, not a plate with
+  a hole — the subtract has to be done by hand via the staged-body boolean.
+  Real hole support needs `Shape.face` to accept inner wires.
+- [ ] A staged body still can't be filleted/chamfered before being combined
+  (unchanged Phase 5 scope), and `pickableEdgeIndexLimit` now enforces that
+  explicitly rather than leaving it to chance.
+- [ ] `Profiles` lists a sketch until *any* region of it is extruded, then
+  hides it. With multi-region sketches "consumed" isn't really binary any
+  more; re-opening such a sketch to extrude a third region means going
+  through the feature's own pencil (`editSketchFeature`) instead.
+- [ ] The region seed point is stored in the operation, so it *is*
+  persisted — unlike `dimensionPlacements`, which remains session-only.
+
 ## Phase 6 — Export, Files, polish (= M6, in full)
 
 STEP AP214 fallback writer, `UIDocumentBrowserViewController` + UTI

@@ -5,6 +5,327 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6a: Multi-region sketches, face selection, sidebar extrude tool
+
+### Added
+- `CadKernel/SketchProfileBuilder.swift`: `buildRegions(sketch:solved:)`
+  returns *every* closed loop in a sketch, not just a lone one. New
+  `SketchRegionRef` (a seed point inside the region, re-resolved against
+  current geometry each evaluation — same fuzzy-reference idea as
+  `JunctionRef.nearPoint`), `buildProfile(sketch:solved:region:)`,
+  `contains(point:region:)`, and `flattened(_:)` (shared by the hit-test and
+  the App layer's highlight, so tap and highlight agree exactly).
+- `CadKernel/Operation.swift`: `.extrude`/`.revolve` gained
+  `region: SketchRegionRef?`. `nil` = the sketch's only region, which is
+  both the old behavior and what an older document decodes to.
+- `App/CadApp/Document/AppModel.swift`: `stagedBodies: [FeatureStep]`
+  (was a single optional slot), per-body combine/discard/preview,
+  `selectedRegion`/`selectedRegionOutline`/`regionCount`,
+  `extrudeSelectedRegion()`/`revolveSelectedRegion()`,
+  `canExtrudeSelectedRegion`, `sketchTapped(_:)`.
+- Tip *and* every staged body are now drawn together: a display-only
+  document copy roots each drawn body (`Evaluator` only walks out from
+  `roots`, so a staged body rooted nowhere was never evaluated), and their
+  meshes/edges are concatenated with renumbered face/edge IDs.
+- `lineKind == 5` in `Shaders.metal` draws the selected region's boundary in
+  green, with a `.lessEqual` depth state so it isn't lost to the identical
+  sketch stroke underneath it.
+
+### Changed
+- The Extrude/Revolve control moved from a pill floating in the 3D view to
+  the sidebar's Sketch section, ghosted until a region is selected, with a
+  hint saying which reason it's disabled.
+- Extruding no longer ends the sketch — extruding a second region requires
+  the sketch to still be open. "Finish Sketch" is the way out now.
+
+### Removed
+- `sketchProfileOutline`, `profileSelected`, `ProfileOutlineOverlay`,
+  `onProfileOutlineProjected`, and the per-frame profile-outline projection
+  in `Renderer.draw` — all of it existed only to place the in-view pill.
+
+### Verified
+- Screenshot from the iPhone 16 Pro simulator via a temporary seeded sketch
+  (removed): two faces extruded to 10mm and 30mm render as separate solids
+  at their own depths; the selected face highlights green; with nothing
+  selected the tool is greyed with the "tap inside a face" hint.
+- A legacy `extrude` JSON with no `region` key still decodes (test), so
+  existing autosaves survive the `Operation` change.
+- `swift test`: 83/83 (70 existing + 13 new `SketchRegionTests`).
+- **Not** verified: nobody has tapped a face on a real device yet.
+
+## [Unreleased] — Phase 5j: The label drag was never wired up at all
+
+### Fixed
+- `App/CadApp/Rendering/MetalView.swift`, `App/CadApp/ContentView.swift`:
+  **label dragging did nothing because the unprojection closure was nil for
+  the whole session.** Phase 5h delivered it by calling `onUnprojectReady?`
+  from inside `makeUIView` — i.e. during SwiftUI's view update — into a
+  `@State` property, where the write is undefined behavior and gets dropped.
+  Every drag frame then hit `unproject?(...)` → nil → early return; tapping
+  was unaffected since it never uses it. Proven with a temporary on-screen
+  readout of the value, screenshotted on the simulator (`DIAG unproject NIL`
+  before, `DIAG unproject OK` after), not inferred. Replaced with a plain
+  `SketchPlaneUnprojector` reference box written by `updateUIView` and read
+  lazily at gesture time; `onUnprojectReady` removed.
+
+### Changed
+- `App/CadApp/ContentView.swift`: `SketchDimensionLabelButton` is now a
+  `Text` pill with one `DragGesture(minimumDistance: 0)` that tells tap from
+  drag by distance, replacing `Button` + `.simultaneousGesture`. Defensive,
+  not diagnosed: two gestures racing for one touch is version- and
+  style-dependent and couldn't be ruled out from here, but it was never
+  shown to be broken.
+
+### Note
+- Phase 5i's two drag fixes (anchor the drag, use `.global` translation)
+  were real bugs but downstream of a value that never arrived, which is why
+  they changed nothing observable on device.
+- Still unexercised here: nobody has yet watched a label actually move under
+  a finger. No touch injection for the simulator in this environment.
+
+No `CadKernel` changes; 70/70 tests unchanged and passing.
+
+## [Unreleased] — Phase 5i: Dimension label placement, drag, and `|<--->|` render
+
+### Fixed
+- `App/CadApp/ContentView.swift`: **the label-not-on-its-line bug Phase 5h
+  left open.** Root cause is a SwiftUI coordinate-space mismatch, not the
+  geometry math (which Phase 5h correctly cleared): `.ignoresSafeArea()` sat
+  *above* `.overlay(...)`, so it expanded only the Metal view while the
+  overlay stayed laid out in the un-expanded safe-area rectangle, and every
+  label drew shifted by the safe-area inset. Measured on the iPhone 16 Pro
+  simulator in landscape: `MTKView` at `(0, 0, 512, 402)` in window
+  coordinates vs. the overlay at `(62, 0, 450, 381)` — a 62pt rightward
+  shift, matching Adam's screenshot, and inset-sized (so device-dependent,
+  which is why it read as "worse on the phone"). Moving `.ignoresSafeArea()`
+  below `.overlay` makes both expand together; re-measured as identical.
+  The same shift moved the "Extrude / Revolve" pill, and is fixed with it.
+- `App/CadApp/ContentView.swift`: **dragging a label ran away.** Phase 5h's
+  `currentSketchPoint` added the gesture's cumulative translation to the
+  label's *live* screen position, which the drag itself was moving — so each
+  frame re-applied the whole translation from an already-moved position and
+  the dimension shot off. Now anchored to the label's position at drag
+  start. The gesture also switched to `coordinateSpace: .global`: a `.local`
+  translation is measured in the moving view's own space, so it cancels
+  itself out exactly as fast as the label tracks the finger.
+
+### Added
+- `App/CadApp/Document/AppModel.swift`: `DimensionPlacement` (perpendicular
+  offset + `alongFraction`) replaces the bare `dimensionOffsets` `Double`,
+  so one drag both offsets the annotation and slides the number along it,
+  clamped to the segment — "moved around inside the line".
+  `updateDimensionOffset` → `updateDimensionPlacement`.
+- `App/CadApp/Document/AppModel.swift`: perpendicular terminator bars at
+  both ends of an inline dimension line (`dimensionTickHalfLength`), so it
+  renders as `|<------28.8------>|`. An offset dimension already draws its
+  extension lines there and gets no extra tick.
+- `App/CadApp/ContentView.swift`: the label pill is opaque (was
+  `.thinMaterial`) with a tinted border, so it *breaks* the line it sits on
+  instead of letting it show through the digits.
+
+### Verified
+- Label placement and the `|<--->|` render confirmed by screenshot from the
+  iPhone 16 Pro simulator, via a temporary seeded sketch (removed).
+- Drag behaviour is **not** verified end-to-end: this environment has no
+  touch injection for the simulator, so the two drag fixes are reasoned and
+  compiled, not exercised. Needs Adam's hands.
+
+No `CadKernel` changes — dimension placement is display-only; 70/70 tests
+unchanged and passing.
+
+## [Unreleased] — Phase 5h: Drag via the dimension label too
+
+### Added
+- `App/CadApp/Rendering/MetalView.swift`: `Coordinator.unprojectToSketchPlane(at:)`
+  (public wrapper around the existing private `sketchPoint(at:in:)`) and a
+  new `onUnprojectReady` closure handing it to `ContentView` once at setup.
+- `App/CadApp/ContentView.swift`: new `SketchDimensionLabelButton` wraps
+  each dimension label with a `DragGesture` that reuses the exact raw-touch
+  unprojection to drive the same `AppModel.sketchTouchMoved`/`sketchTouchEnded`
+  a line-grab already uses, via new `AppModel.beginDimensionDrag(for:)`.
+  Fixes "can only drag via the line, not the label."
+
+### Investigating
+- Label-not-on-line misalignment reported on simulator (and, per Adam,
+  worse on his phone — unconfirmed by screenshot, no screenshot tooling
+  for a physical device here). Code review found no divergence between the
+  label's and the line's position math or update timing; genuinely
+  unresolved. See `ROADMAP.md`'s Phase 5h item 2.
+
+## [Unreleased] — Phase 5g: Draggable dimension offset
+
+### Added
+- `App/CadApp/Document/AppModel.swift`: `dimensionOffsets: [SketchEntityID: Double]`
+  (session-scoped, signed perpendicular offset per line entity). New
+  `SketchGrabTarget` enum (`.point`/`.dimension`) replaces the Phase 5e
+  `SketchPointID?` grab parameter. `updateDimensionOffset(for:towardTouch:)`
+  live-updates the offset with no solver call. `dimensionLines`/
+  `dimensionLabels` resurrect the offset-dimension-line shape (extension
+  lines + offset line) for a non-zero offset, gated so offset-0 is exactly
+  today's inline code path. New `activeDimensionLinePositions`,
+  `lineOffsetEndpoints`.
+- `App/CadApp/Rendering/MetalView.swift`: `grabbablePoint` → `grabbableTarget`,
+  checking sketch points first (unchanged Phase 5e logic) then dimensions
+  (new point-to-segment hit-test against each dimension's current,
+  possibly-offset line) — same `shouldReceive:`/`touchesBegan` widening
+  pattern as Phase 5e, generalized to a second grabbable kind.
+
+No `CadKernel` changes — dimension position is display-only.
+
+## [Unreleased] — Phase 5f: Remove the extrude-area fill
+
+### Fixed
+- `App/CadApp/ContentView.swift`: the translucent profile-outline fill
+  behind a finished sketch (Phase 5c/5d, meant as a visual "this area is
+  extrudable" hint) sat on top of the Phase 5d inline dimension arrows and
+  read as "a blue box behind the rectangle" obscuring them — confirmed by
+  screenshot. Deleted; the small pill button was always the actual tap
+  target, so nothing about the extrude/revolve flow itself changes.
+
+## [Unreleased] — Phase 5e: Draggable sketch points with snap/unsnap
+
+### Added
+- `App/CadApp/Document/AppModel.swift`: `sketchTouchBegan` gains a
+  `grabbedPoint: SketchPointID?` parameter; grabbing, solve-free live
+  preview during drag, snap (`.coincident` constraint, same idiom
+  `SketchInference` already uses) and unsnap (removing it past a movement
+  threshold) on drag/release. New `activeSketchPointPositions`,
+  `nearestOtherSolvedPoint`, `removeCoincidentConstraints`,
+  `updateDragPreviewGeometry`, `commitPointDrag`, `sketchSnapHighlight`.
+  `entitySelectionRadius` widened from `private` to internal, reused by
+  `MetalView.Coordinator`'s grab hit-test.
+- `App/CadApp/Rendering/MetalView.swift`: `Coordinator.gestureRecognizer(_:shouldReceive:)`
+  now also rejects a touch for `orbitRecognizer` when it lands on an
+  existing sketch point in Select mode — the first change in this arc to
+  touch actual gesture-recognizer-vs-raw-touch arbitration rather than only
+  adding overlay/rendering on top of it. `SketchCapableMTKView.touchesBegan`'s
+  capture gate widens correspondingly (same hit-test,
+  `grabbablePoint(at:in:)`). Pencil behavior is unchanged.
+- `App/CadApp/Rendering/Renderer.swift`/`Shaders.metal`: fifth
+  `Uniforms.lineKind = 4` (cyan) for the live snap-candidate highlight ring,
+  same wide-line-pipeline pattern as the three prior additions.
+
+No `CadKernel` changes — confirmed during planning that
+`SketchConstraint.coincident` and `SketchInference`'s existing snap-while-
+drawing idiom cover snap/unsnap without any new solver plumbing.
+
+## [Unreleased] — Phase 5d: On-device fixes from Adam's first real test pass
+
+### Fixed
+- `App/CadApp/Document/AppModel.swift`: dimension lines rendered visibly
+  wrong on a rectangle — a fixed perpendicular offset direction per segment
+  offset every side toward the same side, crossing the shape's interior on
+  some sides of any closed loop. Dimension arrowheads now sit inline with
+  the entity itself (`<---12.0--->`, no perpendicular offset), matching how
+  the original single-line case already looked before Phase 5c added the
+  offset. `lineDimensionOffset` and the standoff constant are deleted.
+- `App/CadApp/ContentView.swift`: tapping back into the 3D view didn't
+  dismiss a numeric field's keyboard at all (`MetalView` is a raw
+  `UIViewRepresentable` capturing its own touches, so SwiftUI's default
+  tap-outside dismissal never fired) — new `hideKeyboard()`, called from
+  `onPick`/`onSketchTouchBegan`.
+
+- `App/CadApp/Document/AppModel.swift`: new `suppressedParallelDuplicateLines`
+  — a rectangle's opposite sides are always equal by construction (not a
+  bug, confirmed with Adam), so showing a dimension on both was redundant;
+  groups line entities by (solved length, sign-canonicalized direction) and
+  hides all but one per group from `dimensionLabels`/`dimensionLines`.
+  Display-only — no `CadKernel`/constraint-model change, and the hidden
+  side is still editable indirectly through the one still shown.
+
+### Discussed, not yet implemented
+See `ROADMAP.md`'s Phase 5d "still genuinely open" list: draggable/snapping
+line endpoints is a substantial new feature getting its own planning pass
+(Phase 5e) rather than being built speculatively here; "select two sides,
+specify the distance between them" is superseded by the dedup fix above
+unless that heuristic proves insufficient in practice.
+
+## [Unreleased] — Phase 5c: Sketch interaction redesign (implemented, pending on-device validation)
+
+### Added
+- `App/CadApp/Document/AppModel.swift`: `selectTool(_:)` toggles the active
+  tool back to `.none` (Select) on re-tap; `beginSketch()`/
+  `editSketchFeature`/`editProfile` default to `.none` instead of `.line`.
+  `sketchTouchEnded` returns `toolMode` to `.none` after a real entity
+  commit (one-shot tools) — `commitEntity` now reports success so a
+  degenerate drag doesn't trigger it. New `dimensionLines(sketch:solved:datum:)`
+  (published as `sketchDimensionLines`): extension lines, an offset
+  dimension line, and outward arrowhead chevrons per line entity
+  (`<------12.0------>`), plus a radial line + arrowhead for circle/arc.
+  New `sketchProfileOutline`/`profileSelected` + `profileOutline(sketch:solved:datum:)`
+  (flattens `SketchProfileBuilder.buildProfile`'s result, correctly
+  respecting `ProfileSegment.arc`'s `reversed` traversal-order flag) and
+  `extrudeActiveSketch()`/`revolveActiveSketch()`, collapsing the old
+  `finishSketch()` + by-ID-extrude two-step into one contextual action.
+- `App/CadApp/ContentView.swift`: new "Select" tool button; a translucent,
+  non-interactive profile-outline fill plus a tappable pill (reusing the
+  Phase 5b dimension-label capsule pattern) that opens a floating
+  Extrude/Revolve card — shown only once drawing has stopped and only for a
+  fresh/reopened profile. "Profiles" sidebar section trimmed to
+  entity-count + Edit + Delete (its Extrude/Revolve buttons/fields are gone,
+  superseded by the contextual popup).
+- `App/CadApp/Rendering/Renderer.swift`/`Shaders.metal`: a fourth
+  `Uniforms.lineKind = 3` for dimension annotations (warm amber), reusing
+  the wide-line pipeline the grid/axes already use. `onProfileOutlineProjected`
+  re-projects `sketchProfileOutline` to screen space every frame, same
+  no-new-GPU-work pattern as the existing dimension-label projection.
+- `App/CadApp/Rendering/MetalView.swift`: forwards `sketchDimensionLines`/
+  `sketchProfileOutline`/`onProfileOutlineProjected` through to `Renderer`.
+
+### Removed
+- `AppModel.extrudeProfile(_:)`/`revolveProfile(_:)` (Phase 5b) — dead code
+  once nothing called them any more; `editProfile` + the new contextual
+  `extrudeActiveSketch()`/`revolveActiveSketch()` fully replace the by-ID
+  path.
+
+No `CadKernel` changes — confirmed `SketchProfileBuilder` only ever supports
+one simple closed loop per sketch, so "select the area to extrude" never
+needs region disambiguation.
+
+## [Unreleased] — Phase 5b: Independent workflow rework (implemented, pending on-device validation)
+
+### Added
+- `App/CadApp/Document/AppModel.swift`: `finishSketch()` replaces
+  `commitSketchOperation()` — finishing a sketch now only saves the profile
+  into `sketches`, no longer forcing an immediate extrude/revolve decision
+  except when re-editing an already-committed feature. New
+  `finishedSketches`/`unconsumedSketchOrder` (mirrors the existing
+  `findOrphanNode` "leftover" pattern, applied to sketches instead of
+  nodes), `extrudeProfile`/`revolveProfile`/`editProfile`/`deleteProfile` —
+  independent, user-invoked actions on a finished-but-unattached profile.
+  New `sketchDimensionLabels` (computed alongside the existing
+  `updateSketchRenderGeometry`'s polylines) and `selectSketchEntity(_:)`,
+  sharing dimension-seeding logic with the existing `selectNearestEntity`
+  geometric tap-to-select.
+- `App/CadApp/Document/AppModel.swift`: removed `defaultFeatures()` (the
+  hardcoded Box 40×30×20 + Fillet r=3 seeded into every brand-new document,
+  and silently re-seeded on relaunch whenever the feature list legitimately
+  emptied out) — a fresh/emptied document now stays genuinely empty.
+- `App/CadApp/ContentView.swift`: new always-visible "Profiles" section
+  listing `finishedSketches`, each with its own Extrude/Revolve/Edit/Delete
+  buttons; `sketchSection` simplified so the Extrude/Revolve picker + typed
+  distance/angle field only appear while re-editing an already-committed
+  feature. New SwiftUI `.overlay` on `MetalView` rendering every sketch
+  entity's current dimension as an always-visible, tappable capsule label.
+- `App/CadApp/Rendering/Renderer.swift`/`Shaders.metal`: `update(sketchDatum:)`
+  draws the active sketch plane's grid + red X-axis/green Y-axis, generated
+  from the sketch's own `Datum.origin/xAxis/yAxis`, reusing the existing
+  wide-line edge pipeline (`Uniforms.isSketch: UInt32` widened to
+  `Uniforms.lineKind`: 0 = B-Rep edge, 1 = sketch stroke, 2 = grid/axis).
+  `sketchDimensionLabels`/`onLabelsProjected`/`ProjectedLabel`: re-projects
+  every dimension label's world position to screen space each frame (via
+  the already-present, previously-unused `Renderer.project(_:viewSize:)`),
+  alongside the existing `onDistanceChanged` hook, so `ContentView`'s label
+  overlay tracks the camera with no extra plumbing.
+- `App/CadApp/Rendering/MetalView.swift`: forwards `sketchDatum` to the new
+  `renderer.update(sketchDatum:)`, and the new `sketchDimensionLabels`/
+  `onLabelsProjected` props through to `Renderer`.
+
+No `CadKernel` changes — `Document.sketches` was already a side table
+independent of the feature DAG, and `FeatureTimeline.linearize` never
+touches it, so a finished-but-unattached sketch already survived undo/redo/
+autosave with zero kernel plumbing.
+
 ## [Unreleased] — Phase 5: Full operations & failure UX (implemented, pending on-device validation)
 
 ### Added

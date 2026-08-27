@@ -201,10 +201,10 @@ private func evaluateOperation(
     case .cylinder(let base, let axis, let radius, let height):
         return (try Shape.cylinder(base: base, axis: axis, radius: radius, height: height), nil)
 
-    case .extrude(let sketchID, let distance, let direction):
+    case .extrude(let sketchID, let region, let distance, let direction):
         guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
         guard let datum = document.datums[sketch.datum] else { throw EvaluationError.missingDatum(sketch.datum) }
-        let profile = try SketchProfileBuilder.buildProfile(sketch: sketch, solved: try SketchSolver.solve(sketch))
+        let profile = try profileSegments(sketch: sketch, region: region)
         var face = try Shape.face(fromProfile: profile)
 
         // Extrude direction is local +Z (the sketch plane's own normal
@@ -233,10 +233,10 @@ private func evaluateOperation(
         let extruded = try face.extruded(by: extrudeVector)
         return (try extruded.transformed(by: .placement(origin: .zero, datum: datum)), nil)
 
-    case .revolve(let sketchID, let axis, let angle):
+    case .revolve(let sketchID, let region, let axis, let angle):
         guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
         guard let datum = document.datums[sketch.datum] else { throw EvaluationError.missingDatum(sketch.datum) }
-        let profile = try SketchProfileBuilder.buildProfile(sketch: sketch, solved: try SketchSolver.solve(sketch))
+        let profile = try profileSegments(sketch: sketch, region: region)
         let face = try Shape.face(fromProfile: profile)
 
         // Unlike extrude, the revolve axis isn't expressible purely in the
@@ -272,6 +272,19 @@ private func evaluateOperation(
         let inputShape = try shape(for: node)
         return (try inputShape.transformed(by: matrix), nil)
     }
+}
+
+/// The profile loop an extrude/revolve should build its face from: the
+/// region its `SketchRegionRef` resolves to against the *current* solved
+/// geometry, or -- for an operation carrying no reference, i.e. one authored
+/// before multi-region sketches or decoded from an older document -- the
+/// sketch's single region (ROADMAP.md Phase 6a).
+private func profileSegments(sketch: Sketch, region: SketchRegionRef?) throws -> [ProfileSegment] {
+    let solved = try SketchSolver.solve(sketch)
+    guard let region else {
+        return try SketchProfileBuilder.buildProfile(sketch: sketch, solved: solved)
+    }
+    return try SketchProfileBuilder.buildProfile(sketch: sketch, solved: solved, region: region)
 }
 
 /// Resolves an `AxisRef` to a world-space origin/direction pair for

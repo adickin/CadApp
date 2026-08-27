@@ -36,6 +36,55 @@ enum FilletChamferKind: Equatable {
     case chamfer
 }
 
+/// What a Select-mode touch-down grabbed (ROADMAP.md Phase 5e/5g) -- a
+/// sketch point (drag to move it, per Phase 5e) or a line entity's
+/// dimension (drag to offset it away from the line, per Phase 5g).
+/// `MetalView.Coordinator.grabbableTarget(at:in:)` decides which, if
+/// either, a given touch found.
+enum SketchGrabTarget: Equatable {
+    case point(SketchPointID)
+    case dimension(SketchEntityID)
+}
+
+/// A line entity's current dimension-line endpoints in local sketch-plane
+/// coordinates -- `a`/`b` themselves when its `dimensionPlacements` entry
+/// has a 0 perpendicular offset (inline, the default), else offset
+/// perpendicular by that amount. Used by `MetalView.Coordinator`'s grab
+/// hit-test (`activeDimensionLinePositions`).
+struct DimensionLineSegment {
+    let a: Point2
+    let b: Point2
+}
+
+/// Where a line entity's dimension currently sits relative to the line it
+/// measures (ROADMAP.md Phase 5g, widened Phase 5i) -- a dragged dimension
+/// moves in two independent ways, so both components come out of the one
+/// drag: `perpendicular` slides the whole annotation (line, arrows, label)
+/// off the geometry for readability, while `alongFraction` slides *just the
+/// number* between the two arrowheads, which is what "move the label around
+/// inside the line" means. `.inline` (perpendicular 0, centred) is the
+/// default for every dimension that has never been dragged.
+struct DimensionPlacement: Equatable {
+    /// Signed distance (mm, sketch-plane) along the line's left normal.
+    var perpendicular: Double
+    /// 0...1 along `a`->`b`; 0.5 is the midpoint, the classic centred number.
+    var alongFraction: Double
+
+    static let inline = DimensionPlacement(perpendicular: 0, alongFraction: 0.5)
+}
+
+/// A sketch entity's current length/radius, positioned in world space for
+/// `Renderer.project(_:viewSize:)` to place as an always-visible, tappable
+/// on-screen label (ROADMAP.md Phase 5b) -- computed by `AppModel`, fed
+/// through `MetalView`/`Renderer` unchanged, projected to screen space every
+/// frame in `Renderer.draw(in:)` alongside the existing `onDistanceChanged`
+/// hook.
+struct SketchDimensionLabel {
+    let id: SketchEntityID
+    let text: String
+    let worldPosition: SIMD3<Float>
+}
+
 /// cad-app-design.md SS3.4's `EdgeFilter.all` (today's only mode through
 /// Phase 4) vs `.nearPoint` driven by an actual viewport edge pick (Phase 5).
 enum EdgeSelectionMode: Equatable {
@@ -60,19 +109,20 @@ final class AppModel: ObservableObject {
     /// after undo/redo; `AppModel` is the only place that *appends* to it.
     @Published var features: [FeatureStep] = []
 
-    /// One freestanding body (a primitive or a sketch extrude/revolve) not
-    /// yet consumed by a boolean -- ROADMAP.md Phase 5's scope decision:
-    /// exactly one at a time, never itself further filleted/chamfered before
-    /// being merged in. Generalizes Phase 4's single-slot `extrudeNodeID`
-    /// overlay to any primitive/sketch kind.
-    @Published var stagedBody: FeatureStep?
+    /// Freestanding bodies (primitives or sketch extrudes/revolves) not yet
+    /// consumed by a boolean, none of them further filleted/chamfered before
+    /// being merged in. Phase 5 allowed exactly one at a time; ROADMAP.md
+    /// Phase 6a widened it to a list, because extruding two regions of one
+    /// sketch to two different depths -- the whole point of region selection
+    /// -- necessarily puts two un-combined bodies in flight at once.
+    @Published var stagedBodies: [FeatureStep] = []
 
-    /// Toggled by `togglePreviewStagedBody()` to look at the staged body
-    /// alone before combining it -- a *display-only* switch (see
-    /// `runEvaluation`/`togglePreviewStagedBody`), never committed to
+    /// Which staged body (if any) is being looked at *alone* right now,
+    /// before combining it -- a *display-only* selection (see
+    /// `runEvaluation`/`previewStagedBody`), never committed to
     /// `DocumentHistory`/autosave, so flipping it back and forth never
     /// creates undo entries.
-    @Published var isPreviewingStagedBody = false
+    @Published var previewingStagedBodyID: NodeID?
 
     @Published var mesh: Mesh?
     @Published var edges: EdgePolylines?
@@ -117,10 +167,46 @@ final class AppModel: ObservableObject {
     @Published var toolMode: ToolMode = .none
     @Published var sketchErrorMessage: String?
     @Published var sketchPolylines: [[SIMD3<Float>]] = []
+    @Published var sketchDimensionLabels: [SketchDimensionLabel] = []
+    /// ROADMAP.md Phase 5d: real dimension lines -- outward arrowheads
+    /// inline with each entity itself, alongside the plain strokes in
+    /// `sketchPolylines` -- see `dimensionLines(sketch:solved:datum:)`.
+    @Published var sketchDimensionLines: [[SIMD3<Float>]] = []
+    /// The active sketch's currently *selected* region, world-space, drawn
+    /// as a highlight so it's obvious which face an extrude would consume
+    /// (ROADMAP.md Phase 6a) -- `nil` when nothing is selected. Phase 5c's
+    /// `sketchProfileOutline` was the sketch's one and only region; this is
+    /// whichever of possibly several the user tapped inside.
+    @Published var selectedRegionOutline: [SIMD3<Float>]?
+    /// Which region an extrude/revolve would build its face from -- set by
+    /// tapping inside a closed region (`selectRegion(containing:)`), cleared
+    /// whenever the sketch stops having a region there. This, being non-nil,
+    /// is what un-ghosts the sidebar's Extrude/Revolve tool.
+    @Published private(set) var selectedRegion: SketchRegionRef?
+    /// How many closed regions the active sketch currently has -- drives the
+    /// sidebar's "tap a region to select it" hint, so the user can tell
+    /// "nothing selected yet" from "this sketch has no closed region at all."
+    @Published private(set) var regionCount = 0
     @Published var selectedSketchEntity: SketchEntityID?
     @Published var dimensionValue: Double = 0
+    /// A small highlight ring at whatever existing point a drag-in-progress
+    /// is currently close enough to snap to on release (ROADMAP.md Phase
+    /// 5e) -- `nil` outside an active point drag or when nothing's in
+    /// range. See `nearestOtherSolvedPoint`.
+    @Published var sketchSnapHighlight: [SIMD3<Float>]?
 
     private var currentShape: Shape?
+    /// Every shape currently *drawn* (the tip plus any staged bodies,
+    /// ROADMAP.md Phase 6a) -- what an adaptive-deflection camera change
+    /// re-tessellates, so zooming doesn't silently drop the staged bodies
+    /// back out of the view. `currentShape` stays the single tip shape that
+    /// export and fillet/chamfer act on.
+    private var displayedShapes: [Shape] = []
+    /// Exclusive upper bound of the *tip's* edge indices within the merged
+    /// display geometry (ROADMAP.md Phase 6a) -- anything at or above this
+    /// came from a staged body, whose edges are drawn but must never be fed
+    /// to a fillet/chamfer on the tip. See `merged(_:)`/`handlePick`.
+    private var pickableEdgeIndexLimit = 0
     private let evaluator = Evaluator()
     private let history: DocumentHistory
 
@@ -128,15 +214,53 @@ final class AppModel: ObservableObject {
     private var solvedSketch: SolvedSketch?
     private var strokeStart: Point2?
 
-    /// Every sketch referenced by any extrude/revolve feature or the staged
-    /// body -- folded into `Document.sketches` by `makeDocument`, same side
-    /// table `Document` itself already has (SS3.1).
+    // MARK: - Phase 5e: dragging an existing sketch point
+
+    private var draggedPointID: SketchPointID?
+    /// The dragged point's solved position at grab time -- distance from
+    /// this, not from the touch's own start, is what triggers unsnap
+    /// (`unsnapDragThreshold`), since a grab can land slightly off the
+    /// point itself.
+    private var dragStartPosition: Point2?
+    private var didUnsnapCurrentDrag = false
+    /// Which existing point a drag-in-progress is close enough to that
+    /// releasing right now would snap to it -- drives `sketchSnapHighlight`
+    /// and, unchanged, whatever `commitPointDrag` finds at release.
+    private var snapCandidatePointID: SketchPointID? {
+        didSet { updateSnapHighlight() }
+    }
+
+    // MARK: - Phase 5g/5i: dragging a dimension's placement
+
+    /// Where each line entity's dimension currently sits relative to its own
+    /// line -- absent is the inline, centred default (`DimensionPlacement
+    /// .inline`); session-scoped (not part of `Document`), but survives
+    /// re-opening the same sketch later in the same app run since entity IDs
+    /// are stable and this is never explicitly cleared between sessions.
+    private var dimensionPlacements: [SketchEntityID: DimensionPlacement] = [:]
+    private var draggedDimensionEntityID: SketchEntityID?
+
+    /// Every sketch the user has ever finished, whether or not it's been
+    /// extruded/revolved yet -- folded into `Document.sketches` by
+    /// `makeDocument`, same side table `Document` itself already has
+    /// (SS3.1).
     private var sketches: [SketchID: Sketch] = [:]
 
-    /// Set by `editSketchFeature`: which existing feature/staged-body node
-    /// (and its `SketchID`) `commitSketchOperation()` should update in place
-    /// rather than append as new. `SketchID` is tracked separately since a
-    /// brand-new (not-yet-committed) sketch has no home node yet.
+    /// Finished sketches not yet referenced by any extrude/revolve
+    /// (`finishedSketches`'s backing order) -- a sketch is appended here by
+    /// `finishSketch()` and removed by `extrudeActiveSketch`/
+    /// `revolveActiveSketch`/`deleteProfile`. Kept separate from `sketches`
+    /// because dictionary
+    /// iteration order is meaningless; this is what gives the "Profiles"
+    /// list a stable, creation-time order without any `CadKernel` change.
+    private var unconsumedSketchOrder: [SketchID] = []
+
+    /// Set by `editSketchFeature`/`editProfile`: which existing feature/
+    /// staged-body node (and its `SketchID`) `finishSketch()` should update
+    /// in place rather than append as new. `SketchID` is tracked separately
+    /// since a brand-new (not-yet-committed) sketch has no home node yet,
+    /// and `editProfile` sets `editingSketchID` alone (a finished-but-unused
+    /// profile has no feature node to preserve).
     private var editingNodeID: NodeID?
     private var editingSketchID: SketchID?
 
@@ -166,6 +290,36 @@ final class AppModel: ObservableObject {
         return BuiltInDatum.all[activeSketch.datum]
     }
 
+    /// Every `Sketch.points` entry's current position (solved when
+    /// available, else the raw stored position), for `MetalView.Coordinator`'s
+    /// grab-a-point hit-test (ROADMAP.md Phase 5e) -- plain computed, same
+    /// as `sketchDatum` above, since it only needs to be current at the
+    /// moment `updateUIView` reads it, not drive its own view updates.
+    var activeSketchPointPositions: [SketchPointID: Point2] {
+        solvedSketch?.points ?? activeSketch?.points ?? [:]
+    }
+
+    /// Every line entity's *current* (possibly offset, ROADMAP.md Phase 5g)
+    /// dimension-line endpoints, for `MetalView.Coordinator`'s grab-a-
+    /// dimension hit-test -- same plain-computed shape as
+    /// `activeSketchPointPositions` above.
+    var activeDimensionLinePositions: [SketchEntityID: DimensionLineSegment] {
+        guard let sketch = activeSketch, let solved = solvedSketch else { return [:] }
+        var result: [SketchEntityID: DimensionLineSegment] = [:]
+        for (id, entity) in sketch.entities {
+            guard case .line(let p1, let p2) = entity,
+                  let a = solved.points[p1], let b = solved.points[p2] else { continue }
+            let placement = dimensionPlacements[id] ?? .inline
+            guard placement.perpendicular != 0 else {
+                result[id] = DimensionLineSegment(a: a, b: b)
+                continue
+            }
+            guard let (offA, offB) = Self.lineOffsetEndpoints(a: a, b: b, offset: placement.perpendicular) else { continue }
+            result[id] = DimensionLineSegment(a: offA, b: offB)
+        }
+        return result
+    }
+
     /// Deflection driving both `mesh` and `edges`, adapted to camera
     /// distance (cad-app-design.md SS6.2 "adaptive deflection") by
     /// `updateAdaptiveTessellation`. Starts at Phase 1/2's fixed 0.1mm.
@@ -177,7 +331,24 @@ final class AppModel: ObservableObject {
         .appendingPathComponent("Autosave.icad")
 
     private static let tapVsDragThreshold: Double = 1.0 // mm, sketch-plane
-    private static let entitySelectionRadius: Double = 3.0 // mm, sketch-plane
+    /// Not `private` -- `MetalView.Coordinator`'s grab-a-point hit-test
+    /// (ROADMAP.md Phase 5e) reuses this same radius, for consistency with
+    /// how precise a tap already needs to be to select an entity.
+    static let entitySelectionRadius: Double = 3.0 // mm, sketch-plane
+    /// ROADMAP.md Phase 5e: how far a dragged point must move from its grab
+    /// position before an existing `.coincident` snap constraint on it gets
+    /// removed -- "if I pull after the snap, we unsnap." A bit more than
+    /// touch-jitter noise so an accidental micro-movement doesn't unsnap.
+    private static let unsnapDragThreshold: Double = 1.5 // mm, sketch-plane
+
+    /// ROADMAP.md Phase 5d: real CAD-style dimension lines (arrowheads
+    /// inline with the entity itself) instead of a bare floating number --
+    /// size/spread of the arrowhead chevrons drawn at each end.
+    private static let arrowLength: Double = 2.5 // mm, sketch-plane
+    private static let arrowHalfAngleRadians: Double = 20 * .pi / 180
+    /// Half-height of the perpendicular terminator bar closing each end of a
+    /// dimension line -- the `|` in `|<---28.8--->|`.
+    private static let dimensionTickHalfLength: Double = 2.0 // mm, sketch-plane
 
     init() {
         // Every stored property must be set before `self` can be used --
@@ -188,64 +359,54 @@ final class AppModel: ObservableObject {
         // pattern every prior phase's `init()` has used.
         let initialFeatures: [FeatureStep]
         let initialSketches: [SketchID: Sketch]
-        let initialStagedBody: FeatureStep?
+        let initialStagedBodies: [FeatureStep]
 
         if let restoredDocument = Self.loadAutosaveDocument() {
             let linearized = FeatureTimeline.linearize(restoredDocument)
             let chainIDs = Set(linearized.map(\.nodeID))
-            initialFeatures = linearized.isEmpty ? Self.defaultFeatures() : linearized
+            initialFeatures = linearized
             initialSketches = restoredDocument.sketches
-            initialStagedBody = Self.findOrphanNode(in: restoredDocument, excluding: chainIDs)
+            initialStagedBodies = Self.findOrphanNodes(in: restoredDocument, excluding: chainIDs)
         } else {
-            initialFeatures = Self.defaultFeatures()
+            initialFeatures = []
             initialSketches = [:]
-            initialStagedBody = nil
+            initialStagedBodies = []
         }
 
         let seedDocument = Self.makeDocument(
-            features: initialFeatures, sketches: initialSketches, stagedBody: initialStagedBody,
+            features: initialFeatures, sketches: initialSketches, stagedBodies: initialStagedBodies,
             displayNodeID: initialFeatures.last?.nodeID
         )
 
         self.features = initialFeatures
         self.sketches = initialSketches
-        self.stagedBody = initialStagedBody
+        self.stagedBodies = initialStagedBodies
+        self.unconsumedSketchOrder = Self.unusedSketchIDs(
+            in: initialSketches, features: initialFeatures, stagedBodies: initialStagedBodies)
         self.history = DocumentHistory(initial: seedDocument)
 
         evaluateAndAutosave()
     }
 
     /// The canonical document `DocumentHistory`/autosave track -- always
-    /// rooted at the tip (`features.last`), never the staged body (see
-    /// `isPreviewingStagedBody`'s doc comment for why preview stays out of
+    /// rooted at the tip (`features.last`), never a staged body (see
+    /// `previewingStagedBodyID`'s doc comment for why preview stays out of
     /// this).
     private var document: Document {
-        Self.makeDocument(features: features, sketches: sketches, stagedBody: stagedBody, displayNodeID: features.last?.nodeID)
+        Self.makeDocument(features: features, sketches: sketches, stagedBodies: stagedBodies, displayNodeID: features.last?.nodeID)
     }
 
     private static func makeDocument(
         features: [FeatureStep], sketches: [SketchID: Sketch],
-        stagedBody: FeatureStep?, displayNodeID: NodeID?
+        stagedBodies: [FeatureStep], displayNodeID: NodeID?
     ) -> Document {
         var doc = Document()
         doc.sketches = sketches
-        for step in features {
+        for step in features + stagedBodies {
             doc.nodes[step.nodeID] = Node(id: step.nodeID, operation: step.operation)
-        }
-        if let stagedBody {
-            doc.nodes[stagedBody.nodeID] = Node(id: stagedBody.nodeID, operation: stagedBody.operation)
         }
         doc.roots = displayNodeID.map { [$0] } ?? []
         return doc
-    }
-
-    private static func defaultFeatures() -> [FeatureStep] {
-        let boxID = NodeID()
-        let filletID = NodeID()
-        return [
-            FeatureStep(nodeID: boxID, operation: .box(origin: .zero, size: Vector3(x: 40, y: 30, z: 20), datum: BuiltInDatum.worldXY)),
-            FeatureStep(nodeID: filletID, operation: .fillet(junction: .selection(node: boxID, filter: .all), radius: 3)),
-        ]
     }
 
     /// Call after any structural edit (append/delete/convert/combine, or a
@@ -257,7 +418,7 @@ final class AppModel: ObservableObject {
         history.commit(document)
         canUndo = history.canUndo
         canRedo = history.canRedo
-        isPreviewingStagedBody = false // any structural edit drops back to the normal (tip) display
+        previewingStagedBodyID = nil // any structural edit drops back to the normal display
         evaluateAndAutosave()
     }
 
@@ -285,28 +446,84 @@ final class AppModel: ObservableObject {
         let chainIDs = Set(linearized.map(\.nodeID))
         features = linearized
         sketches = doc.sketches
-        stagedBody = Self.findOrphanNode(in: doc, excluding: chainIDs)
-        isPreviewingStagedBody = false
+        stagedBodies = Self.findOrphanNodes(in: doc, excluding: chainIDs)
+        unconsumedSketchOrder = Self.unusedSketchIDs(in: sketches, features: features, stagedBodies: stagedBodies)
+        previewingStagedBodyID = nil
         selectedSketchEntity = nil
     }
 
     /// A staged body's node sits in `Document.nodes` without being a root
     /// and without being referenced by anything else (it hasn't been
-    /// combined in yet) -- the one node left over once the linearized chain
-    /// is excluded. At most one can exist (Phase 5's "one staged body at a
-    /// time" scope), so the first leftover found is it.
-    private static func findOrphanNode(in document: Document, excluding chainIDs: Set<NodeID>) -> FeatureStep? {
-        for (id, node) in document.nodes where !chainIDs.contains(id) {
-            return FeatureStep(nodeID: id, operation: node.operation)
+    /// combined in yet) -- the nodes left over once the linearized chain is
+    /// excluded. Phase 5 assumed at most one; ROADMAP.md Phase 6a allows
+    /// several, so this returns all of them, ordered by node ID for a stable
+    /// list across undo/redo (`Document.nodes` is a dictionary, so its own
+    /// iteration order is meaningless and would otherwise reshuffle the
+    /// sidebar on every rebuild).
+    private static func findOrphanNodes(in document: Document, excluding chainIDs: Set<NodeID>) -> [FeatureStep] {
+        document.nodes
+            .filter { !chainIDs.contains($0.key) }
+            .map { FeatureStep(nodeID: $0.key, operation: $0.value.operation) }
+            .sorted { $0.nodeID.uuid.uuidString < $1.nodeID.uuid.uuidString }
+    }
+
+    // MARK: - Phase 5b: profiles (finished sketches not yet extruded/revolved)
+
+    /// A finished sketch surfaced in `ContentView`'s "Profiles" section,
+    /// independent of whatever feature-timeline state exists -- the whole
+    /// point of this rework is that finishing a sketch no longer forces an
+    /// immediate extrude/revolve decision (ROADMAP.md Phase 5b).
+    struct FinishedSketch: Identifiable {
+        let sketchID: SketchID
+        var id: SketchID { sketchID }
+        let entityCount: Int
+    }
+
+    private static func referencedSketchID(_ operation: CadKernel.Operation) -> SketchID? {
+        switch operation {
+        case .extrude(let id, _, _, _): return id
+        case .revolve(let id, _, _, _): return id
+        default: return nil
         }
-        return nil
+    }
+
+    /// Every `SketchID` in `sketches` not referenced by any extrude/revolve
+    /// operation in `features`/`stagedBodies` -- same "leftover once the
+    /// referenced ones are excluded" idea as `findOrphanNodes`, applied to
+    /// sketches instead of nodes.
+    private static func unusedSketchIDs(
+        in sketches: [SketchID: Sketch], features: [FeatureStep], stagedBodies: [FeatureStep]
+    ) -> [SketchID] {
+        let used = Set((features + stagedBodies).map(\.operation).compactMap(referencedSketchID))
+        return sketches.keys.filter { !used.contains($0) }
+    }
+
+    /// Finished sketches not yet extruded/revolved, for the sidebar's
+    /// secondary/fallback "Profiles" list (`editProfile`/`deleteProfile`) --
+    /// `unconsumedSketchOrder` gives stable creation-time ordering;
+    /// filtering against the currently-referenced set here is a belt-and-
+    /// suspenders check, since `extrudeActiveSketch`/`revolveActiveSketch`
+    /// already remove a profile from `unconsumedSketchOrder` the moment
+    /// it's used.
+    var finishedSketches: [FinishedSketch] {
+        let used = Set((features + stagedBodies).map(\.operation).compactMap(Self.referencedSketchID))
+        return unconsumedSketchOrder
+            .filter { !used.contains($0) }
+            .compactMap { id in sketches[id].map { FinishedSketch(sketchID: id, entityCount: $0.entities.count) } }
     }
 
     private func evaluateAndAutosave() {
         let doc = history.current
         Self.autosave(doc)
 
-        guard let displayNodeID = features.last?.nodeID else {
+        // ROADMAP.md Phase 6a: the tip *and* every staged body are drawn, not
+        // just the tip. Extruding two regions of one sketch to two depths --
+        // the whole point of region selection -- leaves the second body
+        // staged, and a body you can't see isn't much of a result. They're
+        // still separate shapes (no boolean has been chosen yet); this only
+        // draws them together.
+        let displayIDs = (features.last.map { [$0.nodeID] } ?? []) + stagedBodies.map(\.nodeID)
+        guard !displayIDs.isEmpty else {
             currentShape = nil
             mesh = nil
             edges = nil
@@ -314,12 +531,24 @@ final class AppModel: ObservableObject {
             evaluationDiagnostics = [:]
             return
         }
-        runEvaluation(on: doc, displaying: displayNodeID)
+        // The *saved* document stays rooted at the tip alone -- that's what
+        // `FeatureTimeline.linearize` and `findOrphanNodes` read to tell the
+        // chain from the staged leftovers. Evaluation, though, only walks
+        // out from `roots` (`Evaluator.evaluate`), so a staged body rooted
+        // nowhere never gets evaluated and never produces a shape to draw.
+        // Hence a display-only copy with every drawn body as a root.
+        var displayDocument = doc
+        displayDocument.roots = displayIDs
+        runEvaluation(on: displayDocument, displaying: displayIDs, exportNodeID: features.last?.nodeID)
     }
 
-    /// Shared by the normal (autosaved, tip-rooted) path and
-    /// `togglePreviewStagedBody`'s scoped, non-autosaved preview.
-    private func runEvaluation(on doc: Document, displaying displayNodeID: NodeID) {
+    /// Shared by the normal (autosaved) path and `togglePreviewStagedBody`'s
+    /// scoped, non-autosaved single-body preview. `displayNodeIDs` are drawn
+    /// together as one mesh; `exportNodeID` is the single shape STEP/STL
+    /// export and fillet/chamfer act on (always the tip on the normal path)
+    /// -- those operate on one solid, and a merged display mesh is a
+    /// rendering convenience, never a real shape.
+    private func runEvaluation(on doc: Document, displaying displayNodeIDs: [NodeID], exportNodeID: NodeID?) {
         // Evaluation runs off the main thread (SS4.6) via actor isolation;
         // the last-good mesh stays on screen (SS8.1) until this lands.
         let evaluator = evaluator
@@ -331,16 +560,20 @@ final class AppModel: ObservableObject {
             }
             self.evaluationDiagnostics = result.diagnostics
 
-            switch result.shapes[displayNodeID] {
-            case .success(let shape):
+            if let exportNodeID, case .success(let shape) = result.shapes[exportNodeID] {
                 self.currentShape = shape
-                self.retessellate(shape, deflection: self.currentDeflection)
-            case .failure, nil:
-                // Never lose the user's work (SS8.1): keep the last-good
-                // shape/mesh on screen and surface the failure via
-                // `evaluationErrors` instead of clearing the view.
-                break
             }
+
+            let shapes = displayNodeIDs.compactMap { id -> Shape? in
+                if case .success(let shape) = result.shapes[id] { return shape }
+                return nil
+            }
+            // Never lose the user's work (SS8.1): with nothing evaluable,
+            // keep the last-good mesh on screen and surface the failure via
+            // `evaluationErrors` instead of clearing the view.
+            guard !shapes.isEmpty else { return }
+            self.displayedShapes = shapes
+            self.retessellate(shapes, deflection: self.currentDeflection)
         }
     }
 
@@ -352,21 +585,75 @@ final class AppModel: ObservableObject {
     /// several in a row, and the *next* significant distance change (still
     /// gated by `updateAdaptiveTessellation`'s 20% threshold) will catch the
     /// mesh up to wherever the camera ends up.
-    private func retessellate(_ shape: Shape, deflection: Double) {
+    /// `shapes` is the tip plus any staged bodies (ROADMAP.md Phase 6a);
+    /// their meshes and edge polylines are concatenated into one drawable
+    /// pair. The *first* shape is the one that owns the low face/edge ID
+    /// range, so a pick that lands on it still resolves against the tip
+    /// exactly as before; every later shape's IDs are shifted above it (see
+    /// `merged`/`pickableEdgeIndexLimit`), which is what keeps a tap on a
+    /// staged body from being mistaken for a tip edge in `handlePick`.
+    private func retessellate(_ shapes: [Shape], deflection: Double) {
         guard !isRetessellating else { return }
         isRetessellating = true
         Task.detached(priority: .userInitiated) {
-            let mesh = try? shape.tessellated(deflection: deflection)
-            let edges = try? shape.edgePolylines(deflection: deflection)
+            let tessellated = shapes.compactMap { shape -> (Mesh, EdgePolylines)? in
+                guard let mesh = try? shape.tessellated(deflection: deflection),
+                      let edges = try? shape.edgePolylines(deflection: deflection) else { return nil }
+                return (mesh, edges)
+            }
+            let merged = Self.merged(tessellated)
             await MainActor.run {
                 self.isRetessellating = false
-                guard let mesh, let edges else {
-                    return
-                }
-                self.mesh = mesh
-                self.edges = edges
+                guard let merged else { return }
+                self.mesh = merged.mesh
+                self.edges = merged.edges
+                self.pickableEdgeIndexLimit = merged.pickableEdgeIndexLimit
             }
         }
+    }
+
+    /// Concatenates several tessellated shapes into one mesh + one edge set,
+    /// renumbering face and edge IDs so they stay unique across shapes.
+    /// Returns the exclusive upper bound of the *first* shape's edge indices
+    /// as `pickableEdgeIndexLimit` -- edges at or above it belong to a staged
+    /// body and must not be offered as fillet/chamfer targets on the tip.
+    nonisolated private static func merged(_ tessellated: [(mesh: Mesh, edges: EdgePolylines)])
+        -> (mesh: Mesh, edges: EdgePolylines, pickableEdgeIndexLimit: Int)? {
+        guard !tessellated.isEmpty else { return nil }
+        if tessellated.count == 1 {
+            let only = tessellated[0]
+            let limit = (only.edges.polylines.map(\.edgeIndex).max()).map { $0 + 1 } ?? 0
+            return (only.mesh, only.edges, limit)
+        }
+
+        var vertices: [Float] = []
+        var indices: [UInt32] = []
+        var faceIds: [UInt32] = []
+        var polylines: [EdgePolylines.Polyline] = []
+        var vertexOffset: UInt32 = 0
+        var faceIdOffset: UInt32 = 0
+        var edgeIndexOffset = 0
+        var pickableEdgeIndexLimit = 0
+
+        for (index, piece) in tessellated.enumerated() {
+            vertices += piece.mesh.vertices
+            indices += piece.mesh.indices.map { $0 + vertexOffset }
+            faceIds += piece.mesh.faceIds.map { $0 + faceIdOffset }
+            polylines += piece.edges.polylines.map {
+                EdgePolylines.Polyline(points: $0.points, edgeIndex: $0.edgeIndex + edgeIndexOffset)
+            }
+
+            vertexOffset += UInt32(piece.mesh.vertexCount)
+            faceIdOffset += (piece.mesh.faceIds.max() ?? 0) + 1
+            edgeIndexOffset += (piece.edges.polylines.map(\.edgeIndex).max() ?? 0) + 1
+            if index == 0 { pickableEdgeIndexLimit = edgeIndexOffset }
+        }
+
+        return (
+            Mesh(vertices: vertices, indices: indices, faceIds: faceIds),
+            EdgePolylines(polylines: polylines),
+            pickableEdgeIndexLimit
+        )
     }
 
     /// Called from the renderer (via `Renderer.onDistanceChanged`, forwarded
@@ -380,8 +667,8 @@ final class AppModel: ObservableObject {
         let deflection = Double(min(max(cameraDistance * 0.0015, 0.02), 0.5))
         guard abs(deflection - currentDeflection) / currentDeflection > 0.2 else { return }
         currentDeflection = deflection
-        guard let currentShape else { return }
-        retessellate(currentShape, deflection: deflection)
+        guard !displayedShapes.isEmpty else { return }
+        retessellate(displayedShapes, deflection: deflection)
     }
 
     // MARK: - Phase 5: add body / boolean
@@ -400,45 +687,55 @@ final class AppModel: ObservableObject {
         appendAsTipOrStaged(operation)
     }
 
+    /// The first body in an empty document becomes the timeline tip; every
+    /// later one is staged until the user says how to combine it. Phase 5
+    /// allowed only one staged body at a time, so a second append replaced
+    /// the first; ROADMAP.md Phase 6a appends instead, since extruding two
+    /// sketch regions to two depths legitimately puts two bodies in flight.
     private func appendAsTipOrStaged(_ operation: CadKernel.Operation) {
         let step = FeatureStep(nodeID: NodeID(), operation: operation)
         if features.isEmpty {
             features = [step]
         } else {
-            stagedBody = step
+            stagedBodies.append(step)
         }
         reevaluate()
     }
 
-    /// Only enabled (per `ContentView`) when both a tip and a staged body
-    /// exist. Consumes the staged body into one new boolean feature.
-    func combineWithStagedBody(_ op: BooleanOp) {
-        guard let tip = features.last, let stagedBody else { return }
-        features.append(FeatureStep(nodeID: NodeID(), operation: .boolean(op: op, target: tip.nodeID, tool: stagedBody.nodeID)))
-        self.stagedBody = nil
+    /// Only enabled (per `ContentView`) when a tip exists. Consumes that one
+    /// staged body into a new boolean feature, leaving any others staged --
+    /// ROADMAP.md Phase 6a: with several bodies in flight, combining is
+    /// per-body rather than a single "the staged body" action.
+    func combineWithStagedBody(_ body: FeatureStep, _ op: BooleanOp) {
+        guard let tip = features.last, stagedBodies.contains(where: { $0.nodeID == body.nodeID }) else { return }
+        features.append(FeatureStep(nodeID: NodeID(), operation: .boolean(op: op, target: tip.nodeID, tool: body.nodeID)))
+        stagedBodies.removeAll { $0.nodeID == body.nodeID }
         reevaluate()
     }
 
-    func discardStagedBody() {
-        stagedBody = nil
+    func discardStagedBody(_ body: FeatureStep) {
+        stagedBodies.removeAll { $0.nodeID == body.nodeID }
+        if previewingStagedBodyID == body.nodeID { previewingStagedBodyID = nil }
         reevaluate()
     }
 
-    /// Looks at the staged body alone, without touching undo history or
-    /// autosave (see `isPreviewingStagedBody`'s doc comment) -- lets the
-    /// user confirm what they're about to combine in before committing to
-    /// it.
-    func togglePreviewStagedBody() {
-        guard let stagedBody else { return }
-        isPreviewingStagedBody.toggle()
-        if isPreviewingStagedBody {
-            let previewDocument = Self.makeDocument(
-                features: features, sketches: sketches, stagedBody: stagedBody, displayNodeID: stagedBody.nodeID
-            )
-            runEvaluation(on: previewDocument, displaying: stagedBody.nodeID)
-        } else {
+    /// Looks at one staged body alone, without touching undo history or
+    /// autosave (see `previewingStagedBodyID`'s doc comment) -- lets the user
+    /// confirm what they're about to combine in before committing to it.
+    /// Calling it for the body already being previewed goes back to the
+    /// normal display.
+    func togglePreviewStagedBody(_ body: FeatureStep) {
+        guard stagedBodies.contains(where: { $0.nodeID == body.nodeID }) else { return }
+        if previewingStagedBodyID == body.nodeID {
+            previewingStagedBodyID = nil
             evaluateAndAutosave()
+            return
         }
+        previewingStagedBodyID = body.nodeID
+        let previewDocument = Self.makeDocument(
+            features: features, sketches: sketches, stagedBodies: stagedBodies, displayNodeID: body.nodeID
+        )
+        runEvaluation(on: previewDocument, displaying: [body.nodeID], exportNodeID: body.nodeID)
     }
 
     // MARK: - Phase 5: fillet/chamfer
@@ -505,7 +802,10 @@ final class AppModel: ObservableObject {
         selectedSketchEntity = nil
         dimensionConstraints = [:]
         sketchOpMode = .extrude
-        toolMode = .line
+        clearRegionSelection()
+        // ROADMAP.md Phase 5c: land in Select, not an armed draw tool --
+        // see the grid/axes and orbit freely before committing to drawing.
+        toolMode = .none
         updateSketchRenderGeometry()
     }
 
@@ -513,16 +813,16 @@ final class AppModel: ObservableObject {
     /// editing (Phase 5: "there's no good way to sketch something out and
     /// then resize it" -- this, plus dimensioning below, is the fix).
     /// Downstream features re-evaluate against the edited profile once
-    /// `commitSketchOperation()` re-commits, off the same memoized
-    /// `Evaluator` cache as any other edit.
+    /// `finishSketch()` re-commits, off the same memoized `Evaluator` cache
+    /// as any other edit.
     func editSketchFeature(_ step: FeatureStep) {
         let sketchID: SketchID
         switch step.operation {
-        case .extrude(let id, let distance, _):
+        case .extrude(let id, _, let distance, _):
             sketchID = id
             extrudeDistance = distance
             sketchOpMode = .extrude
-        case .revolve(let id, _, let angle):
+        case .revolve(let id, _, _, let angle):
             sketchID = id
             revolveAngle = angle
             sketchOpMode = .revolve
@@ -537,7 +837,26 @@ final class AppModel: ObservableObject {
         selectedSketchEntity = nil
         dimensionConstraints = [:]
         sketchErrorMessage = nil
-        toolMode = .line
+        clearRegionSelection()
+        toolMode = .none
+        resolveActiveSketch()
+    }
+
+    /// Re-opens an already-finished-but-unattached profile (`finishedSketches`)
+    /// for further editing -- symmetric to `editSketchFeature`, but there's
+    /// no feature node to preserve, so `editingNodeID` stays nil (same as a
+    /// brand-new sketch session): `finishSketch()` will just re-save the
+    /// edited profile back into `sketches`, still unattached.
+    func editProfile(_ sketchID: SketchID) {
+        guard let sketch = sketches[sketchID] else { return }
+        activeSketch = sketch
+        editingNodeID = nil
+        editingSketchID = sketchID
+        selectedSketchEntity = nil
+        dimensionConstraints = [:]
+        sketchErrorMessage = nil
+        clearRegionSelection()
+        toolMode = .none
         resolveActiveSketch()
     }
 
@@ -552,56 +871,210 @@ final class AppModel: ObservableObject {
         dimensionConstraints = [:]
         toolMode = .none
         sketchPolylines = []
+        sketchDimensionLabels = []
+        sketchDimensionLines = []
+        clearRegionSelection()
+        regionCount = 0
     }
 
+    /// ROADMAP.md Phase 5c: tapping the already-active tool deselects it
+    /// back to `.none` (Select) -- the fix for "I can't unselect a tool so
+    /// I can't rotate it." Arming any real tool also dismisses the
+    /// extrude/revolve region selection, since drawing more and
+    /// deciding to extrude are two separate, non-overlapping steps now.
     func selectTool(_ mode: ToolMode) {
         guard activeSketch != nil else { return }
-        toolMode = mode
+        toolMode = (toolMode == mode) ? .none : mode
+        if toolMode != .none {
+            clearRegionSelection()
+        }
     }
 
-    /// Commits the active sketch as an extrude or revolve feature
-    /// (`sketchOpMode`) -- either updating the feature/staged-body being
-    /// edited (`editingNodeID`) in place, or appending a new one (tip if
-    /// none exists yet, else staged).
-    func commitSketchOperation() {
+    /// Ends the active sketch session, saving it as a finished profile --
+    /// ROADMAP.md Phase 5b: finishing a sketch no longer forces an
+    /// immediate extrude/revolve decision. The one exception is re-editing
+    /// an already-committed feature (`editingNodeID != nil`, set by
+    /// `editSketchFeature`): that feature already made its extrude-vs-
+    /// revolve choice, so re-finishing it re-applies that same choice
+    /// rather than leaving it stranded as an unattached profile.
+    func finishSketch() {
         guard let sketch = activeSketch, !sketch.entities.isEmpty else { return }
         let sketchID = editingSketchID ?? SketchID()
         sketches[sketchID] = sketch
 
-        let operation: CadKernel.Operation
-        switch sketchOpMode {
-        case .extrude:
-            operation = .extrude(sketch: sketchID, distance: extrudeDistance, direction: .positive)
-        case .revolve:
-            operation = .revolve(sketch: sketchID, axis: .datum(BuiltInDatum.worldXY), angle: revolveAngle)
-        }
-
-        if let editingNodeID, let index = features.firstIndex(where: { $0.nodeID == editingNodeID }) {
-            features[index].operation = operation
-        } else if let editingNodeID, stagedBody?.nodeID == editingNodeID {
-            stagedBody?.operation = operation
-        } else if features.isEmpty {
-            features = [FeatureStep(nodeID: NodeID(), operation: operation)]
-        } else {
-            stagedBody = FeatureStep(nodeID: NodeID(), operation: operation)
+        if let editingNodeID {
+            applyExistingOperation(sketchID: sketchID, nodeID: editingNodeID)
+        } else if !unconsumedSketchOrder.contains(sketchID) {
+            unconsumedSketchOrder.append(sketchID)
         }
 
         cancelSketch()
+        reevaluate() // still needed even when no *feature* changed -- the
+                     // (possibly new) sketch is part of Document.sketches
+                     // and must be autosaved/undo-tracked regardless.
+    }
+
+    private func applyExistingOperation(sketchID: SketchID, nodeID: NodeID) {
+        let operation: CadKernel.Operation
+        switch sketchOpMode {
+        case .extrude:
+            operation = .extrude(sketch: sketchID, region: selectedRegion, distance: extrudeDistance, direction: .positive)
+        case .revolve:
+            operation = .revolve(sketch: sketchID, region: selectedRegion, axis: .datum(BuiltInDatum.worldXY), angle: revolveAngle)
+        }
+        if let index = features.firstIndex(where: { $0.nodeID == nodeID }) {
+            features[index].operation = operation
+        } else if let index = stagedBodies.firstIndex(where: { $0.nodeID == nodeID }) {
+            stagedBodies[index].operation = operation
+        }
+    }
+
+    /// Discards an unattached profile entirely -- only reachable from the
+    /// Profiles list, never while it's referenced by a feature (extruding/
+    /// revolving already removes it from `unconsumedSketchOrder`).
+    func deleteProfile(_ sketchID: SketchID) {
+        sketches[sketchID] = nil
+        unconsumedSketchOrder.removeAll { $0 == sketchID }
         reevaluate()
+    }
+
+    // MARK: - Phase 5c: contextual extrude/revolve from the active sketch
+
+    /// Whether the sidebar's Extrude/Revolve tool is live (ROADMAP.md Phase
+    /// 6a) -- it needs an active sketch with a *selected region*, and won't
+    /// act on a re-edit of an already-committed feature (that keeps using
+    /// the sidebar's "Update" path, which already made its
+    /// extrude-vs-revolve choice). `ContentView` ghosts the tool on this.
+    var canExtrudeSelectedRegion: Bool {
+        activeSketch != nil && selectedRegion != nil && !isEditingExistingSketch
+    }
+
+    /// Extrudes the *selected region* of the sketch currently being
+    /// drawn/dimensioned (ROADMAP.md Phase 6a, replacing Phase 5c's
+    /// tap-the-area-in-the-viewport popup with a sidebar tool).
+    ///
+    /// Deliberately does **not** end the sketch: extruding one region and
+    /// then another to a different depth is the whole point of region
+    /// selection, and that only works if the sketch is still there to select
+    /// the second region in. The sketch is committed to `sketches` on the
+    /// first extrude and re-used by ID after that, so several regions of one
+    /// sketch produce several bodies all referring back to the same sketch.
+    /// "Finish Sketch" is what leaves sketch mode now.
+    func extrudeSelectedRegion() {
+        commitRegionOperation { sketchID, region in
+            .extrude(sketch: sketchID, region: region, distance: extrudeDistance, direction: .positive)
+        }
+    }
+
+    func revolveSelectedRegion() {
+        commitRegionOperation { sketchID, region in
+            .revolve(sketch: sketchID, region: region, axis: .datum(BuiltInDatum.worldXY), angle: revolveAngle)
+        }
+    }
+
+    private func commitRegionOperation(
+        _ makeOperation: (SketchID, SketchRegionRef) -> CadKernel.Operation
+    ) {
+        guard canExtrudeSelectedRegion,
+              let sketch = activeSketch, !sketch.entities.isEmpty,
+              let region = selectedRegion else { return }
+
+        // Re-use the same `SketchID` across repeated extrudes of the same
+        // active sketch, so region 2's body references the same sketch
+        // region 1's does rather than silently duplicating it.
+        let sketchID = editingSketchID ?? SketchID()
+        editingSketchID = sketchID
+        sketches[sketchID] = sketch
+        unconsumedSketchOrder.removeAll { $0 == sketchID }
+
+        // Deselect: the next extrude should be a deliberate "pick that face,
+        // now this depth", not a second body from a still-armed selection.
+        clearRegionSelection()
+        appendAsTipOrStaged(makeOperation(sketchID, region))
+    }
+
+    /// Starts a dimension drag from `ContentView`'s label overlay (ROADMAP.md
+    /// Phase 5h) rather than a raw touch grab -- the label is a SwiftUI
+    /// view sitting on top of `MetalView` and never receives raw touches at
+    /// all, so dragging *it* needs its own entry point into the same
+    /// `sketchTouchMoved`/`sketchTouchEnded` machinery `sketchTouchBegan`'s
+    /// `.dimension` case already drives for a grab on the line itself.
+    func beginDimensionDrag(for entityID: SketchEntityID) {
+        draggedDimensionEntityID = entityID
     }
 
     /// Called from `MetalView`'s raw-touch plumbing (SS7.2) with a point
     /// already un-projected onto the sketch plane and expressed in the
     /// sketch's own local 2D coordinates (`Datum.localCoordinates(of:)`).
-    func sketchTouchBegan(_ point: Point2) {
+    /// `grabbedTarget` (ROADMAP.md Phase 5e, widened Phase 5g) is non-nil
+    /// exactly when `MetalView.Coordinator`'s hit-test found an existing
+    /// sketch point or dimension under this touch -- the only way this
+    /// fires at all while `toolMode == .none`, since raw touches are
+    /// otherwise only routed here while a draw tool is armed.
+    func sketchTouchBegan(_ point: Point2, grabbedTarget: SketchGrabTarget?) {
+        switch grabbedTarget {
+        case .point(let pointID):
+            draggedPointID = pointID
+            dragStartPosition = activeSketchPointPositions[pointID]
+            didUnsnapCurrentDrag = false
+            return
+        case .dimension(let entityID):
+            draggedDimensionEntityID = entityID
+            return
+        case nil:
+            break
+        }
         guard activeSketch != nil, toolMode != .none else { return }
         strokeStart = point
         updateLivePreview(current: point)
     }
 
     func sketchTouchMoved(_ point: Point2) {
+        if let draggedDimensionEntityID {
+            updateDimensionPlacement(for: draggedDimensionEntityID, towardTouch: point)
+            return
+        }
+        if let draggedPointID {
+            if !didUnsnapCurrentDrag, let dragStartPosition,
+               dragStartPosition.distance(to: point) > Self.unsnapDragThreshold {
+                didUnsnapCurrentDrag = true
+                if var sketch = activeSketch {
+                    removeCoincidentConstraints(for: draggedPointID, in: &sketch)
+                    activeSketch = sketch
+                }
+            }
+            snapCandidatePointID = nearestOtherSolvedPoint(to: point, excluding: draggedPointID, within: SketchInference.defaultSnapRadius)
+            updateDragPreviewGeometry(draggedPointID: draggedPointID, previewPosition: point)
+            return
+        }
         guard strokeStart != nil else { return }
         updateLivePreview(current: point)
+    }
+
+    /// Repositions a line entity's dimension by resolving the touch into the
+    /// line's own frame (ROADMAP.md Phase 5g, widened Phase 5i): the
+    /// perpendicular component moves the whole annotation off the geometry,
+    /// the along-the-line component slides the number between the two
+    /// arrowheads. The along component is clamped to the segment so the
+    /// number can never be flung outside the dimension it belongs to. No
+    /// solver involvement (dimension position doesn't affect geometry), so
+    /// this can run every `touchMoved` frame at zero cost, unlike
+    /// point-dragging's cheap-preview/real-solve split.
+    private func updateDimensionPlacement(for entityID: SketchEntityID, towardTouch point: Point2) {
+        guard let sketch = activeSketch, let solved = solvedSketch,
+              case .line(let p1, let p2) = sketch.entities[entityID],
+              let a = solved.points[p1], let b = solved.points[p2] else { return }
+        let dx = b.x - a.x, dy = b.y - a.y
+        let lengthSquared = dx * dx + dy * dy
+        let len = lengthSquared.squareRoot()
+        guard len > 1e-6 else { return }
+        let ux = dx / len, uy = dy / len
+        let nx = -uy, ny = ux
+        let toTouchX = point.x - a.x, toTouchY = point.y - a.y
+        dimensionPlacements[entityID] = DimensionPlacement(
+            perpendicular: toTouchX * nx + toTouchY * ny,
+            alongFraction: min(1, max(0, (toTouchX * ux + toTouchY * uy) / len)))
+        updateSketchRenderGeometry()
     }
 
     /// A touch that barely moved is a tap, not a drag -- Phase 5 repurposes
@@ -609,6 +1082,21 @@ final class AppModel: ObservableObject {
     /// `start.distance(to: end) > 1e-6` guard) into "select the nearest
     /// existing entity for dimensioning" instead of drawing a new one.
     func sketchTouchEnded(_ point: Point2) {
+        if draggedDimensionEntityID != nil {
+            // Nothing left to commit -- `updateDimensionPlacement` already
+            // wrote the live value on every move.
+            draggedDimensionEntityID = nil
+            return
+        }
+        if let draggedPointID {
+            commitPointDrag(draggedPointID: draggedPointID, finalPosition: point)
+            self.draggedPointID = nil
+            dragStartPosition = nil
+            snapCandidatePointID = nil
+            sketchSnapHighlight = nil
+            return
+        }
+
         defer { strokeStart = nil }
         guard let strokeStart, var sketch = activeSketch, toolMode != .none else { return }
 
@@ -618,14 +1106,112 @@ final class AppModel: ObservableObject {
             return
         }
 
-        commitEntity(into: &sketch, start: strokeStart, end: point)
+        let committed = commitEntity(into: &sketch, start: strokeStart, end: point)
         activeSketch = sketch
         resolveActiveSketch()
+        // ROADMAP.md Phase 5c: one-shot tools -- drawing a shape returns to
+        // Select automatically instead of staying armed to draw another.
+        if committed {
+            toolMode = .none
+        }
     }
 
     func sketchTouchCancelled() {
         strokeStart = nil
+        if draggedDimensionEntityID != nil {
+            draggedDimensionEntityID = nil
+            updateSketchRenderGeometry()
+            return
+        }
+        if draggedPointID != nil {
+            draggedPointID = nil
+            dragStartPosition = nil
+            snapCandidatePointID = nil
+            sketchSnapHighlight = nil
+            updateSketchRenderGeometry() // restore the last real (solved) geometry, discarding the drag preview
+            return
+        }
         updateSketchRenderGeometry()
+    }
+
+    private func updateSnapHighlight() {
+        guard let snapCandidatePointID, let position = solvedSketch?.points[snapCandidatePointID],
+              let datum = sketchDatum else {
+            sketchSnapHighlight = nil
+            return
+        }
+        sketchSnapHighlight = Self.circlePolyline(center: position, radius: 3).map { local in
+            let world = datum.worldPoint(from: local)
+            return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
+        }
+    }
+
+    /// Nearest *other* solved point within `radius` -- shared by the live
+    /// snap highlight (`sketchTouchMoved`) and the actual snap-on-release
+    /// decision (`commitPointDrag`), both against the same rendered
+    /// (solved) positions the user is actually looking at.
+    private func nearestOtherSolvedPoint(to position: Point2, excluding pointID: SketchPointID, within radius: Double) -> SketchPointID? {
+        guard let solvedSketch else { return nil }
+        var best: (id: SketchPointID, distance: Double)?
+        for (id, p) in solvedSketch.points where id != pointID {
+            let d = position.distance(to: p)
+            if d <= radius, best == nil || d < best!.distance {
+                best = (id, d)
+            }
+        }
+        return best?.id
+    }
+
+    /// Removes every `.coincident` constraint referencing `pointID` (as
+    /// either side) -- the actual "unsnap" (ROADMAP.md Phase 5e). A
+    /// structurally-shared point (e.g. a rectangle corner, one point ID
+    /// referenced by two entities' endpoint fields directly) has no such
+    /// constraint and is untouched by this -- dragging it just moves the
+    /// joint, same as before this phase.
+    private func removeCoincidentConstraints(for pointID: SketchPointID, in sketch: inout Sketch) {
+        let toRemove = sketch.constraints.filter { _, constraint in
+            guard case .coincident(let a, let b) = constraint else { return false }
+            return a == .point(pointID) || b == .point(pointID)
+        }.map(\.key)
+        for id in toRemove {
+            sketch.constraints.removeValue(forKey: id)
+        }
+    }
+
+    /// Cheap, solve-free live preview while dragging an existing point --
+    /// same "preview during the gesture, real solve only after" shape as
+    /// `updateLivePreview` uses for drawing a brand-new entity. Copies the
+    /// last real `solvedSketch` (mutating a copy needs no new `CadKernel`
+    /// initializer -- `SolvedSketch.points` is already a mutable `var`)
+    /// with just the dragged point's position overridden, and feeds that
+    /// straight through the existing `committedPolylines`.
+    private func updateDragPreviewGeometry(draggedPointID: SketchPointID, previewPosition: Point2) {
+        guard let sketch = activeSketch, let datum = sketchDatum, var previewSolved = solvedSketch else { return }
+        previewSolved.points[draggedPointID] = previewPosition
+        let localPolylines = Self.committedPolylines(sketch: sketch, solved: previewSolved)
+        sketchPolylines = localPolylines.map { polyline in
+            polyline.map { local in
+                let world = datum.worldPoint(from: local)
+                return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
+            }
+        }
+    }
+
+    /// Commits a point drag on release: writes the final position, snaps
+    /// (adds a `.coincident` constraint, same idiom `SketchInference`
+    /// already uses for snap-while-drawing) if another point is within
+    /// range, then runs the real solve -- this is where a snapped
+    /// connection actually pulls into place, and where a dragged rectangle
+    /// corner's horizontal/vertical constraints reconcile the drag into
+    /// whatever's still geometrically valid.
+    private func commitPointDrag(draggedPointID: SketchPointID, finalPosition: Point2) {
+        guard var sketch = activeSketch else { return }
+        sketch.points[draggedPointID] = finalPosition
+        if let targetID = nearestOtherSolvedPoint(to: finalPosition, excluding: draggedPointID, within: SketchInference.defaultSnapRadius) {
+            sketch.addConstraint(.coincident(.point(draggedPointID), .point(targetID)))
+        }
+        activeSketch = sketch
+        resolveActiveSketch()
     }
 
     /// SS5.1 entities from a single start->end drag. Line/circle also run
@@ -635,13 +1221,18 @@ final class AppModel: ObservableObject {
     /// ROADMAP.md's Phase 4 follow-ups). Rectangle already gets its own
     /// horizontal/vertical constraints from `SketchConstructionHelpers`, so
     /// it doesn't run inference separately.
-    private func commitEntity(into sketch: inout Sketch, start: Point2, end: Point2) {
+    /// Returns whether an entity was actually added -- lets `sketchTouchEnded`
+    /// (ROADMAP.md Phase 5c: one-shot tools) only auto-deselect back to
+    /// Select on a real commit, not a degenerate drag (near-zero length/
+    /// radius) that silently no-ops below.
+    @discardableResult
+    private func commitEntity(into sketch: inout Sketch, start: Point2, end: Point2) -> Bool {
         switch toolMode {
         case .none:
-            return
+            return false
 
         case .line:
-            guard start.distance(to: end) > 1e-6 else { return }
+            guard start.distance(to: end) > 1e-6 else { return false }
             let p1 = sketch.addPoint(start)
             let p2 = sketch.addPoint(end)
             let entity = SketchEntity.line(p1: p1, p2: p2)
@@ -649,23 +1240,26 @@ final class AppModel: ObservableObject {
             for hint in SketchInference.inferConstraints(for: entity, newEntityID: entityID, in: sketch) {
                 sketch.addConstraint(hint.constraint)
             }
+            return true
 
         case .rectangle:
             let width = abs(end.x - start.x)
             let height = abs(end.y - start.y)
-            guard width > 1e-6, height > 1e-6 else { return }
+            guard width > 1e-6, height > 1e-6 else { return false }
             let corner = Point2(x: min(start.x, end.x), y: min(start.y, end.y))
             SketchConstructionHelpers.rectangle(in: &sketch, corner: corner, width: width, height: height)
+            return true
 
         case .circle:
             let radius = start.distance(to: end)
-            guard radius > 1e-6 else { return }
+            guard radius > 1e-6 else { return false }
             let center = sketch.addPoint(start)
             let entity = SketchEntity.circle(center: center, radius: radius)
             let entityID = sketch.addEntity(entity)
             for hint in SketchInference.inferConstraints(for: entity, newEntityID: entityID, in: sketch) {
                 sketch.addConstraint(hint.constraint)
             }
+            return true
         }
     }
 
@@ -712,7 +1306,24 @@ final class AppModel: ObservableObject {
         }
 
         selectedSketchEntity = best?.id
-        guard let id = best?.id, let entity = sketch.entities[id] else { return }
+        guard let id = best?.id else { return }
+        seedDimensionValue(for: id)
+    }
+
+    /// Selects a sketch entity by ID directly -- the label-overlay tap path
+    /// (ROADMAP.md Phase 5b: every entity's current dimension is now shown
+    /// as an always-visible, directly-tappable on-screen label) shares this
+    /// with `selectNearestEntity`'s geometric-tap fallback rather than
+    /// duplicating the dimension-seeding logic.
+    func selectSketchEntity(_ id: SketchEntityID) {
+        guard activeSketch?.entities[id] != nil else { return }
+        selectedSketchEntity = id
+        seedDimensionValue(for: id)
+    }
+
+    private func seedDimensionValue(for id: SketchEntityID) {
+        guard let sketch = activeSketch, let entity = sketch.entities[id] else { return }
+        func position(_ id: SketchPointID) -> Point2? { solvedSketch?.points[id] ?? sketch.points[id] }
         switch entity {
         case .line(let p1, let p2):
             if let a = position(p1), let b = position(p2) { dimensionValue = a.distance(to: b) }
@@ -793,6 +1404,10 @@ final class AppModel: ObservableObject {
     private func updateSketchRenderGeometry(previewPolyline: [Point2]? = nil) {
         guard let sketch = activeSketch, let datum = sketchDatum else {
             sketchPolylines = []
+            sketchDimensionLabels = []
+            sketchDimensionLines = []
+            clearRegionSelection()
+            regionCount = 0
             return
         }
         var localPolylines: [[Point2]] = []
@@ -803,6 +1418,298 @@ final class AppModel: ObservableObject {
             localPolylines.append(previewPolyline)
         }
         sketchPolylines = localPolylines.map { polyline in
+            polyline.map { local in
+                let world = datum.worldPoint(from: local)
+                return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
+            }
+        }
+
+        if let solvedSketch {
+            let suppressed = Self.suppressedParallelDuplicateLines(sketch: sketch, solved: solvedSketch)
+            sketchDimensionLabels = Self.dimensionLabels(sketch: sketch, solved: solvedSketch, datum: datum, suppressing: suppressed, placements: dimensionPlacements)
+            sketchDimensionLines = Self.dimensionLines(sketch: sketch, solved: solvedSketch, datum: datum, suppressing: suppressed, placements: dimensionPlacements)
+            refreshRegions(sketch: sketch, solved: solvedSketch, datum: datum)
+        } else {
+            sketchDimensionLabels = []
+            sketchDimensionLines = []
+            clearRegionSelection()
+            regionCount = 0
+        }
+    }
+
+    /// Recomputes how many closed regions the sketch has, and re-resolves
+    /// the current selection against them (ROADMAP.md Phase 6a). Re-resolving
+    /// every time is what keeps the highlight glued to the geometry while
+    /// the user drags a corner or retypes a dimension -- and drops the
+    /// selection the moment its seed point stops being inside anything,
+    /// which correctly re-ghosts the Extrude tool rather than leaving it
+    /// armed over a region that no longer exists.
+    private func refreshRegions(sketch: Sketch, solved: SolvedSketch, datum: Datum) {
+        let regions = (try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)) ?? []
+        regionCount = regions.count
+
+        guard let selectedRegion,
+              let match = regions.first(where: {
+                  SketchProfileBuilder.contains(point: selectedRegion.seedPoint, region: $0)
+              })
+        else {
+            clearRegionSelection()
+            return
+        }
+        selectedRegionOutline = Self.worldOutline(of: match, datum: datum)
+    }
+
+    /// A plain tap on the sketch plane while in Select mode (ROADMAP.md
+    /// Phase 6a) -- routed from `MetalView.Coordinator.handleTap`, which is
+    /// the only tap path that survives Select mode (the raw-touch stream
+    /// only claims a touch there when it lands on something grabbable).
+    /// Tapping inside a closed region selects it; tapping anywhere else
+    /// clears the selection.
+    func sketchTapped(_ point: Point2) {
+        guard activeSketch != nil, toolMode == .none else { return }
+        selectRegion(containing: point)
+    }
+
+    /// Selects the region containing `point` (a sketch-plane tap), or clears
+    /// the selection if the tap landed outside every region -- tapping empty
+    /// space to deselect is the same gesture users expect everywhere else.
+    /// The stored reference is the *tap point itself* rather than, say, the
+    /// region's centroid: it's already known to be inside, it survives the
+    /// region being reshaped around it, and it needs no recomputation.
+    private func selectRegion(containing point: Point2) {
+        guard let sketch = activeSketch, let solved = solvedSketch, let datum = sketchDatum,
+              let regions = try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved),
+              let match = regions.first(where: { SketchProfileBuilder.contains(point: point, region: $0) })
+        else {
+            clearRegionSelection()
+            return
+        }
+        selectedRegion = SketchRegionRef(seedPoint: point)
+        selectedRegionOutline = Self.worldOutline(of: match, datum: datum)
+        selectedSketchEntity = nil // a region and an entity are different selections
+    }
+
+    private func clearRegionSelection() {
+        selectedRegion = nil
+        selectedRegionOutline = nil
+    }
+
+    /// A region's boundary as a closed world-space polyline for the
+    /// selection highlight -- the same flattening the kernel's own
+    /// point-in-region test uses, so what's highlighted is exactly what a
+    /// tap would hit.
+    private static func worldOutline(of region: [ProfileSegment], datum: Datum) -> [SIMD3<Float>]? {
+        var local = SketchProfileBuilder.flattened(region)
+        guard local.count >= 3 else { return nil }
+        if let first = local.first, let last = local.last, first.distance(to: last) > 1e-9 {
+            local.append(first)
+        }
+        return local.map { point in
+            let world = datum.worldPoint(from: point)
+            return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
+        }
+    }
+
+    /// Which line entities to hide from dimension display because a
+    /// parallel, equal-length twin already shows it (ROADMAP.md Phase 5d).
+    /// A rectangle's opposite sides come out equal purely from
+    /// `SketchConstructionHelpers.rectangle`'s shared corners + horizontal/
+    /// vertical constraints -- there's no separate "equal length"
+    /// constraint doing it -- so showing a dimension on both is always
+    /// redundant; editing either still moves both, unaffected by this
+    /// (display-only). Groups lines by (rounded length, canonical
+    /// direction -- sign-normalized so a line and its reverse-wound twin
+    /// still match); within a group of 2+, keeps only one (stable but
+    /// arbitrary tie-break) visible.
+    private static func suppressedParallelDuplicateLines(sketch: Sketch, solved: SolvedSketch) -> Set<SketchEntityID> {
+        struct Key: Hashable {
+            let length: Int // rounded to 0.01mm
+            let dx: Int // rounded direction components (x1000), sign-canonicalized
+            let dy: Int
+        }
+        var groups: [Key: [SketchEntityID]] = [:]
+        for (id, entity) in sketch.entities {
+            guard case .line(let p1, let p2) = entity,
+                  let a = solved.points[p1], let b = solved.points[p2] else { continue }
+            let dx = b.x - a.x, dy = b.y - a.y
+            let length = (dx * dx + dy * dy).squareRoot()
+            guard length > 1e-6 else { continue }
+            var ux = dx / length, uy = dy / length
+            if ux < -1e-9 || (abs(ux) < 1e-9 && uy < 0) {
+                ux = -ux; uy = -uy
+            }
+            let key = Key(length: Int((length * 100).rounded()), dx: Int((ux * 1000).rounded()), dy: Int((uy * 1000).rounded()))
+            groups[key, default: []].append(id)
+        }
+        var suppressed: Set<SketchEntityID> = []
+        for (_, ids) in groups where ids.count > 1 {
+            let sorted = ids.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+            suppressed.formUnion(sorted.dropFirst())
+        }
+        return suppressed
+    }
+
+    /// Always-visible length/radius labels for every committed entity --
+    /// ROADMAP.md Phase 5b's fix for "how do I select a line to edit its
+    /// dimension": rather than requiring a precise, unmarked geometric tap
+    /// (`selectNearestEntity`), every entity's current value is shown
+    /// on-screen (via `Renderer.project`, in `ContentView`) and directly
+    /// tappable (`selectSketchEntity`). A line's label sits *on its own
+    /// dimension line* -- at `alongFraction` between the two arrowheads
+    /// (0.5, the midpoint, until dragged: Phase 5i) on the line offset
+    /// perpendicular by `perpendicular` (0, inline with the entity itself,
+    /// until dragged: Phase 5g) -- see `dimensionLines`' doc comment for why
+    /// an offset is safe now when a Phase 5c/5d *auto-computed* one wasn't.
+    /// `suppressing` (see `suppressedParallelDuplicateLines`) skips a
+    /// redundant twin -- a rectangle's opposite sides are always equal by
+    /// construction, so there's no need to show both.
+    private static func dimensionLabels(
+        sketch: Sketch, solved: SolvedSketch, datum: Datum,
+        suppressing: Set<SketchEntityID>, placements: [SketchEntityID: DimensionPlacement]
+    ) -> [SketchDimensionLabel] {
+        var labels: [SketchDimensionLabel] = []
+        for (id, entity) in sketch.entities {
+            guard !suppressing.contains(id) else { continue }
+            let localPosition: Point2
+            let text: String
+            switch entity {
+            case .line(let p1, let p2):
+                guard let a = solved.points[p1], let b = solved.points[p2] else { continue }
+                let placement = placements[id] ?? .inline
+                let (lineA, lineB) = lineOffsetEndpoints(a: a, b: b, offset: placement.perpendicular) ?? (a, b)
+                localPosition = Point2(
+                    x: lineA.x + (lineB.x - lineA.x) * placement.alongFraction,
+                    y: lineA.y + (lineB.y - lineA.y) * placement.alongFraction)
+                text = String(format: "%.1f", a.distance(to: b))
+            case .circle(let center, _):
+                guard let c = solved.points[center], let r = solved.radii[id] else { continue }
+                localPosition = Point2(x: c.x + r, y: c.y)
+                text = String(format: "R%.1f", r)
+            case .arc(let center, _, _, _):
+                guard let c = solved.points[center], let r = solved.radii[id] else { continue }
+                localPosition = Point2(x: c.x + r, y: c.y)
+                text = String(format: "R%.1f", r)
+            }
+            let world = datum.worldPoint(from: localPosition)
+            labels.append(SketchDimensionLabel(
+                id: id, text: text,
+                worldPosition: SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))))
+        }
+        return labels
+    }
+
+    /// Two short segments forming an arrowhead chevron with its point at
+    /// `tip`, pointing along `direction` (a unit vector) -- e.g. `<` is
+    /// `arrowheadSegments(at: someTip, pointingAlong: (-1, 0))`.
+    private static func arrowheadSegments(at tip: Point2, pointingAlong direction: (x: Double, y: Double)) -> [[Point2]] {
+        func rotate(_ v: (x: Double, y: Double), by angle: Double) -> (x: Double, y: Double) {
+            let c = cos(angle), s = sin(angle)
+            return (v.x * c - v.y * s, v.x * s + v.y * c)
+        }
+        let back = (x: -direction.x, y: -direction.y)
+        let c1 = rotate(back, by: arrowHalfAngleRadians)
+        let c2 = rotate(back, by: -arrowHalfAngleRadians)
+        let p1 = Point2(x: tip.x + c1.x * arrowLength, y: tip.y + c1.y * arrowLength)
+        let p2 = Point2(x: tip.x + c2.x * arrowLength, y: tip.y + c2.y * arrowLength)
+        return [[tip, p1], [tip, p2]]
+    }
+
+    /// `a`/`b` offset perpendicular to the line by `offset` (signed, mm) --
+    /// shared by `dimensionLabels`/`dimensionLines` (drawing) and
+    /// `AppModel.activeDimensionLinePositions` (hit-testing), so both agree
+    /// on exactly where a dimension currently renders. `nil` for a
+    /// degenerate (near-zero-length) line.
+    private static func lineOffsetEndpoints(a: Point2, b: Point2, offset: Double) -> (Point2, Point2)? {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let len = (dx * dx + dy * dy).squareRoot()
+        guard len > 1e-6 else { return nil }
+        let ux = dx / len, uy = dy / len
+        let nx = -uy, ny = ux
+        return (
+            Point2(x: a.x + nx * offset, y: a.y + ny * offset),
+            Point2(x: b.x + nx * offset, y: b.y + ny * offset)
+        )
+    }
+
+    /// Real CAD-style dimension annotations (ROADMAP.md Phase 5d, offset
+    /// dragging added Phase 5g, terminator bars Phase 5i) -- a perpendicular
+    /// `|` bar closing each end and an outward-facing arrowhead inside it,
+    /// i.e. `|<------12.0------>|`. **Inline with the line by default, not an
+    /// automatic perpendicular offset**: Phase 5c originally offset the
+    /// dimension line to the side (standard drafting style) *automatically*,
+    /// but on any closed loop built from consistently-wound connected lines
+    /// (e.g. every rectangle from `SketchConstructionHelpers.rectangle`), a
+    /// single fixed perpendicular direction offset *every* side toward the
+    /// same side consistently -- which, for a closed loop, means toward the
+    /// interior on some sides and away on others, visibly crossing the
+    /// shape. Phase 5d's fix was to stop auto-offsetting at all; Phase 5g
+    /// reintroduces an offset, but only ever a user-chosen one (`placements`,
+    /// dragged via `updateDimensionPlacement`), which has no "which direction
+    /// is wrong" failure mode since the user picked it. For a circle/arc, a
+    /// radial line from center to the labeled edge point plus one outward
+    /// arrowhead -- always inline, unaffected by `placements` (Phase 5g's
+    /// explicit scope trim: only line dimensions are draggable). `suppressing`:
+    /// see `dimensionLabels`' doc comment -- kept in sync so a hidden label
+    /// never leaves an orphaned dimension line behind.
+    private static func dimensionLines(
+        sketch: Sketch, solved: SolvedSketch, datum: Datum,
+        suppressing: Set<SketchEntityID>, placements: [SketchEntityID: DimensionPlacement]
+    ) -> [[SIMD3<Float>]] {
+        var localPolylines: [[Point2]] = []
+
+        for (id, entity) in sketch.entities {
+            guard !suppressing.contains(id) else { continue }
+            switch entity {
+            case .line(let p1, let p2):
+                guard let a = solved.points[p1], let b = solved.points[p2] else { continue }
+                let dx = b.x - a.x, dy = b.y - a.y
+                let len = (dx * dx + dy * dy).squareRoot()
+                guard len > 1e-6 else { continue }
+                let ux = dx / len, uy = dy / len
+                let nx = -uy, ny = ux
+
+                /// The `|` terminator bar closing one end of the dimension
+                /// line: perpendicular to the line, centred on `end`.
+                func tick(at end: Point2) -> [Point2] {
+                    [
+                        Point2(x: end.x - nx * dimensionTickHalfLength, y: end.y - ny * dimensionTickHalfLength),
+                        Point2(x: end.x + nx * dimensionTickHalfLength, y: end.y + ny * dimensionTickHalfLength),
+                    ]
+                }
+
+                let placement = placements[id] ?? .inline
+                if placement.perpendicular == 0 {
+                    localPolylines.append([a, b])
+                    localPolylines.append(tick(at: a))
+                    localPolylines.append(tick(at: b))
+                    localPolylines += arrowheadSegments(at: a, pointingAlong: (-ux, -uy))
+                    localPolylines += arrowheadSegments(at: b, pointingAlong: (ux, uy))
+                } else if let (offA, offB) = lineOffsetEndpoints(a: a, b: b, offset: placement.perpendicular) {
+                    // Extension lines out from the geometry to the offset
+                    // dimension line -- these already read as the `|` at each
+                    // end, so no separate tick is drawn in this case.
+                    localPolylines.append([a, offA])
+                    localPolylines.append([b, offB])
+                    localPolylines.append([offA, offB])
+                    localPolylines += arrowheadSegments(at: offA, pointingAlong: (-ux, -uy))
+                    localPolylines += arrowheadSegments(at: offB, pointingAlong: (ux, uy))
+                }
+
+            case .circle(let center, _):
+                guard let c = solved.points[center], let r = solved.radii[id] else { continue }
+                let edge = Point2(x: c.x + r, y: c.y)
+                localPolylines.append([c, edge])
+                localPolylines += arrowheadSegments(at: edge, pointingAlong: (1, 0))
+
+            case .arc(let center, _, _, _):
+                guard let c = solved.points[center], let r = solved.radii[id] else { continue }
+                let edge = Point2(x: c.x + r, y: c.y)
+                localPolylines.append([c, edge])
+                localPolylines += arrowheadSegments(at: edge, pointingAlong: (1, 0))
+            }
+        }
+
+        return localPolylines.map { polyline in
             polyline.map { local in
                 let world = datum.worldPoint(from: local)
                 return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
@@ -856,7 +1763,14 @@ final class AppModel: ObservableObject {
             selectionLabel = "Face \(index)"
         case .edge(let index):
             selectionLabel = "Edge \(index)"
-            if edgeSelectionMode == .tapToSelect, !isPreviewingStagedBody,
+            // Only the tip's own edges are fillet/chamfer targets: a staged
+            // body is drawn alongside it (ROADMAP.md Phase 6a) but isn't
+            // what a fillet would be applied to, and its edge indices are
+            // shifted above `pickableEdgeIndexLimit` precisely so a tap on
+            // one can be told apart here rather than silently filleting the
+            // wrong solid.
+            if edgeSelectionMode == .tapToSelect, previewingStagedBodyID == nil,
+               index < pickableEdgeIndexLimit,
                let polyline = edges?.polylines.first(where: { $0.edgeIndex == index }) {
                 pickedEdgePoint = Self.midpoint(of: polyline)
             }
