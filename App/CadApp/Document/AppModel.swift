@@ -674,7 +674,14 @@ final class AppModel: ObservableObject {
             .compactMap { id in sketches[id].map { FinishedSketch(sketchID: id, entityCount: $0.entities.count) } }
     }
 
+    /// Bumped on every evaluation request. An evaluation or tessellation
+    /// that finishes after a newer request has started is stale -- applying
+    /// it would repaint geometry the document no longer contains (Clear, or
+    /// deleting the last feature, while a tessellation was in flight).
+    private var displayGeneration = 0
+
     private func evaluateAndAutosave() {
+        displayGeneration &+= 1
         let doc = history.current
         Self.autosave(doc)
 
@@ -687,6 +694,13 @@ final class AppModel: ObservableObject {
         let displayIDs = (features.last.map { [$0.nodeID] } ?? []) + stagedBodies.map(\.nodeID)
         guard !displayIDs.isEmpty else {
             currentShape = nil
+            // Without these, the next camera move's adaptive re-tessellation
+            // (`updateAdaptiveTessellation`) re-draws the old bodies from
+            // `displayedShapes`, and face picks still resolve against them.
+            displayedShapes = []
+            evaluatedShapes = [:]
+            pickableEdgeIndexLimit = 0
+            pickableFaceIndexLimit = 0
             mesh = nil
             edges = nil
             evaluationErrors = [:]
@@ -714,8 +728,11 @@ final class AppModel: ObservableObject {
         // Evaluation runs off the main thread (SS4.6) via actor isolation;
         // the last-good mesh stays on screen (SS8.1) until this lands.
         let evaluator = evaluator
+        displayGeneration &+= 1
+        let generation = displayGeneration
         Task {
             let result = await evaluator.evaluate(doc)
+            guard generation == self.displayGeneration else { return } // superseded
             self.evaluationErrors = result.shapes.compactMapValues {
                 if case .failure(let error) = $0 { return "\(error)" }
                 return nil
@@ -764,6 +781,7 @@ final class AppModel: ObservableObject {
     private func retessellate(_ shapes: [Shape], deflection: Double) {
         guard !isRetessellating else { return }
         isRetessellating = true
+        let generation = displayGeneration
         Task.detached(priority: .userInitiated) {
             let tessellated = shapes.compactMap { shape -> (Mesh, EdgePolylines)? in
                 guard let mesh = try? shape.tessellated(deflection: deflection),
@@ -773,6 +791,15 @@ final class AppModel: ObservableObject {
             let merged = Self.merged(tessellated)
             await MainActor.run {
                 self.isRetessellating = false
+                guard generation == self.displayGeneration else {
+                    // Stale: the document changed while this ran. Drop it, and
+                    // redo the current shapes -- a request made meanwhile was
+                    // turned away by `isRetessellating`.
+                    if !self.displayedShapes.isEmpty {
+                        self.retessellate(self.displayedShapes, deflection: self.currentDeflection)
+                    }
+                    return
+                }
                 guard let merged else { return }
                 self.mesh = merged.mesh
                 self.edges = merged.edges

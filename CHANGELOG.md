@@ -25,6 +25,21 @@ ghosted.
   (`discardUnfinishedSketch`, via `scenePhase`). Finished profiles and the
   document are autosaved and untouched.
 
+- **Clearing the document (or deleting the last feature) left the old bodies
+  to come back.** The empty-document path cleared `mesh`/`edges` but not
+  `displayedShapes`, so the next camera move's adaptive re-tessellation
+  redrew them; an in-flight tessellation could also land after the clear.
+  Fixed by emptying the display state on an empty document and a
+  `displayGeneration` counter that drops stale evaluation/tessellation
+  results. Reproduced on the simulator with a temporary self-test (add box,
+  clear, force re-tessellation): mesh came back with 0 features before the
+  fix, stayed empty after. The self-test was removed.
+
+### Added
+- Clear button (Document group): empties features, staged bodies and
+  profiles as one undo step, behind a confirmation. The document restores
+  from autosave on launch, so there was no way back to a blank canvas.
+
 ### Changed
 - `ContentView`: left tool rail (Sketch / Draw / Solid / Modify / Document
   groups) with every tool always visible and ghosted when unavailable; the
