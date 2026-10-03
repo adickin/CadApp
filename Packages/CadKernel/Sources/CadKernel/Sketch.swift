@@ -272,3 +272,75 @@ public enum SketchConstructionHelpers {
         return [bottom, right, top, left]
     }
 }
+
+// MARK: - Removal
+
+extension SketchEntity {
+    /// Every `Sketch.points` entry this entity is built on. An arc's start/end
+    /// are derived, not stored (see `SketchEntity.arc`), so only its centre.
+    public var pointIDs: [SketchPointID] {
+        switch self {
+        case .line(let p1, let p2): return [p1, p2]
+        case .circle(let center, _): return [center]
+        case .arc(let center, _, _, _): return [center]
+        }
+    }
+}
+
+extension SketchPointRef {
+    fileprivate var pointID: SketchPointID? {
+        if case .point(let id) = self { return id }
+        return nil
+    }
+
+    fileprivate var entityID: SketchEntityID? {
+        switch self {
+        case .point: return nil
+        case .arcStart(let id), .arcEnd(let id): return id
+        }
+    }
+}
+
+extension SketchConstraint {
+    /// Every entity this constraint constrains (including an arc named by an
+    /// `arcStart`/`arcEnd` point reference).
+    public var referencedEntityIDs: Set<SketchEntityID> {
+        switch self {
+        case .coincident(let a, let b), .distance(let a, let b, _):
+            return Set([a.entityID, b.entityID].compactMap { $0 })
+        case .horizontal(let e), .vertical(let e), .radius(let e, _):
+            return [e]
+        case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b),
+             .equalLength(let a, let b), .equalRadius(let a, let b), .angle(let a, let b, _):
+            return [a, b]
+        }
+    }
+
+    /// Every free point this constraint pins (only the point-to-point kinds).
+    public var referencedPointIDs: Set<SketchPointID> {
+        switch self {
+        case .coincident(let a, let b), .distance(let a, let b, _):
+            return Set([a.pointID, b.pointID].compactMap { $0 })
+        default:
+            return []
+        }
+    }
+}
+
+extension Sketch {
+    /// Deletes `ids` and everything that only existed for them: constraints
+    /// that mention a removed entity, then any point no remaining entity
+    /// uses, and constraints that mention *those*. A point still shared with
+    /// a surviving entity stays -- deleting one side of a rectangle leaves
+    /// its neighbours' corners where they were.
+    public mutating func removeEntities(_ ids: Set<SketchEntityID>) {
+        guard !ids.isEmpty else { return }
+        for id in ids { entities.removeValue(forKey: id) }
+        constraints = constraints.filter { $0.value.referencedEntityIDs.isDisjoint(with: ids) }
+
+        let used = Set(entities.values.flatMap(\.pointIDs))
+        let orphans = Set(points.keys).subtracting(used)
+        constraints = constraints.filter { $0.value.referencedPointIDs.isDisjoint(with: orphans) }
+        for id in orphans { points.removeValue(forKey: id) }
+    }
+}

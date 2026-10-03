@@ -33,7 +33,7 @@ struct ContentView: View {
                 sketchPolylines: model.sketchPolylines,
                 sketchDimensionLabels: model.sketchDimensionLabels,
                 sketchDimensionLines: model.sketchDimensionLines,
-                sketchSelectedRegionOutline: model.selectedRegionOutline,
+                sketchSelectedRegionOutline: model.selectedRegionOutline ?? model.selectedEntityOutline,
                 sketchSnapHighlight: model.sketchSnapHighlight,
                 activeSketchPointPositions: model.activeSketchPointPositions,
                 activeDimensionLinePositions: model.activeDimensionLinePositions,
@@ -46,6 +46,8 @@ struct ContentView: View {
                 onSketchTouchEnded: { model.sketchTouchEnded($0) },
                 onSketchTouchCancelled: { model.sketchTouchCancelled() },
                 onSketchTapped: { model.sketchTapped($0) },
+                onSketchScaleChanged: { model.sketchPlaneUnitsPerPoint = $0 },
+                selectionHitTest: { model.isPointOnSketchSelection($0, radius: $1) },
                 onLabelsProjected: { labelOverlay.labels = $0 },
                 unprojector: unprojector
             )
@@ -132,6 +134,8 @@ struct ContentView: View {
                                active: model.toolMode == .rectangle) { model.selectTool(.rectangle) }
                     RailButton(icon: "circle", title: "Circle", enabled: sketching,
                                active: model.toolMode == .circle) { model.selectTool(.circle) }
+                    RailButton(icon: "minus.circle", title: "Delete",
+                               enabled: sketching && model.hasSketchSelection) { model.deleteSketchSelection() }
                 }
                 railGroup("Solid") {
                     RailButton(icon: "arrow.up.to.line", title: "Extrude", enabled: sketching,
@@ -384,6 +388,19 @@ struct ContentView: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
+        if let selection = model.sketchSelectionDescription {
+            HStack {
+                Text("Selected: \(selection)")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button(role: .destructive) { model.deleteSketchSelection() } label: {
+                    Label("Delete", systemImage: "minus.circle")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+
         if let selected = model.selectedSketchEntity {
             HStack(alignment: .bottom) {
                 labeledField("Dimension", value: $model.dimensionValue)
@@ -432,10 +449,10 @@ struct ContentView: View {
 
     private static func toolHint(_ mode: ToolMode) -> String {
         switch mode {
-        case .none: return "Select: tap a face to pick it, drag a point or dimension to move it."
-        case .line: return "Line: drag from start to end."
-        case .rectangle: return "Rect: drag from one corner to the opposite."
-        case .circle: return "Circle: drag from the center outward."
+        case .none: return "Select: tap a line or shape to select it, then drag it to move or tap Delete. Drag a corner to reshape."
+        case .line: return "Line: drag from start to end. Ends snap to nearby points."
+        case .rectangle: return "Rect: drag from one corner to the opposite. Corners snap to nearby points."
+        case .circle: return "Circle: drag from the center outward. The center snaps to nearby points."
         }
     }
 

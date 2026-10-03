@@ -5,6 +5,53 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6d: Delete, move, and snap in sketches
+
+Adam: "when I draw a thing then select it there is no way to delete an item.
+Also for drawing lines, when you get close to another shape or line end it
+should snap to it. Also I need to be able to move selected objects."
+
+### Added
+- `Sketch.removeEntities(_:)` (CadKernel): deletes entities plus the
+  constraints that mention them, and any point nothing else uses (and
+  constraints on those). Points shared with a surviving entity stay. 5 tests.
+- Delete (rail + inspector) removes the selected line/circle, or every edge
+  of the selected closed shape.
+- Move: a one-finger drag that starts on the selection's body (selected
+  line/circle, or inside/on the edge of a selected shape) translates it.
+  Cheap preview during the drag, real solve on release. Snaps to geometry
+  that didn't move are removed (moving is how you detach), same rule as
+  pulling a snapped point apart in 5e. A single edge of a rectangle drags
+  its neighbours' shared corners with it.
+- Snap while drawing: line ends, rectangle corners and circle centres snap
+  to existing sketch points, with the snap ring showing live before you lift.
+  Rectangle corners that land on a point get a `.coincident` constraint.
+  A snapped line end drops the horizontal/vertical/parallel guess so it can't
+  push the snapped point off its spot.
+- Selected lines/circles are highlighted (same outline path as a selected shape).
+
+### Changed
+- Select-mode tap picks a line/circle first, then falls back to the shape it
+  is inside. Previously a tap could only select a shape (entities were
+  selectable only through their dimension label).
+- Snap, grab and tap radii are ~10-14 screen points at any zoom
+  (`MetalView` reports mm-per-point on every touch), instead of fixed 2-3mm,
+  which was a few pixels on a phone.
+
+### Verified / not
+- Drove the real `AppModel` with the same calls the touch layer makes
+  (temporary self-test, removed): snap of a line start 2mm off an endpoint,
+  tap-select + highlight, move, delete, rectangle select/move/delete,
+  rectangle corner snap, tap-empty deselect all behaved. Not exercised: the
+  actual touch routing (grab-vs-orbit decision, the zoom-scale measurement).
+- Still true: `SketchProfileBuilder.buildRegions` refuses to build any region
+  while the sketch contains a dangling/open entity, so with a stray line in
+  the sketch tapping inside a closed shape selects nothing. Delete is how to
+  clear the stray. Not changed here.
+- Snap is to points only, not onto the middle of an edge: there is no
+  point-on-line constraint, so an on-edge snap would look attached and
+  silently detach on the next edit.
+
 ## [Unreleased] — Phase 6c: Sketch reset fixes, left tool rail
 
 Adam, after testing 6b on device: closing the app mid-sketch didn't reset

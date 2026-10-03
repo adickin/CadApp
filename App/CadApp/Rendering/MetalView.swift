@@ -52,6 +52,13 @@ struct MetalView: UIViewRepresentable {
     /// A plain Select-mode tap on the sketch plane (ROADMAP.md Phase 6a) --
     /// drives region selection; see `Coordinator.handleTap`.
     var onSketchTapped: ((Point2) -> Void)?
+    /// How many sketch-plane mm one screen point covers, reported on every
+    /// sketch touch/tap so snap and hit radii stay finger-sized at any zoom.
+    var onSketchScaleChanged: ((Double) -> Void)?
+    /// Whether a sketch-plane point is on the current selection's body --
+    /// what lets a one-finger drag from the selection move it (instead of
+    /// orbiting). `radius` is the finger-sized hit distance in mm.
+    var selectionHitTest: ((Point2, Double) -> Bool)?
     var onLabelsProjected: (([Renderer.ProjectedLabel]) -> Void)?
     /// Written by `updateUIView` with a screen-to-sketch-plane unprojection
     /// query (ROADMAP.md Phase 5h) -- lets `ContentView`'s dimension-label
@@ -148,6 +155,8 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.onSketchTouchEnded = onSketchTouchEnded
         context.coordinator.onSketchTouchCancelled = onSketchTouchCancelled
         context.coordinator.onSketchTapped = onSketchTapped
+        context.coordinator.onSketchScaleChanged = onSketchScaleChanged
+        context.coordinator.selectionHitTest = selectionHitTest
         context.coordinator.renderer?.sketchDimensionLabels = sketchDimensionLabels
         context.coordinator.renderer?.onLabelsProjected = onLabelsProjected
 
@@ -194,6 +203,8 @@ struct MetalView: UIViewRepresentable {
         var onSketchTouchEnded: ((Point2) -> Void)?
         var onSketchTouchCancelled: (() -> Void)?
         var onSketchTapped: ((Point2) -> Void)?
+        var onSketchScaleChanged: ((Double) -> Void)?
+        var selectionHitTest: ((Point2, Double) -> Bool)?
 
         /// Selection made by a tap, kept displayed while a hover isn't
         /// active over something else -- hover shows a live preview
@@ -271,6 +282,7 @@ struct MetalView: UIViewRepresentable {
             // or dimension -- so region selection has to hang off it.
             if toolMode == .none, sketchDatum != nil, let metalView = self.view,
                let local = sketchPoint(at: gesture.location(in: metalView), in: metalView) {
+                reportScale(in: metalView)
                 onSketchTapped?(local)
             }
 
@@ -325,6 +337,20 @@ struct MetalView: UIViewRepresentable {
             return sketchPoint(at: location, in: view)
         }
 
+        /// Sketch-plane mm per screen point, measured by unprojecting two
+        /// points 20pt apart near the view centre.
+        private func planeUnitsPerPoint(in view: MTKView) -> Double? {
+            let c = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            guard let a = sketchPoint(at: c, in: view),
+                  let b = sketchPoint(at: CGPoint(x: c.x + 20, y: c.y), in: view) else { return nil }
+            let scale = a.distance(to: b) / 20
+            return scale > 0 ? scale : nil
+        }
+
+        private func reportScale(in view: MTKView) {
+            if let scale = planeUnitsPerPoint(in: view) { onSketchScaleChanged?(scale) }
+        }
+
         /// Shortest distance from `p` to the segment `a`-`b` -- mirrors the
         /// private helper of the same shape in `AppModel.swift`, not shared
         /// across the module boundary since it's this small.
@@ -348,11 +374,14 @@ struct MetalView: UIViewRepresentable {
         /// grab the dimension instead.
         func grabbableTarget(at location: CGPoint, in view: MTKView) -> SketchGrabTarget? {
             guard toolMode == .none, let local = sketchPoint(at: location, in: view) else { return nil }
+            // Finger-sized on screen (~12pt) at any zoom, never tighter than
+            // the old fixed radius.
+            let radius = max(AppModel.entitySelectionRadius, 12 * (planeUnitsPerPoint(in: view) ?? 0))
 
             var bestPoint: (id: SketchPointID, distance: Double)?
             for (id, position) in activeSketchPointPositions {
                 let d = local.distance(to: position)
-                if d <= AppModel.entitySelectionRadius, bestPoint == nil || d < bestPoint!.distance {
+                if d <= radius, bestPoint == nil || d < bestPoint!.distance {
                     bestPoint = (id, d)
                 }
             }
@@ -361,16 +390,22 @@ struct MetalView: UIViewRepresentable {
             var bestDimension: (id: SketchEntityID, distance: Double)?
             for (id, segment) in activeDimensionLinePositions {
                 let d = Self.distance(from: local, toSegment: segment.a, segment.b)
-                if d <= AppModel.entitySelectionRadius, bestDimension == nil || d < bestDimension!.distance {
+                if d <= radius, bestDimension == nil || d < bestDimension!.distance {
                     bestDimension = (id, d)
                 }
             }
-            return bestDimension.map { .dimension($0.id) }
+            if let bestDimension { return .dimension(bestDimension.id) }
+
+            // Last: the body of the current selection, so dragging a selected
+            // line / shape moves it. Points and dimensions above win ties.
+            if selectionHitTest?(local, radius) == true { return .selection }
+            return nil
         }
 
         func sketchTouchBegan(_ touch: UITouch, in view: MTKView) {
             guard let point = sketchPoint(at: touch.preciseLocation(in: view), in: view) else { return }
             let grabbedTarget = grabbableTarget(at: touch.preciseLocation(in: view), in: view)
+            reportScale(in: view)
             onSketchTouchBegan?(point, grabbedTarget)
             view.setNeedsDisplay()
         }
