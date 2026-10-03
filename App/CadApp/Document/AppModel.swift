@@ -188,6 +188,15 @@ final class AppModel: ObservableObject {
     @Published var newCylinderHeight: Double = 20
 
     @Published var sketchOpMode: SketchOpMode = .extrude
+
+    // MARK: - Editing an existing extrusion (ROADMAP.md Phase 6e)
+
+    /// The extrusion being edited: shows a drag arrow in the view and a
+    /// distance/direction editor in the inspector. May be a tip/staged body
+    /// or the cutter/joiner of a Join/Cut, which is otherwise hidden.
+    @Published var selectedExtrudeID: NodeID?
+    /// Typed-distance field's text value, seeded from the selected extrusion.
+    @Published var extrudeEditDistance: Double = 10
     @Published var extrudeDistance: Double = 10
     @Published var revolveAngle: Double = 360
     /// Which way an extrude leaves its sketch plane. Only ever `.positive`
@@ -613,6 +622,7 @@ final class AppModel: ObservableObject {
         sketches = [:]
         unconsumedSketchOrder = []
         dimensionPlacements = [:]
+        selectedExtrudeID = nil
         pickedEdgePoint = nil
         selectionLabel = nil
         clearFaceSelection()
@@ -952,7 +962,8 @@ final class AppModel: ObservableObject {
     /// allowed only one staged body at a time, so a second append replaced
     /// the first; ROADMAP.md Phase 6a appends instead, since extruding two
     /// sketch regions to two depths legitimately puts two bodies in flight.
-    private func appendAsTipOrStaged(_ operation: CadKernel.Operation) {
+    @discardableResult
+    private func appendAsTipOrStaged(_ operation: CadKernel.Operation) -> NodeID {
         let step = FeatureStep(nodeID: NodeID(), operation: operation)
         if features.isEmpty {
             features = [step]
@@ -960,6 +971,7 @@ final class AppModel: ObservableObject {
             stagedBodies.append(step)
         }
         reevaluate()
+        return step.nodeID
     }
 
     /// Only enabled (per `ContentView`) when a tip exists. Consumes that one
@@ -1322,7 +1334,8 @@ final class AppModel: ObservableObject {
         // With no tip to combine against there's nothing to join *to*, so it
         // falls back to a new body rather than failing silently.
         guard let booleanOp = extrudeResult.booleanOp, let tip = features.last else {
-            appendAsTipOrStaged(operation)
+            let id = appendAsTipOrStaged(operation)
+            if case .extrude = operation { selectExtrude(id) }
             return
         }
         let body = FeatureStep(nodeID: NodeID(), operation: operation)
@@ -1330,6 +1343,140 @@ final class AppModel: ObservableObject {
         features.append(FeatureStep(
             nodeID: NodeID(), operation: .boolean(op: booleanOp, target: tip.nodeID, tool: body.nodeID)))
         reevaluate()
+        if case .extrude = operation { selectExtrude(body.nodeID) }
+    }
+
+    // MARK: - Extrusion editing (ROADMAP.md Phase 6e)
+
+    /// Where an extrusion lives, for the list's label.
+    struct ExtrusionRow: Identifiable {
+        let step: FeatureStep
+        let role: String
+        var id: NodeID { step.nodeID }
+    }
+
+    /// Every extrusion in the document, including the ones a Join/Cut folded
+    /// into a boolean and hid -- they have no row in the feature timeline.
+    var extrusions: [ExtrusionRow] {
+        func rows(_ steps: [FeatureStep], _ role: String) -> [ExtrusionRow] {
+            steps.compactMap { step in
+                if case .extrude = step.operation { return ExtrusionRow(step: step, role: role) }
+                return nil
+            }
+        }
+        return rows(features, "Body") + rows(stagedBodies, "Staged") + rows(consumedBodies, "Join / Cut tool")
+    }
+
+    var selectedExtrude: FeatureStep? {
+        guard let selectedExtrudeID else { return nil }
+        return extrusions.first { $0.id == selectedExtrudeID }?.step
+    }
+
+    /// Whether the selected extrusion's sketch sits on a body face -- picks
+    /// the "Out/Into" vs "Up/Down" wording for its direction.
+    var selectedExtrudeIsOnFace: Bool {
+        guard let step = selectedExtrude, case .extrude(let sketchID, _, _, _) = step.operation,
+              let plane = sketches[sketchID]?.plane, case .face = plane else { return false }
+        return true
+    }
+
+    func selectExtrude(_ id: NodeID?) {
+        selectedExtrudeID = id
+        if let step = selectedExtrude, case .extrude(_, _, let distance, _) = step.operation {
+            extrudeEditDistance = distance
+        }
+    }
+
+    /// World-space anchor + unit axis of the selected extrusion's far end,
+    /// where the drag arrow sits. Derived from the same sketch plane the
+    /// evaluator extrudes from (local +Z of the datum, symmetric ending at
+    /// +distance/2), so the arrow is on the geometry it controls.
+    struct ExtrudeHandleGeometry: Equatable {
+        let anchor: SIMD3<Float>
+        let axis: SIMD3<Float>
+        let symmetric: Bool
+    }
+
+    var extrudeHandleGeometry: ExtrudeHandleGeometry? {
+        guard let step = selectedExtrude,
+              case .extrude(let sketchID, let region, let distance, let direction) = step.operation,
+              let sketch = sketches[sketchID],
+              let datum = try? SketchPlaneResolver.datum(
+                  for: sketch.plane, datums: BuiltInDatum.all,
+                  shapeForNode: { [evaluatedShapes] node in
+                      guard let shape = evaluatedShapes[node] else { throw EvaluationError.missingNode(node) }
+                      return shape
+                  })
+        else { return nil }
+
+        let local: Point2
+        if let seed = region?.seedPoint {
+            local = seed
+        } else if !sketch.points.isEmpty {
+            let all = sketch.points.values
+            local = Point2(x: all.map(\.x).reduce(0, +) / Double(all.count),
+                           y: all.map(\.y).reduce(0, +) / Double(all.count))
+        } else {
+            return nil
+        }
+        let sign: Double = direction == .negative ? -1 : 1
+        let reach = distance * (direction == .symmetric ? 0.5 : 1) * sign
+        let base = datum.worldPoint(from: local)
+        let normal = datum.normal
+        return ExtrudeHandleGeometry(
+            anchor: SIMD3<Float>(Float(base.x + normal.x * reach), Float(base.y + normal.y * reach), Float(base.z + normal.z * reach)),
+            axis: SIMD3<Float>(Float(normal.x * sign), Float(normal.y * sign), Float(normal.z * sign)),
+            symmetric: direction == .symmetric)
+    }
+
+    /// Changes the selected extrusion in place; false if it isn't an extrusion.
+    @discardableResult
+    private func mutateSelectedExtrude(_ change: (inout Double, inout ExtrudeDirection) -> Void) -> Bool {
+        guard let id = selectedExtrudeID else { return false }
+        func apply(_ steps: inout [FeatureStep]) -> Bool {
+            guard let i = steps.firstIndex(where: { $0.nodeID == id }),
+                  case .extrude(let sketch, let region, var distance, var direction) = steps[i].operation else { return false }
+            change(&distance, &direction)
+            steps[i].operation = .extrude(sketch: sketch, region: region, distance: distance, direction: direction)
+            return true
+        }
+        return apply(&features) || apply(&stagedBodies) || apply(&consumedBodies)
+    }
+
+    private static let minExtrudeDistance = 0.1
+
+    /// Typed distance -- one undo step.
+    func applyExtrudeDistance(_ distance: Double) {
+        guard distance.isFinite else { return }
+        let clamped = max(Self.minExtrudeDistance, distance)
+        guard mutateSelectedExtrude({ d, _ in d = clamped }) else { return }
+        extrudeEditDistance = clamped
+        reevaluate()
+    }
+
+    func setSelectedExtrudeDirection(_ direction: ExtrudeDirection) {
+        guard mutateSelectedExtrude({ _, dir in dir = direction }) else { return }
+        reevaluate()
+    }
+
+    /// Dragging the arrow: many live updates, one undo step (the history's
+    /// coalescing run), re-evaluated each frame without committing.
+    func beginExtrudeHandleDrag() {
+        history.beginCoalescing()
+    }
+
+    func updateExtrudeHandleDrag(distance: Double) {
+        let clamped = max(Self.minExtrudeDistance, distance)
+        guard mutateSelectedExtrude({ d, _ in d = clamped }) else { return }
+        extrudeEditDistance = clamped
+        history.update(document)
+        evaluateAndAutosave()
+    }
+
+    func endExtrudeHandleDrag() {
+        history.endCoalescing()
+        canUndo = history.canUndo
+        canRedo = history.canRedo
     }
 
     /// Starts a dimension drag from `ContentView`'s label overlay (ROADMAP.md

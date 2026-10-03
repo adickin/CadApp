@@ -60,6 +60,9 @@ struct MetalView: UIViewRepresentable {
     /// orbiting). `radius` is the finger-sized hit distance in mm.
     var selectionHitTest: ((Point2, Double) -> Bool)?
     var onLabelsProjected: (([Renderer.ProjectedLabel]) -> Void)?
+    /// The selected extrusion's drag arrow (ROADMAP.md Phase 6e).
+    var extrudeHandle: AppModel.ExtrudeHandleGeometry?
+    var onHandleProjected: ((Renderer.ProjectedHandle?) -> Void)?
     /// Written by `updateUIView` with a screen-to-sketch-plane unprojection
     /// query (ROADMAP.md Phase 5h) -- lets `ContentView`'s dimension-label
     /// drag gesture (a plain SwiftUI overlay, never a raw touch) reuse the
@@ -159,6 +162,8 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.selectionHitTest = selectionHitTest
         context.coordinator.renderer?.sketchDimensionLabels = sketchDimensionLabels
         context.coordinator.renderer?.onLabelsProjected = onLabelsProjected
+        context.coordinator.renderer?.extrudeHandle = extrudeHandle
+        context.coordinator.renderer?.onHandleProjected = onHandleProjected
 
         // SS7.6's one narrow branch point: which gesture drives which
         // camera method flips here, everything else about `Camera` is

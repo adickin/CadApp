@@ -5,6 +5,40 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6e: Edit an extrusion (drag arrow, typed distance), slide-away panels
+
+Adam: "When you extrude an item there needs to be an arrow I can drag to
+extrude it more, or select an extrusion and modify the extrude amount. The
+UI should be something I can slide in and out as well."
+
+### Added
+- Drag arrow at the far end of the selected extrusion. Anchored from the
+  same sketch plane the evaluator extrudes from (datum normal; symmetric ends
+  at +distance/2), projected each frame by `Renderer` like the dimension
+  labels. Finger travel along the arrow's on-screen direction becomes mm
+  using a scale frozen at drag start (the 5h runaway-drag lesson), rounded to
+  0.1, minimum 0.1mm. Symmetric extrusions change by twice the arrow's travel.
+- A drag is many live re-evaluations but one undo step
+  (`DocumentHistory` coalescing); typed edits and direction changes are one
+  step each.
+- "Extrusions" list in the inspector: every extrusion, including the
+  cutter/joiner a Join or Cut folds into its boolean (previously unreachable
+  after creation). Selecting one shows a distance field and direction picker.
+  A newly made extrusion is selected automatically.
+- Both side panels slide away: edge tab on the viewport, or a swipe toward the
+  panel's own edge. State is remembered (`@AppStorage`).
+
+### Verified / not
+- Drove `AppModel` through extrude, typed distance, an 8-frame drag, undo,
+  redo, direction change (temporary self-test, removed): arrow anchored at the
+  extrusion end (z = distance), drag undoes in one step, symmetric moves the
+  anchor to half. Simulator screenshot shows the arrow, label, editor and
+  tabs. Not exercised: the actual finger drag, the swipe-to-hide gesture, the
+  panel animation (the viewport resizes while it runs).
+- Only extrusions get an arrow; revolves, fillets, chamfers and primitives
+  don't. Selecting an extrusion is via the list or by making it, not by
+  tapping its body in the view.
+
 ## [Unreleased] — Phase 6d: Delete, move, and snap in sketches
 
 Adam: "when I draw a thing then select it there is no way to delete an item.

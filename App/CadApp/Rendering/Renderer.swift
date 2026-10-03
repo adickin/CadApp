@@ -159,6 +159,22 @@ final class Renderer: NSObject, MTKViewDelegate {
     var onLabelsProjected: (([ProjectedLabel]) -> Void)?
 
 
+    /// Where the extrude drag arrow sits on screen (ROADMAP.md Phase 6e):
+    /// the projected end of the extrusion, which way "more" points on screen
+    /// (unit vector), and how many screen points one mm of travel covers
+    /// along it -- what the drag converts finger movement to distance with.
+    struct ProjectedHandle: Equatable {
+        let screenPosition: CGPoint
+        let screenDirection: CGVector
+        let pointsPerMM: CGFloat
+    }
+
+    /// World-space anchor and unit axis of the selected extrusion's drag
+    /// handle; `nil` when nothing is selected.
+    var extrudeHandle: AppModel.ExtrudeHandleGeometry?
+    var onHandleProjected: ((ProjectedHandle?) -> Void)?
+    private var lastProjectedHandle: ProjectedHandle?
+
     struct ProjectedLabel: Identifiable {
         let id: SketchEntityID
         let text: String
@@ -713,6 +729,29 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
             onLabelsProjected?(projected)
+        }
+
+        // Same per-frame projection for the extrude arrow, published only
+        // when it actually moved (a camera that's sitting still shouldn't
+        // re-render SwiftUI sixty times a second).
+        if onHandleProjected != nil {
+            let viewSize = view.bounds.size
+            var projected: ProjectedHandle?
+            if let handle = extrudeHandle,
+               let a = project(handle.anchor, viewSize: viewSize),
+               let b = project(handle.anchor + handle.axis * 10, viewSize: viewSize) {
+                let dx = b.x - a.x, dy = b.y - a.y
+                let length = (dx * dx + dy * dy).squareRoot()
+                // Axis pointing at the camera: no meaningful screen direction,
+                // so fall back to dragging vertically at a fixed rate.
+                projected = length > 1
+                    ? ProjectedHandle(screenPosition: a, screenDirection: CGVector(dx: dx / length, dy: dy / length), pointsPerMM: length / 10)
+                    : ProjectedHandle(screenPosition: a, screenDirection: CGVector(dx: 0, dy: -1), pointsPerMM: 2)
+            }
+            if projected != lastProjectedHandle {
+                lastProjectedHandle = projected
+                onHandleProjected?(projected)
+            }
         }
     }
 }

@@ -14,6 +14,10 @@ struct ContentView: View {
     @State private var unprojector = SketchPlaneUnprojector()
     @State private var inspector: InspectorTool = .none
     @State private var confirmingClear = false
+    /// Either side panel can be slid away to give the model the whole screen.
+    @AppStorage("railVisible") private var railVisible = true
+    @AppStorage("inspectorVisible") private var inspectorVisible = true
+    @StateObject private var handleOverlay = ExtrudeHandleOverlay()
     @Environment(\.scenePhase) private var scenePhase
 
     /// Which non-sketch tool the right-hand inspector is showing parameters
@@ -25,7 +29,11 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            toolRail
+            if railVisible {
+                toolRail
+                    .transition(.move(edge: .leading))
+                    .simultaneousGesture(Self.swipeToHide(towards: .leading) { railVisible = false })
+            }
 
             MetalView(
                 mesh: model.mesh,
@@ -49,6 +57,8 @@ struct ContentView: View {
                 onSketchScaleChanged: { model.sketchPlaneUnitsPerPoint = $0 },
                 selectionHitTest: { model.isPointOnSketchSelection($0, radius: $1) },
                 onLabelsProjected: { labelOverlay.labels = $0 },
+                extrudeHandle: model.extrudeHandleGeometry,
+                onHandleProjected: { handleOverlay.handle = $0 },
                 unprojector: unprojector
             )
             .overlay(alignment: .topLeading) {
@@ -65,6 +75,13 @@ struct ContentView: View {
                     SketchDimensionLabelButton(label: label, model: model, unprojector: unprojector)
                 }
 
+                ExtrudeHandleLayer(overlay: handleOverlay, model: model)
+            }
+            .overlay(alignment: .leading) {
+                PanelTab(isOpen: railVisible, side: .leading) { railVisible.toggle() }
+            }
+            .overlay(alignment: .trailing) {
+                PanelTab(isOpen: inspectorVisible, side: .trailing) { inspectorVisible.toggle() }
             }
             // ROADMAP.md Phase 5i -- **must stay below `.overlay`**, not
             // above it (where it sat through Phase 5h). `Renderer.project`
@@ -83,8 +100,14 @@ struct ContentView: View {
             // rectangle -- re-measured as identical.
             .ignoresSafeArea()
 
-            inspectorPanel
+            if inspectorVisible {
+                inspectorPanel
+                    .transition(.move(edge: .trailing))
+                    .simultaneousGesture(Self.swipeToHide(towards: .trailing) { inspectorVisible = false })
+            }
         }
+        .animation(.easeInOut(duration: 0.22), value: railVisible)
+        .animation(.easeInOut(duration: 0.22), value: inspectorVisible)
         // An unfinished sketch doesn't survive leaving the app -- finished
         // profiles and the document are already autosaved, only the draft
         // goes, so coming back never shows half-drawn strokes.
@@ -101,6 +124,16 @@ struct ContentView: View {
             set: { shareURL = $0?.url }
         )) { wrapped in
             ShareSheet(url: wrapped.url)
+        }
+    }
+
+    /// A deliberate, mostly-horizontal swipe toward a panel's own edge slides
+    /// it away. Long minimum distance so it never steals a scroll or a tap.
+    private static func swipeToHide(towards edge: Edge, _ hide: @escaping () -> Void) -> some Gesture {
+        DragGesture(minimumDistance: 40).onEnded { value in
+            let dx = value.translation.width, dy = value.translation.height
+            guard abs(dx) > abs(dy) * 2 else { return }
+            if (edge == .leading && dx < -40) || (edge == .trailing && dx > 40) { hide() }
         }
     }
 
@@ -198,6 +231,8 @@ struct ContentView: View {
     private var inspectorPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                extrudeEditor
+
                 if model.activeSketchIsPresent {
                     sketchInspector
                 } else {
@@ -212,6 +247,11 @@ struct ContentView: View {
 
                 Divider()
                 featuresSection
+
+                if !model.extrusions.isEmpty {
+                    Divider()
+                    extrusionsSection
+                }
 
                 if !model.finishedSketches.isEmpty {
                     Divider()
@@ -235,6 +275,67 @@ struct ContentView: View {
         }
         .frame(width: 250)
         .background(.regularMaterial)
+    }
+
+    // MARK: - Extrusion editing (ROADMAP.md Phase 6e)
+
+    /// Distance and direction of the selected extrusion. The same value the
+    /// drag arrow in the view changes -- typed here when it has to be exact.
+    @ViewBuilder
+    private var extrudeEditor: some View {
+        if let step = model.selectedExtrude, case .extrude(_, _, _, let direction) = step.operation {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Extrusion").font(.headline)
+                    Spacer()
+                    Button("Done") { model.selectExtrude(nil) }.font(.caption)
+                }
+                HStack(alignment: .bottom) {
+                    labeledField("Distance", value: $model.extrudeEditDistance)
+                    Button("Set") { model.applyExtrudeDistance(model.extrudeEditDistance) }
+                }
+                Picker("Direction", selection: Binding(
+                    get: { direction },
+                    set: { model.setSelectedExtrudeDirection($0) })
+                ) {
+                    Text(model.selectedExtrudeIsOnFace ? "Out" : "Up").tag(ExtrudeDirection.positive)
+                    Text(model.selectedExtrudeIsOnFace ? "Into" : "Down").tag(ExtrudeDirection.negative)
+                    Text("Both").tag(ExtrudeDirection.symmetric)
+                }
+                .pickerStyle(.segmented)
+                Text("Or drag the arrow in the view.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    /// Every extrusion, including the cutter/joiner a Join or Cut hid inside
+    /// its boolean. Tap one to select it and edit its distance.
+    @ViewBuilder
+    private var extrusionsSection: some View {
+        Text("Extrusions").font(.headline)
+        ForEach(model.extrusions) { row in
+            let selected = model.selectedExtrudeID == row.id
+            Button {
+                model.selectExtrude(selected ? nil : row.id)
+            } label: {
+                HStack {
+                    Image(systemName: "arrow.up.to.line")
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(Self.label(for: row.step.operation)).font(.caption)
+                        Text(row.role).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if selected { Image(systemName: "checkmark") }
+                }
+                .padding(6)
+                .background(selected ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     @ViewBuilder
@@ -774,6 +875,115 @@ private struct SketchDimensionLabelButton: View {
             x: dragAnchor.x + value.translation.width,
             y: dragAnchor.y + value.translation.height)
         return unprojector.unproject?(current)
+    }
+}
+
+/// Holds the latest projected extrude arrow -- like `SketchLabelOverlay`,
+/// kept out of `AppModel` since it republishes as the camera moves.
+private final class ExtrudeHandleOverlay: ObservableObject {
+    @Published var handle: Renderer.ProjectedHandle?
+}
+
+private struct ExtrudeHandleLayer: View {
+    @ObservedObject var overlay: ExtrudeHandleOverlay
+    let model: AppModel
+
+    var body: some View {
+        if let handle = overlay.handle, model.selectedExtrude != nil {
+            ExtrudeHandleView(handle: handle, model: model)
+        }
+    }
+}
+
+/// The arrow at the far end of the selected extrusion. Drag along the arrow
+/// to lengthen or shorten it. Finger travel is converted to millimetres with
+/// the arrow's own on-screen scale, frozen at the start of the drag so the
+/// arrow moving under the finger can't feed back into the conversion (the
+/// bug that made the dimension-label drag run away in Phase 5h).
+private struct ExtrudeHandleView: View {
+    let handle: Renderer.ProjectedHandle
+    let model: AppModel
+
+    private struct DragStart {
+        let distance: Double
+        let direction: CGVector
+        let pointsPerMM: CGFloat
+        let symmetric: Bool
+    }
+    @State private var dragStart: DragStart?
+
+    /// How far past the end face the arrow sits, so it isn't on the geometry.
+    private static let standoff: CGFloat = 30
+
+    var body: some View {
+        let angle = Angle(radians: Double(atan2(handle.screenDirection.dy, handle.screenDirection.dx)) + .pi / 2)
+        let position = CGPoint(
+            x: handle.screenPosition.x + handle.screenDirection.dx * Self.standoff,
+            y: handle.screenPosition.y + handle.screenDirection.dy * Self.standoff)
+
+        ZStack {
+            Circle().fill(Color.accentColor)
+            Image(systemName: "arrow.up")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.white)
+                .rotationEffect(angle)
+        }
+        .frame(width: 44, height: 44)
+        .overlay(Circle().strokeBorder(.white.opacity(dragStart == nil ? 0.6 : 1), lineWidth: dragStart == nil ? 1 : 3))
+        .shadow(radius: 3)
+        .overlay(alignment: .bottom) {
+            Text(String(format: "%.1f", model.extrudeEditDistance))
+                .font(.caption2.monospacedDigit())
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(.background, in: Capsule())
+                .offset(y: 24)
+        }
+        .position(position)
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStart == nil {
+                        guard let step = model.selectedExtrude, case .extrude(_, _, let distance, let direction) = step.operation else { return }
+                        dragStart = DragStart(
+                            distance: distance, direction: handle.screenDirection,
+                            pointsPerMM: max(handle.pointsPerMM, 0.2), symmetric: direction == .symmetric)
+                        model.beginExtrudeHandleDrag()
+                    }
+                    guard let start = dragStart else { return }
+                    let along = value.translation.width * start.direction.dx + value.translation.height * start.direction.dy
+                    // A symmetric extrusion's far end only travels half the change.
+                    let mm = Double(along / start.pointsPerMM) * (start.symmetric ? 2 : 1)
+                    model.updateExtrudeHandleDrag(distance: ((start.distance + mm) * 10).rounded() / 10)
+                }
+                .onEnded { _ in
+                    guard dragStart != nil else { return }
+                    model.endExtrudeHandleDrag()
+                    dragStart = nil
+                }
+        )
+    }
+}
+
+/// The small tab on a viewport edge that slides a side panel in or out.
+private struct PanelTab: View {
+    let isOpen: Bool
+    let side: Edge
+    let toggle: () -> Void
+
+    var body: some View {
+        // Chevron points the way the panel will move: toward its own edge to
+        // hide, away from it to show.
+        let pointsLeft = (side == .leading) == isOpen
+        Button(action: toggle) {
+            Image(systemName: pointsLeft ? "chevron.left" : "chevron.right")
+                .font(.system(size: 12, weight: .bold))
+                .frame(width: 22, height: 64)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.secondary.opacity(0.3)))
+        }
+        .buttonStyle(.plain)
+        .padding(side == .leading ? .leading : .trailing, 2)
+        .accessibilityLabel(isOpen ? "Hide panel" : "Show panel")
     }
 }
 
