@@ -160,14 +160,10 @@ struct ContentView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 railGroup("Sketch") {
-                    RailButton(icon: "pencil.and.outline", title: "New", enabled: !sketching) {
+                    RailButton(icon: "pencil.and.outline", title: "Sketch", enabled: !sketching,
+                               active: model.isChoosingSurface) {
                         inspector = .none
-                        model.beginSketch()
-                    }
-                    RailButton(icon: "square.dashed", title: "On Face",
-                               enabled: !sketching && model.selectedFace != nil) {
-                        inspector = .none
-                        model.beginSketchOnSelectedFace()
+                        model.startSketchFlow()
                     }
                 }
                 railGroup("Draw") {
@@ -247,6 +243,8 @@ struct ContentView: View {
 
                 if model.activeSketchIsPresent {
                     sketchInspector
+                } else if model.isChoosingSurface {
+                    surfaceChooser
                 } else {
                     switch inspector {
                     case .none: idleInspector
@@ -350,6 +348,44 @@ struct ContentView: View {
         }
     }
 
+    /// Step one of a sketch: pick the surface. Nothing is drawn on until one
+    /// is chosen.
+    @ViewBuilder
+    private var surfaceChooser: some View {
+        Text("Choose a surface").font(.headline)
+        Text("Tap a flat face of the model, or pick a plane.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+        if model.selectedFace != nil {
+            Label("Face selected", systemImage: "checkmark.circle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+        } else if let problem = model.faceSelectionProblem {
+            Text(problem)
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Button("Draw on Selected Face") { model.beginSketchOnSelectedFace() }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.selectedFace == nil)
+
+        Divider()
+        Text("Planes").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            Button("Top (XY)") { model.beginSketchOnPlane(BuiltInDatum.worldXY) }
+            Button("Front (XZ)") { model.beginSketchOnPlane(BuiltInDatum.worldXZ) }
+            Button("Right (YZ)") { model.beginSketchOnPlane(BuiltInDatum.worldYZ) }
+        }
+        .buttonStyle(.bordered)
+
+        Button("Cancel", role: .cancel) { model.cancelChoosingSurface() }
+            .buttonStyle(.borderless)
+            .font(.caption)
+    }
+
     @ViewBuilder
     private var idleInspector: some View {
         Text("Tools").font(.headline)
@@ -360,10 +396,10 @@ struct ContentView: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             Text(model.selectedFace != nil
-                 ? "Face selected -- tap Sketch > On Face."
+                 ? "Face selected -- tap Sketch to draw on it."
                  : model.features.isEmpty
-                 ? "Add a Box or Cylinder, or start a Sketch."
-                 : "Tap a flat face to sketch on it, or pick a tool on the left.")
+                 ? "Add a Box or Cylinder, or tap Sketch."
+                 : "Tap a flat face then Sketch to draw on it, or pick a tool on the left.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

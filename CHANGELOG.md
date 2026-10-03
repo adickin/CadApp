@@ -5,6 +5,36 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6f: Choose a surface, then sketch on it
+
+Adam: extruded a cylinder, then couldn't draw on its top face -- selecting it
+and drawing landed on the original build area. "I should have to select my
+build surface, then I can draw on it once it's selected."
+
+### Root cause
+A sketch stayed open after an extrude (Phase 6a, for multi-region sketches),
+and while any sketch is open a tap on the model's faces is ignored
+(`selectFace`'s `activeSketch == nil` guard). So there was no way to pick the
+new top face, and drawing continued on the original plane.
+
+### Changed
+- The Sketch tool now starts from an explicit surface. With a face already
+  selected, it draws on that face. Otherwise a surface chooser opens: tap a
+  flat face and press "Draw on Selected Face", or pick Top (XY) / Front (XZ) /
+  Right (YZ). Replaces the separate "New" and "On Face" buttons.
+- A sketch closes itself once every closed region in it has been extruded or
+  revolved. A sketch with regions left stays open (Phase 6a's one-region-at-a-
+  time flow is unchanged); a sketch whose regions can't be built (a stray
+  line) also stays open.
+
+### Verified / not
+- Drove the real `AppModel` through your scenario (temporary self-test,
+  removed): circle extruded to a 20mm cylinder -> sketch closed itself -> top
+  face picked (z=20) -> Sketch drew on the face -> smaller circle joined 10mm
+  -> model 30mm tall, no errors. Not exercised: the real tap that picks the
+  face and the chooser UI on screen.
+- Face selection is still only for the tip body, and only flat faces.
+
 ## [Unreleased] — Phase 6e: Edit an extrusion (drag arrow, typed distance), slide-away panels
 
 Adam: "When you extrude an item there needs to be an arrow I can drag to

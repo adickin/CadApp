@@ -1078,6 +1078,36 @@ final class AppModel: ObservableObject {
         beginSketch(on: .datum(BuiltInDatum.worldXY))
     }
 
+    /// True while the user is picking *where* to draw -- no sketch exists
+    /// yet. The inspector offers the three world planes, and a tap on a flat
+    /// face of the model selects that face instead.
+    @Published var isChoosingSurface = false
+
+    /// The Sketch tool. Drawing always starts from an explicit surface: a face
+    /// that is already selected is used straight away (selecting it *was*
+    /// the choice), otherwise the surface chooser opens. Before this, the
+    /// only way to a new sketch was the world-XY button, and a sketch left
+    /// open after an extrude swallowed every face tap, so drawing on top of an
+    /// extrusion kept landing back on the original plane.
+    func startSketchFlow() {
+        guard activeSketch == nil else { return }
+        if selectedFace != nil {
+            beginSketchOnSelectedFace()
+        } else {
+            sketchErrorMessage = nil
+            isChoosingSurface = true
+        }
+    }
+
+    func cancelChoosingSurface() {
+        isChoosingSurface = false
+        clearFaceSelection()
+    }
+
+    func beginSketchOnPlane(_ datum: DatumID) {
+        beginSketch(on: .datum(datum))
+    }
+
     /// Starts a new sketch on the face last picked in the viewport
     /// (ROADMAP.md Phase 6b). The sketch stores a `FaceRef` -- the face's
     /// centroid and outward normal, not a face *index* -- so the plane is
@@ -1095,6 +1125,7 @@ final class AppModel: ObservableObject {
             return
         }
         resetSketchSession()
+        isChoosingSurface = false
         activeSketch = Sketch(plane: plane)
         activeSketchDatum = datum
         clearFaceSelection()
@@ -1336,6 +1367,7 @@ final class AppModel: ObservableObject {
         guard let booleanOp = extrudeResult.booleanOp, let tip = features.last else {
             let id = appendAsTipOrStaged(operation)
             if case .extrude = operation { selectExtrude(id) }
+            finishSketchIfFullyUsed(sketchID)
             return
         }
         let body = FeatureStep(nodeID: NodeID(), operation: operation)
@@ -1344,6 +1376,31 @@ final class AppModel: ObservableObject {
             nodeID: NodeID(), operation: .boolean(op: booleanOp, target: tip.nodeID, tool: body.nodeID)))
         reevaluate()
         if case .extrude = operation { selectExtrude(body.nodeID) }
+        finishSketchIfFullyUsed(sketchID)
+    }
+
+    /// Leaves sketch mode once every closed region of the sketch has been
+    /// extruded or revolved. The sketch used to stay open for good, and a
+    /// sketch that's open ignores taps on the model's faces -- so after
+    /// extruding a circle there was no way to pick the new top face to draw
+    /// on. A sketch with regions still to do stays open, which is what lets
+    /// several regions go to different depths (Phase 6a).
+    private func finishSketchIfFullyUsed(_ sketchID: SketchID) {
+        guard let sketch = activeSketch, let solved = solvedSketch,
+              let regions = try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved),
+              !regions.isEmpty else { return }
+        let seeds: [Point2] = (features + stagedBodies + consumedBodies).compactMap { step in
+            switch step.operation {
+            case .extrude(let id, let region, _, _), .revolve(let id, let region, _, _):
+                return id == sketchID ? region?.seedPoint : nil
+            default:
+                return nil
+            }
+        }
+        let remaining = regions.filter { region in
+            !seeds.contains { SketchProfileBuilder.contains(point: $0, region: region) }
+        }
+        if remaining.isEmpty { finishSketch() }
     }
 
     // MARK: - Extrusion editing (ROADMAP.md Phase 6e)
