@@ -545,6 +545,24 @@ final class AppModel: ObservableObject {
         evaluateAndAutosave()
     }
 
+    /// Empties the document -- every feature, staged body and finished
+    /// profile -- as one undo step, so a mis-tap on Clear is recoverable.
+    /// The document is autosaved and restored on launch, so without this
+    /// there was no way back to a blank canvas.
+    func clearDocument() {
+        resetSketchSession()
+        features = []
+        stagedBodies = []
+        consumedBodies = []
+        sketches = [:]
+        unconsumedSketchOrder = []
+        dimensionPlacements = [:]
+        pickedEdgePoint = nil
+        selectionLabel = nil
+        clearFaceSelection()
+        reevaluate()
+    }
+
     func undo() {
         guard history.canUndo else { return }
         history.undo()

@@ -13,6 +13,7 @@ struct ContentView: View {
     /// see `SketchPlaneUnprojector` for why it isn't a `@State` closure.
     @State private var unprojector = SketchPlaneUnprojector()
     @State private var inspector: InspectorTool = .none
+    @State private var confirmingClear = false
     @Environment(\.scenePhase) private var scenePhase
 
     /// Which non-sketch tool the right-hand inspector is showing parameters
@@ -88,6 +89,11 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { model.discardUnfinishedSketch() }
         }
+        .confirmationDialog("Clear everything?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear All", role: .destructive) { model.clearDocument() }
+        } message: {
+            Text("Removes every feature, body and sketch. Undo brings it back.")
+        }
         .sheet(item: Binding(
             get: { shareURL.map { IdentifiableURL(url: $0) } },
             set: { shareURL = $0?.url }
@@ -155,6 +161,10 @@ struct ContentView: View {
                 railGroup("Document") {
                     RailButton(icon: "arrow.uturn.backward", title: "Undo", enabled: model.canUndo) { model.undo() }
                     RailButton(icon: "arrow.uturn.forward", title: "Redo", enabled: model.canRedo) { model.redo() }
+                    RailButton(icon: "trash", title: "Clear",
+                               enabled: hasBody || !model.stagedBodies.isEmpty || !model.finishedSketches.isEmpty || sketching) {
+                        confirmingClear = true
+                    }
                     RailButton(icon: "square.and.arrow.up", title: "STEP", enabled: hasBody) { export(model.exportSTEP) }
                     RailButton(icon: "square.and.arrow.up", title: "STL", enabled: hasBody) { export(model.exportSTL) }
                 }
