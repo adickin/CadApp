@@ -28,6 +28,13 @@ UI should be something I can slide in and out as well."
 - Both side panels slide away: edge tab on the viewport, or a swipe toward the
   panel's own edge. State is remembered (`@AppStorage`).
 
+### Fixed (same phase)
+- The panel slide tabs were attached to the Metal view, which extends under
+  the camera cutout, so a collapsed rail's tab sat behind the cutout and
+  couldn't be tapped. They now live on the safe-area-respecting container,
+  padded in by the open panel's width. Checked on the simulator with the rail
+  collapsed (tab clear of the cutout); not on the phone itself.
+
 ### Verified / not
 - Drove `AppModel` through extrude, typed distance, an 8-frame drag, undo,
   redo, direction change (temporary self-test, removed): arrow anchored at the

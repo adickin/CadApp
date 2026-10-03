@@ -23,6 +23,9 @@ struct ContentView: View {
     /// Which non-sketch tool the right-hand inspector is showing parameters
     /// for. Picked from the left rail; while a sketch is open the sketch
     /// inspector takes over regardless.
+    private static let railWidth: CGFloat = 112
+    private static let inspectorWidth: CGFloat = 250
+
     private enum InspectorTool: Equatable {
         case none, box, cylinder, filletChamfer, combine
     }
@@ -77,12 +80,7 @@ struct ContentView: View {
 
                 ExtrudeHandleLayer(overlay: handleOverlay, model: model)
             }
-            .overlay(alignment: .leading) {
-                PanelTab(isOpen: railVisible, side: .leading) { railVisible.toggle() }
-            }
-            .overlay(alignment: .trailing) {
-                PanelTab(isOpen: inspectorVisible, side: .trailing) { inspectorVisible.toggle() }
-            }
+
             // ROADMAP.md Phase 5i -- **must stay below `.overlay`**, not
             // above it (where it sat through Phase 5h). `Renderer.project`
             // returns points in the `MTKView`'s own bounds, so the overlay
@@ -108,6 +106,20 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: railVisible)
         .animation(.easeInOut(duration: 0.22), value: inspectorVisible)
+        // The slide tabs live on the safe-area-respecting container, not on
+        // the Metal view: that view extends under the camera cutout, which
+        // swallowed the tab once the rail was collapsed. Padded in by the
+        // open panel's own width so each tab rides its panel's edge.
+        .overlay(alignment: .leading) {
+            PanelTab(isOpen: railVisible, side: .leading) { railVisible.toggle() }
+                .padding(.leading, railVisible ? Self.railWidth : 0)
+                .animation(.easeInOut(duration: 0.22), value: railVisible)
+        }
+        .overlay(alignment: .trailing) {
+            PanelTab(isOpen: inspectorVisible, side: .trailing) { inspectorVisible.toggle() }
+                .padding(.trailing, inspectorVisible ? Self.inspectorWidth : 0)
+                .animation(.easeInOut(duration: 0.22), value: inspectorVisible)
+        }
         // An unfinished sketch doesn't survive leaving the app -- finished
         // profiles and the document are already autosaved, only the draft
         // goes, so coming back never shows half-drawn strokes.
@@ -208,7 +220,7 @@ struct ContentView: View {
             }
             .padding(8)
         }
-        .frame(width: 112)
+        .frame(width: Self.railWidth)
         .background(.regularMaterial)
     }
 
@@ -273,7 +285,7 @@ struct ContentView: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(width: 250)
+        .frame(width: Self.inspectorWidth)
         .background(.regularMaterial)
     }
 
