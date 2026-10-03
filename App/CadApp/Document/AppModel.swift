@@ -981,18 +981,11 @@ final class AppModel: ObservableObject {
             sketchErrorMessage = "Couldn't place a sketch on that face -- try picking it again."
             return
         }
+        resetSketchSession()
         activeSketch = Sketch(plane: plane)
         activeSketchDatum = datum
         clearFaceSelection()
-        solvedSketch = nil
-        strokeStart = nil
-        sketchErrorMessage = nil
-        editingNodeID = nil
-        editingSketchID = nil
-        selectedSketchEntity = nil
-        dimensionConstraints = [:]
         sketchOpMode = .extrude
-        clearRegionSelection()
         // ROADMAP.md Phase 5c: land in Select, not an armed draw tool --
         // see the grid/axes and orbit freely before committing to drawing.
         toolMode = .none
@@ -1023,6 +1016,7 @@ final class AppModel: ObservableObject {
         guard let sketch = sketches[sketchID],
               let datum = resolveSketchDatum(for: sketch.plane) else { return }
 
+        resetSketchSession()
         activeSketch = sketch
         activeSketchDatum = datum
         clearFaceSelection()
@@ -1044,6 +1038,7 @@ final class AppModel: ObservableObject {
     func editProfile(_ sketchID: SketchID) {
         guard let sketch = sketches[sketchID],
               let datum = resolveSketchDatum(for: sketch.plane) else { return }
+        resetSketchSession()
         activeSketch = sketch
         activeSketchDatum = datum
         clearFaceSelection()
@@ -1058,6 +1053,26 @@ final class AppModel: ObservableObject {
     }
 
     func cancelSketch() {
+        resetSketchSession()
+    }
+
+    /// Discards an unfinished sketch when the app leaves the foreground
+    /// (Adam: closing the app mid-sketch should not resume with the old
+    /// strokes still on screen). Finished profiles and the document itself
+    /// are untouched -- they're already autosaved; only the draft goes.
+    func discardUnfinishedSketch() {
+        guard activeSketch != nil else { return }
+        resetSketchSession()
+    }
+
+    /// The one place every piece of per-session sketch state is cleared.
+    /// `cancelSketch`, `finishSketch`, and every `beginSketch` path all go
+    /// through here -- before this, `beginSketch`/`cancelSketch` each reset
+    /// their own overlapping subset, and the drag-in-progress state
+    /// (`draggedPointID`, `draggedDimensionEntityID`, the snap candidate and
+    /// its highlight) was in neither, so an interrupted drag could leak its
+    /// highlight and grabbed target into the next sketch.
+    private func resetSketchSession() {
         activeSketch = nil
         activeSketchDatum = nil
         solvedSketch = nil
@@ -1066,7 +1081,14 @@ final class AppModel: ObservableObject {
         editingNodeID = nil
         editingSketchID = nil
         selectedSketchEntity = nil
+        dimensionValue = 0
         dimensionConstraints = [:]
+        draggedPointID = nil
+        dragStartPosition = nil
+        didUnsnapCurrentDrag = false
+        snapCandidatePointID = nil
+        sketchSnapHighlight = nil
+        draggedDimensionEntityID = nil
         toolMode = .none
         sketchPolylines = []
         sketchDimensionLabels = []

@@ -12,9 +12,20 @@ struct ContentView: View {
     /// `@State` here only to keep one instance across body re-evaluations;
     /// see `SketchPlaneUnprojector` for why it isn't a `@State` closure.
     @State private var unprojector = SketchPlaneUnprojector()
+    @State private var inspector: InspectorTool = .none
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// Which non-sketch tool the right-hand inspector is showing parameters
+    /// for. Picked from the left rail; while a sketch is open the sketch
+    /// inspector takes over regardless.
+    private enum InspectorTool: Equatable {
+        case none, box, cylinder, filletChamfer, combine
+    }
 
     var body: some View {
         HStack(spacing: 0) {
+            toolRail
+
             MetalView(
                 mesh: model.mesh,
                 edges: model.edges,
@@ -69,63 +80,13 @@ struct ContentView: View {
             // rectangle -- re-measured as identical.
             .ignoresSafeArea()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    featuresSection
-
-                    Divider()
-
-                    sketchSection
-
-                    Divider()
-
-                    profilesSection
-
-                    Divider()
-
-                    addBodySection
-
-                    if !model.stagedBodies.isEmpty {
-                        Divider()
-                        stagedBodySection
-                    }
-
-                    Divider()
-
-                    filletChamferSection
-
-                    Divider()
-
-                    Text("Selection").font(.headline)
-                    Text(model.selectionLabel ?? "(none)")
-                        .font(.caption)
-                        .foregroundStyle(model.selectionLabel == nil ? .secondary : .primary)
-
-                    Divider()
-
-                    HStack {
-                        Button("Undo") { model.undo() }
-                            .disabled(!model.canUndo)
-                        Button("Redo") { model.redo() }
-                            .disabled(!model.canRedo)
-                    }
-
-                    Divider()
-
-                    Button("Export STEP") { export(model.exportSTEP) }
-                    Button("Export STL") { export(model.exportSTL) }
-
-                    if let exportError {
-                        Text(exportError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(width: 300)
-            .background(.regularMaterial)
+            inspectorPanel
+        }
+        // An unfinished sketch doesn't survive leaving the app -- finished
+        // profiles and the document are already autosaved, only the draft
+        // goes, so coming back never shows half-drawn strokes.
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { model.discardUnfinishedSketch() }
         }
         .sheet(item: Binding(
             get: { shareURL.map { IdentifiableURL(url: $0) } },
@@ -135,6 +96,178 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Left tool rail
+
+    /// Every tool lives here, always visible. A tool that can't be used right
+    /// now is ghosted rather than hidden, so the rail never rearranges
+    /// itself and the user can see what exists and what it's waiting on.
+    private var toolRail: some View {
+        let sketching = model.activeSketchIsPresent
+        let hasBody = !model.features.isEmpty
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                railGroup("Sketch") {
+                    RailButton(icon: "pencil.and.outline", title: "New", enabled: !sketching) {
+                        inspector = .none
+                        model.beginSketch()
+                    }
+                    RailButton(icon: "square.dashed", title: "On Face",
+                               enabled: !sketching && model.selectedFace != nil) {
+                        inspector = .none
+                        model.beginSketchOnSelectedFace()
+                    }
+                }
+                railGroup("Draw") {
+                    RailButton(icon: "cursorarrow", title: "Select", enabled: sketching,
+                               active: sketching && model.toolMode == .none) { model.selectTool(.none) }
+                    RailButton(icon: "line.diagonal", title: "Line", enabled: sketching,
+                               active: model.toolMode == .line) { model.selectTool(.line) }
+                    RailButton(icon: "rectangle", title: "Rect", enabled: sketching,
+                               active: model.toolMode == .rectangle) { model.selectTool(.rectangle) }
+                    RailButton(icon: "circle", title: "Circle", enabled: sketching,
+                               active: model.toolMode == .circle) { model.selectTool(.circle) }
+                }
+                railGroup("Solid") {
+                    RailButton(icon: "arrow.up.to.line", title: "Extrude", enabled: sketching,
+                               active: sketching && model.sketchOpMode == .extrude) { model.sketchOpMode = .extrude }
+                    RailButton(icon: "arrow.triangle.2.circlepath", title: "Revolve", enabled: sketching,
+                               active: sketching && model.sketchOpMode == .revolve) { model.sketchOpMode = .revolve }
+                    RailButton(icon: "cube", title: "Box", enabled: !sketching,
+                               active: inspector == .box) { inspector = .box }
+                    RailButton(icon: "cylinder", title: "Cylinder", enabled: !sketching,
+                               active: inspector == .cylinder) { inspector = .cylinder }
+                }
+                railGroup("Modify") {
+                    RailButton(icon: "rectangle.roundedtop", title: "Fillet", enabled: !sketching && hasBody,
+                               active: inspector == .filletChamfer && model.filletChamferKind == .fillet) {
+                        model.filletChamferKind = .fillet
+                        inspector = .filletChamfer
+                    }
+                    RailButton(icon: "triangle", title: "Chamfer", enabled: !sketching && hasBody,
+                               active: inspector == .filletChamfer && model.filletChamferKind == .chamfer) {
+                        model.filletChamferKind = .chamfer
+                        inspector = .filletChamfer
+                    }
+                    RailButton(icon: "plus.square.on.square", title: "Combine",
+                               enabled: !sketching && !model.stagedBodies.isEmpty,
+                               active: inspector == .combine) { inspector = .combine }
+                }
+                railGroup("Document") {
+                    RailButton(icon: "arrow.uturn.backward", title: "Undo", enabled: model.canUndo) { model.undo() }
+                    RailButton(icon: "arrow.uturn.forward", title: "Redo", enabled: model.canRedo) { model.redo() }
+                    RailButton(icon: "square.and.arrow.up", title: "STEP", enabled: hasBody) { export(model.exportSTEP) }
+                    RailButton(icon: "square.and.arrow.up", title: "STL", enabled: hasBody) { export(model.exportSTL) }
+                }
+            }
+            .padding(8)
+        }
+        .frame(width: 112)
+        .background(.regularMaterial)
+    }
+
+    private func railGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title.uppercased())
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+                content()
+            }
+        }
+    }
+
+    // MARK: - Right inspector
+
+    /// Parameters and status for whatever is in use, plus the feature
+    /// timeline. Tools themselves are on the left rail; nothing here is a
+    /// tool picker.
+    private var inspectorPanel: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if model.activeSketchIsPresent {
+                    sketchInspector
+                } else {
+                    switch inspector {
+                    case .none: idleInspector
+                    case .box: boxInspector
+                    case .cylinder: cylinderInspector
+                    case .filletChamfer: filletChamferSection
+                    case .combine: stagedBodySection
+                    }
+                }
+
+                Divider()
+                featuresSection
+
+                if !model.finishedSketches.isEmpty {
+                    Divider()
+                    profilesSection
+                }
+
+                Divider()
+                Text("Selection").font(.headline)
+                Text(model.selectionLabel ?? "(none)")
+                    .font(.caption)
+                    .foregroundStyle(model.selectionLabel == nil ? .secondary : .primary)
+
+                if let exportError {
+                    Text(exportError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: 250)
+        .background(.regularMaterial)
+    }
+
+    @ViewBuilder
+    private var idleInspector: some View {
+        Text("Tools").font(.headline)
+        if let problem = model.faceSelectionProblem {
+            Text(problem)
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(model.selectedFace != nil
+                 ? "Face selected -- tap Sketch > On Face."
+                 : model.features.isEmpty
+                 ? "Add a Box or Cylinder, or start a Sketch."
+                 : "Tap a flat face to sketch on it, or pick a tool on the left.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let sketchErrorMessage = model.sketchErrorMessage {
+            Text(sketchErrorMessage)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var boxInspector: some View {
+        Text("Box").font(.headline)
+        labeledField("Width (X)", value: $model.newBoxSize.x)
+        labeledField("Depth (Y)", value: $model.newBoxSize.y)
+        labeledField("Height (Z)", value: $model.newBoxSize.z)
+        Button(model.features.isEmpty ? "Add Box" : "Add Second Body: Box") { model.addPrimitive(.box) }
+            .buttonStyle(.borderedProminent)
+    }
+
+    @ViewBuilder
+    private var cylinderInspector: some View {
+        Text("Cylinder").font(.headline)
+        labeledField("Radius", value: $model.newCylinderRadius)
+        labeledField("Height", value: $model.newCylinderHeight)
+        Button(model.features.isEmpty ? "Add Cylinder" : "Add Second Body: Cylinder") { model.addPrimitive(.cylinder) }
+            .buttonStyle(.borderedProminent)
+    }
+
     // MARK: - Features (ROADMAP.md Phase 5: the appendable feature timeline)
 
     @ViewBuilder
@@ -142,7 +275,7 @@ struct ContentView: View {
         Text("Features").font(.headline)
 
         if model.features.isEmpty {
-            Text("No features yet -- add a body below.")
+            Text("No features yet -- pick Box or Cylinder on the left.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -233,92 +366,66 @@ struct ContentView: View {
     // MARK: - Sketch (ROADMAP.md Phase 4, extended Phase 5: dimensioning + re-edit)
 
     @ViewBuilder
-    private var sketchSection: some View {
-        Text("Sketch").font(.headline)
+    private var sketchInspector: some View {
+        Text(model.isEditingExistingSketch ? "Editing Sketch" : "Sketch").font(.headline)
 
-        if model.activeSketchIsPresent {
-            HStack {
-                toolButton("Select", .none)
-                toolButton("Line", .line)
-                toolButton("Rect", .rectangle)
-                toolButton("Circle", .circle)
+        Text(Self.toolHint(model.toolMode))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+        if let selected = model.selectedSketchEntity {
+            HStack(alignment: .bottom) {
+                labeledField("Dimension", value: $model.dimensionValue)
+                Button("Set") { model.commitDimension() }
             }
+            .id(selected)
+        }
 
-            if let selected = model.selectedSketchEntity {
-                HStack {
-                    labeledField("Dimension", value: $model.dimensionValue)
-                    Button("Set") { model.commitDimension() }
-                }
-                .id(selected)
+        extrudeRevolveTool
+
+        // The extrude/revolve choice only reappears here when re-editing
+        // an already-committed feature (`editSketchFeature`) -- that
+        // feature already made this choice, so re-finishing it re-applies
+        // the same one. A brand-new sketch (or `editProfile`'s re-edit of
+        // an unattached profile) just finishes as a plain profile; what
+        // to do with it, if anything, is a separate, independent choice
+        // made afterward in "Profiles" below (ROADMAP.md Phase 5b).
+        if model.isEditingExistingSketch {
+            Picker("Result", selection: $model.sketchOpMode) {
+                Text("Extrude").tag(SketchOpMode.extrude)
+                Text("Revolve").tag(SketchOpMode.revolve)
             }
+            .pickerStyle(.segmented)
 
-            extrudeRevolveTool
-
-            // The extrude/revolve choice only reappears here when re-editing
-            // an already-committed feature (`editSketchFeature`) -- that
-            // feature already made this choice, so re-finishing it re-applies
-            // the same one. A brand-new sketch (or `editProfile`'s re-edit of
-            // an unattached profile) just finishes as a plain profile; what
-            // to do with it, if anything, is a separate, independent choice
-            // made afterward in "Profiles" below (ROADMAP.md Phase 5b).
-            if model.isEditingExistingSketch {
-                Picker("Result", selection: $model.sketchOpMode) {
-                    Text("Extrude").tag(SketchOpMode.extrude)
-                    Text("Revolve").tag(SketchOpMode.revolve)
-                }
-                .pickerStyle(.segmented)
-
-                if model.sketchOpMode == .extrude {
-                    labeledField("Extrude distance", value: $model.extrudeDistance)
-                } else {
-                    labeledField("Revolve angle", value: $model.revolveAngle)
-                }
+            if model.sketchOpMode == .extrude {
+                labeledField("Extrude distance", value: $model.extrudeDistance)
+            } else {
+                labeledField("Revolve angle", value: $model.revolveAngle)
             }
+        }
 
-            HStack {
-                Button(model.isEditingExistingSketch ? "Update" : "Finish Sketch") { model.finishSketch() }
-                Button("Cancel", role: .destructive) { model.cancelSketch() }
-            }
-
-            if let sketchErrorMessage = model.sketchErrorMessage {
-                Text(sketchErrorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        } else {
-            Button("New Sketch") { model.beginSketch() }
-
-            // ROADMAP.md Phase 6b. Two separate buttons rather than one that
-            // silently changes meaning with the selection: "which plane am I
-            // about to draw on" is the single most important thing to be sure
-            // of before starting a sketch, and a button whose behavior
-            // depends on invisible state is exactly how you end up with a
-            // profile on the wrong plane.
-            Button("Sketch on Selected Face") { model.beginSketchOnSelectedFace() }
+        HStack {
+            Button(model.isEditingExistingSketch ? "Update" : "Finish Sketch") { model.finishSketch() }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.selectedFace == nil)
+            Button("Cancel", role: .destructive) { model.cancelSketch() }
+                .buttonStyle(.bordered)
+        }
 
-            if let problem = model.faceSelectionProblem {
-                Text(problem)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if model.selectedFace == nil {
-                Text(model.features.isEmpty
-                     ? "Add a body first, then tap one of its flat faces."
-                     : "Tap a flat face of the model to sketch on it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        if let sketchErrorMessage = model.sketchErrorMessage {
+            Text(sketchErrorMessage)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
-            if let sketchErrorMessage = model.sketchErrorMessage {
-                Text(sketchErrorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private static func toolHint(_ mode: ToolMode) -> String {
+        switch mode {
+        case .none: return "Select: tap a face to pick it, drag a point or dimension to move it."
+        case .line: return "Line: drag from start to end."
+        case .rectangle: return "Rect: drag from one corner to the opposite."
+        case .circle: return "Circle: drag from the center outward."
         }
     }
 
@@ -339,13 +446,6 @@ struct ContentView: View {
     private var extrudeRevolveTool: some View {
         if !model.isEditingExistingSketch {
             Divider()
-
-            Picker("Result", selection: $model.sketchOpMode) {
-                Text("Extrude").tag(SketchOpMode.extrude)
-                Text("Revolve").tag(SketchOpMode.revolve)
-            }
-            .pickerStyle(.segmented)
-            .disabled(!model.canExtrudeSelectedRegion)
 
             if model.sketchOpMode == .extrude {
                 labeledField("Extrude distance", value: $model.extrudeDistance)
@@ -420,55 +520,25 @@ struct ContentView: View {
     private var profilesSection: some View {
         Text("Profiles").font(.headline)
 
-        if model.finishedSketches.isEmpty {
-            Text("Finish a sketch to see it here.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } else {
-            ForEach(model.finishedSketches) { profile in
-                HStack {
-                    Text("\(profile.entityCount) entities")
-                        .font(.caption)
-                    Spacer()
-                    Button {
-                        model.editProfile(profile.sketchID)
-                    } label: {
-                        Image(systemName: "pencil")
-                    }
-                    .buttonStyle(.borderless)
-                    Button(role: .destructive) {
-                        model.deleteProfile(profile.sketchID)
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.borderless)
+        ForEach(model.finishedSketches) { profile in
+            HStack {
+                Text("\(profile.entityCount) entities")
+                    .font(.caption)
+                Spacer()
+                Button {
+                    model.editProfile(profile.sketchID)
+                } label: {
+                    Image(systemName: "pencil")
                 }
+                .buttonStyle(.borderless)
+                Button(role: .destructive) {
+                    model.deleteProfile(profile.sketchID)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
             }
         }
-    }
-
-    private func toolButton(_ title: String, _ mode: ToolMode) -> some View {
-        Button(title) { model.selectTool(mode) }
-            .buttonStyle(.bordered)
-            .tint(model.toolMode == mode ? .accentColor : .secondary)
-    }
-
-    // MARK: - Add body (Phase 5)
-
-    @ViewBuilder
-    private var addBodySection: some View {
-        Text(model.features.isEmpty ? "Add Body" : "Add Second Body").font(.headline)
-
-        Text("Box").font(.caption).foregroundStyle(.secondary)
-        labeledField("Width (X)", value: $model.newBoxSize.x)
-        labeledField("Depth (Y)", value: $model.newBoxSize.y)
-        labeledField("Height (Z)", value: $model.newBoxSize.z)
-        Button("Add Box") { model.addPrimitive(.box) }
-
-        Text("Cylinder").font(.caption).foregroundStyle(.secondary)
-        labeledField("Radius", value: $model.newCylinderRadius)
-        labeledField("Height", value: $model.newCylinderHeight)
-        Button("Add Cylinder") { model.addPrimitive(.cylinder) }
     }
 
     // MARK: - Staged bodies + boolean (Phase 5, widened Phase 6a)
@@ -517,13 +587,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var filletChamferSection: some View {
-        Text("Fillet / Chamfer").font(.headline)
-
-        Picker("Kind", selection: $model.filletChamferKind) {
-            Text("Fillet").tag(FilletChamferKind.fillet)
-            Text("Chamfer").tag(FilletChamferKind.chamfer)
-        }
-        .pickerStyle(.segmented)
+        Text(model.filletChamferKind == .fillet ? "Fillet" : "Chamfer").font(.headline)
 
         labeledField(model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue)
 
@@ -683,6 +747,37 @@ private struct SketchDimensionLabelButton: View {
             x: dragAnchor.x + value.translation.width,
             y: dragAnchor.y + value.translation.height)
         return unprojector.unproject?(current)
+    }
+}
+
+/// One tool on the left rail: icon over a short label, ghosted when it can't
+/// be used right now, filled when it's the active one.
+private struct RailButton: View {
+    let icon: String
+    let title: String
+    var enabled: Bool = true
+    var active: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon)
+                    .font(.system(size: 18))
+                    .frame(height: 22)
+                Text(title)
+                    .font(.system(size: 9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(active ? Color.white : Color.primary)
+            .background(active ? Color.accentColor : Color.secondary.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.3)
     }
 }
 

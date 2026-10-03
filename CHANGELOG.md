@@ -5,6 +5,32 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6c: Sketch reset fixes, left tool rail
+
+Adam, after testing 6b on device: closing the app mid-sketch didn't reset
+it; Cancel then New Sketch didn't clear everything from the screen; the UI
+was one long sidebar. Wanted every tool on the left, with unavailable ones
+ghosted.
+
+### Fixed
+- `AppModel.resetSketchSession()` is now the single place all per-session
+  sketch state is cleared, and `cancelSketch`, every `beginSketch` path,
+  `editSketchFeature` and `editProfile` all go through it. Previously
+  `beginSketch`/`cancelSketch` each reset an overlapping subset, and the
+  drag-in-progress state (grabbed point/dimension, snap candidate, snap
+  highlight) plus `dimensionValue` were in neither, so an interrupted drag
+  could leak into the next sketch. Root cause is from reading the code; no
+  touch injection here, so it is not reproduced on the simulator.
+- An unfinished sketch is discarded when the app leaves the foreground
+  (`discardUnfinishedSketch`, via `scenePhase`). Finished profiles and the
+  document are autosaved and untouched.
+
+### Changed
+- `ContentView`: left tool rail (Sketch / Draw / Solid / Modify / Document
+  groups) with every tool always visible and ghosted when unavailable; the
+  right panel is now an inspector showing only the active tool's parameters,
+  plus features, profiles, selection. Behavior of each tool is unchanged.
+
 ## [Unreleased] — Phase 6b: Sketch on a face, extrude or cut with it
 
 Adam: "implement the ability to draw a sketch on top of an extruded surface.
