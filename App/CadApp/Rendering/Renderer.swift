@@ -136,6 +136,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var datumIndexBuffer: MTLBuffer?
     private var datumIndexCount = 0
 
+    /// The three world planes (XY, XZ, YZ) and X/Y/Z axes, drawn at all times
+    /// (`Uniforms.lineKind == 6`) -- not just under an active sketch, so the
+    /// orientation of the model is always visible. Built once, lazily; they
+    /// never change.
+    private var referenceVertexBuffer: MTLBuffer?
+    private var referenceIndexBuffer: MTLBuffer?
+    private var referenceIndexCount = 0
+
     private var idTexture: MTLTexture?
     /// Flipped to true in a completed frame's completion handler (marshaled
     /// onto the main queue, since gesture-driven `pick(at:)` calls and
@@ -513,6 +521,53 @@ final class Renderer: NSObject, MTKViewDelegate {
         datumIndexCount = indices.count
     }
 
+    /// Faint grids on the three world planes plus the X (red), Y (green) and
+    /// Z (blue) axes. `EdgeVertex.edgeId` is the colour tag: 0 = grid,
+    /// 1/2/3 = X/Y/Z axis (see `fragment_edge`, kind 6).
+    private func buildReferencePlanes() {
+        let extent: Float = 100 // mm
+        let spacing: Float = 20 // mm
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+
+        func addLine(_ a: SIMD3<Float>, _ b: SIMD3<Float>, kind: UInt32) {
+            let base = UInt32(verts.count)
+            verts.append(EdgeVertex(ownPosition: a, otherPosition: b, side: -1, edgeId: kind))
+            verts.append(EdgeVertex(ownPosition: a, otherPosition: b, side: 1, edgeId: kind))
+            verts.append(EdgeVertex(ownPosition: b, otherPosition: a, side: 1, edgeId: kind))
+            verts.append(EdgeVertex(ownPosition: b, otherPosition: a, side: -1, edgeId: kind))
+            indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+        }
+
+        // Each plane is a square grid through the origin, spanned by two of
+        // the world axes. The axis lines themselves are drawn once below.
+        let planes: [(SIMD3<Float>, SIMD3<Float>)] = [
+            (SIMD3(1, 0, 0), SIMD3(0, 1, 0)), // XY
+            (SIMD3(1, 0, 0), SIMD3(0, 0, 1)), // XZ
+            (SIMD3(0, 1, 0), SIMD3(0, 0, 1)), // YZ
+        ]
+        for (u, v) in planes {
+            var offset = spacing
+            while offset <= extent {
+                for sign: Float in [-1, 1] {
+                    addLine(v * (sign * offset) - u * extent, v * (sign * offset) + u * extent, kind: 0)
+                    addLine(u * (sign * offset) - v * extent, u * (sign * offset) + v * extent, kind: 0)
+                }
+                offset += spacing
+            }
+        }
+        let axisExtent = extent * 1.2
+        addLine(SIMD3(-axisExtent, 0, 0), SIMD3(axisExtent, 0, 0), kind: 1)
+        addLine(SIMD3(0, -axisExtent, 0), SIMD3(0, axisExtent, 0), kind: 2)
+        addLine(SIMD3(0, 0, -axisExtent), SIMD3(0, 0, axisExtent), kind: 3)
+
+        referenceVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        referenceIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        referenceIndexCount = indices.count
+    }
+
     /// Current projection matrix, for the App layer's raw-touch-to-sketch-
     /// plane unprojection (`unprojectRay`) and glyph screen projection
     /// (`project`) -- both need the same matrices `draw(in:)` builds each
@@ -631,6 +686,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.drawIndexedPrimitives(
                 type: .triangle, indexCount: edgeIndexCount, indexType: .uint32,
                 indexBuffer: edgeIndexBuffer, indexBufferOffset: 0)
+        }
+
+        if referenceVertexBuffer == nil { buildReferencePlanes() }
+        if let referenceVertexBuffer, let referenceIndexBuffer, referenceIndexCount > 0 {
+            uniforms.lineKind = 6
+            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(referenceVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: referenceIndexCount, indexType: .uint32,
+                indexBuffer: referenceIndexBuffer, indexBufferOffset: 0)
         }
 
         if let datumVertexBuffer, let datumIndexBuffer, datumIndexCount > 0 {

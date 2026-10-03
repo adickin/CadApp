@@ -5,6 +5,27 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6g: World planes always visible
+
+Adam: "the x-y-z planes should stay visible at all times. It keeps
+disappearing."
+
+The only grid/axes were the active *sketch* plane's (`update(sketchDatum:)`),
+cleared whenever no sketch was open and replaced by the face's own plane when
+sketching on a face.
+
+### Added
+- `Renderer.buildReferencePlanes`: faint grids (20mm, +/-100mm) on the XY, XZ
+  and YZ planes, plus X (red), Y (green) and Z (blue) axes, drawn every frame
+  (`lineKind` 6 in `fragment_edge`). Built once. The active sketch plane's
+  denser grid still draws on top of them.
+
+### Verified / not
+- Simulator screenshot with no sketch open: three grids and the coloured axes
+  visible around the model. Not checked: how busy it looks on the phone's
+  smaller screen, or whether the XY grid lines flicker against a part's
+  bottom face (they share z=0).
+
 ## [Unreleased] — Phase 6f: Choose a surface, then sketch on it
 
 Adam: extruded a cylinder, then couldn't draw on its top face -- selecting it

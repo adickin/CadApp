@@ -181,6 +181,20 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
         return out;
     }
 
+    // The always-visible world reference planes (kind 6): faint grids on XY/XZ/YZ and
+    // the X (red) / Y (green) / Z (blue) axes, dimmer than the active
+    // sketch plane's own grid so that one still reads as "where I'm drawing".
+    if (uniforms.lineKind == 6) {
+        EdgeFragmentOut out;
+        float3 color = in.edgeId == 1 ? float3(0.75, 0.25, 0.25)
+                     : in.edgeId == 2 ? float3(0.25, 0.65, 0.35)
+                     : in.edgeId == 3 ? float3(0.30, 0.45, 0.90)
+                                      : float3(0.24, 0.25, 0.28);
+        out.color = float4(color, 1.0);
+        out.id = 0;
+        return out;
+    }
+
     // Real dimension annotations (ROADMAP.md Phase 5c): extension lines,
     // offset dimension line, arrowheads -- a warm amber, distinct from the
     // sketch-stroke blue and the grid/axis colors above.
