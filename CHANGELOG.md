@@ -5,6 +5,32 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6i: Move a body
+
+Adam: "Can't move an object after it's been extruded."
+
+### Added
+- Move tool (rail, Modify). Tap a body to select it; three axis arrows (X red,
+  Y green, Z blue) appear at its bounding box. Drag one to slide along that
+  axis (0.1mm steps), or tap its readout to type an exact offset; the Tool page
+  also has X/Y/Z fields and Reset. A drag is one undo step.
+- Implemented on the existing `Operation.transform`: moving appends a
+  translation node (tip) or wraps a staged body in one; moving again edits that
+  node in place rather than stacking. `Matrix4.translation` / `.pureTranslation`
+  (+ `Matrix4Tests`, 112 kernel tests pass).
+- Picks now resolve to a body: the merged mesh records each drawn body's
+  face/edge index range (`AppModel.bodyRanges`).
+
+### Verified / not
+- Real `AppModel` driven on the simulator (temporary self-test, removed): box
+  moved +15 X (handles at the right bounding-box faces), re-move did not add a
+  node, a drag then undo worked, a staged cylinder moved +30 Y with no
+  evaluation errors and undo restored it.
+- Not exercised: the on-screen arrow drag and popover (no touch injection here).
+- Known limits: only translation, only the tip and staged bodies (not a body
+  already merged by a Join/Cut); the arrows lag the body by a frame while
+  dragging (bounds come from the re-tessellated mesh).
+
 ## [Unreleased] — Phase 6h: Panel fixes, tabbed inspector, confirm-able numbers
 
 Adam's first real-use feedback: Combine Union/Subtract and the fillet "All

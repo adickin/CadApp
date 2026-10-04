@@ -48,4 +48,24 @@ public struct Matrix4: Codable, Hashable, Sendable {
     public static func placement(datum: Datum) -> Matrix4 {
         placement(origin: datum.origin, datum: datum)
     }
+
+    /// A pure translation (ROADMAP.md Phase 6i: moving a body).
+    public static func translation(dx: Double, dy: Double, dz: Double) -> Matrix4 {
+        Matrix4(m: [
+            1, 0, 0, dx,
+            0, 1, 0, dy,
+            0, 0, 1, dz,
+            0, 0, 0, 1,
+        ])
+    }
+
+    /// The translation part, if this matrix is *only* a translation (identity
+    /// rotation/scale) -- nil for anything else, so callers never mistake a
+    /// rotated placement for a plain move and overwrite it.
+    public var pureTranslation: Vector3? {
+        let identityPart: [Double] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+        let rot = [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]
+        guard rot == identityPart, m[12] == 0, m[13] == 0, m[14] == 0, m[15] == 1 else { return nil }
+        return Vector3(x: m[3], y: m[7], z: m[11])
+    }
 }

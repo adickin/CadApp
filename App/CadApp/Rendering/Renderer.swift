@@ -183,6 +183,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     var onHandleProjected: ((ProjectedHandle?) -> Void)?
     private var lastProjectedHandle: ProjectedHandle?
 
+    /// The Move tool's three axis arrows (ROADMAP.md Phase 6i), projected the
+    /// same way as the extrude arrow.
+    struct ProjectedMoveHandle: Equatable, Identifiable {
+        let axis: Int
+        let screenPosition: CGPoint
+        let screenDirection: CGVector
+        let pointsPerMM: CGFloat
+        var id: Int { axis }
+    }
+    var moveHandles: [AppModel.MoveHandleGeometry] = []
+    var onMoveHandlesProjected: (([ProjectedMoveHandle]) -> Void)?
+    private var lastProjectedMoveHandles: [ProjectedMoveHandle] = []
+
     struct ProjectedLabel: Identifiable {
         let id: SketchEntityID
         let text: String
@@ -819,6 +832,22 @@ final class Renderer: NSObject, MTKViewDelegate {
             if projected != lastProjectedHandle {
                 lastProjectedHandle = projected
                 onHandleProjected?(projected)
+            }
+        }
+        if onMoveHandlesProjected != nil {
+            let viewSize = view.bounds.size
+            let projected: [ProjectedMoveHandle] = moveHandles.compactMap { handle in
+                guard let a = project(handle.anchor, viewSize: viewSize),
+                      let b = project(handle.anchor + handle.direction * 10, viewSize: viewSize) else { return nil }
+                let dx = b.x - a.x, dy = b.y - a.y
+                let length = (dx * dx + dy * dy).squareRoot()
+                return length > 1
+                    ? ProjectedMoveHandle(axis: handle.axis, screenPosition: a, screenDirection: CGVector(dx: dx / length, dy: dy / length), pointsPerMM: length / 10)
+                    : ProjectedMoveHandle(axis: handle.axis, screenPosition: a, screenDirection: CGVector(dx: 0, dy: -1), pointsPerMM: 2)
+            }
+            if projected != lastProjectedMoveHandles {
+                lastProjectedMoveHandles = projected
+                onMoveHandlesProjected?(projected)
             }
         }
     }

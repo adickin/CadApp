@@ -19,6 +19,7 @@ struct ContentView: View {
     @AppStorage("railVisible") private var railVisible = true
     @AppStorage("inspectorVisible") private var inspectorVisible = true
     @StateObject private var handleOverlay = ExtrudeHandleOverlay()
+    @StateObject private var moveOverlay = MoveHandleOverlay()
     @Environment(\.scenePhase) private var scenePhase
 
     /// Which non-sketch tool the right-hand inspector is showing parameters
@@ -50,7 +51,7 @@ struct ContentView: View {
     }
 
     private enum InspectorTool: Equatable {
-        case none, box, cylinder, filletChamfer, combine
+        case none, box, cylinder, filletChamfer, combine, move
     }
 
     var body: some View {
@@ -84,6 +85,8 @@ struct ContentView: View {
                 onLabelsProjected: { labelOverlay.labels = $0 },
                 extrudeHandle: model.extrudeHandleGeometry,
                 onHandleProjected: { handleOverlay.handle = $0 },
+                moveHandles: model.moveHandleGeometries,
+                onMoveHandlesProjected: { moveOverlay.handles = $0 },
                 unprojector: unprojector
             )
             .overlay(alignment: .topLeading) {
@@ -101,6 +104,7 @@ struct ContentView: View {
                 }
 
                 ExtrudeHandleLayer(overlay: handleOverlay, model: model)
+                MoveHandleLayer(overlay: moveOverlay, model: model)
             }
 
             // ROADMAP.md Phase 5i -- **must stay below `.overlay`**, not
@@ -221,6 +225,9 @@ struct ContentView: View {
                         model.filletChamferKind = .chamfer
                         inspector = .filletChamfer
                     }
+                    RailButton(icon: "arrow.up.and.down.and.arrow.left.and.right", title: "Move",
+                               enabled: !sketching && hasBody,
+                               active: inspector == .move) { inspector = inspector == .move ? .none : .move }
                     RailButton(icon: "plus.square.on.square", title: "Combine",
                                enabled: !sketching && !model.stagedBodies.isEmpty,
                                active: inspector == .combine) { inspector = .combine }
@@ -298,7 +305,10 @@ struct ContentView: View {
         .background(.regularMaterial)
         // Picking a tool, starting a sketch, or selecting an extrusion
         // brings the page that shows it to the front.
-        .onChange(of: inspector) { _, tool in if tool != .none { inspectorTab = .tool } }
+        .onChange(of: inspector) { _, tool in
+            model.moveToolActive = (tool == .move)
+            if tool != .none { inspectorTab = .tool }
+        }
         .onChange(of: model.activeSketchIsPresent) { _, _ in inspectorTab = .tool }
         .onChange(of: model.isChoosingSurface) { _, choosing in if choosing { inspectorTab = .tool } }
         .onChange(of: model.selectedExtrudeID) { _, id in if id != nil { inspectorTab = .extrusions } }
@@ -317,7 +327,32 @@ struct ContentView: View {
             case .cylinder: cylinderInspector
             case .filletChamfer: filletChamferSection
             case .combine: stagedBodySection
+            case .move: moveInspector
             }
+        }
+    }
+
+    @ViewBuilder
+    private var moveInspector: some View {
+        Text("Move").font(.headline)
+        if let target = model.moveTargetDescription {
+            Text("\(target) selected. Drag an arrow in the view, or type an exact offset (mm).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            let offset = model.moveOffset
+            NumberField(title: "X", value: Binding(get: { offset.x }, set: {
+                model.setMoveOffset(Vector3(x: $0, y: offset.y, z: offset.z)) }))
+            NumberField(title: "Y", value: Binding(get: { offset.y }, set: {
+                model.setMoveOffset(Vector3(x: offset.x, y: $0, z: offset.z)) }))
+            NumberField(title: "Z", value: Binding(get: { offset.z }, set: {
+                model.setMoveOffset(Vector3(x: offset.x, y: offset.y, z: $0)) }))
+            Button("Reset position") { model.setMoveOffset(.zero) }
+                .buttonStyle(.bordered)
+        } else {
+            Text("Tap a body to select it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -1066,6 +1101,111 @@ private struct ExtrudeHandleView: View {
                 .onEnded { _ in
                     guard dragStart != nil else { return }
                     model.endExtrudeHandleDrag()
+                    dragStart = nil
+                }
+        )
+    }
+}
+
+/// Holds the Move tool's projected axis arrows (kept out of `AppModel` for the
+/// same reason as `ExtrudeHandleOverlay`).
+private final class MoveHandleOverlay: ObservableObject {
+    @Published var handles: [Renderer.ProjectedMoveHandle] = []
+}
+
+private struct MoveHandleLayer: View {
+    @ObservedObject var overlay: MoveHandleOverlay
+    let model: AppModel
+
+    var body: some View {
+        if model.moveToolActive, model.moveTarget != nil {
+            ForEach(overlay.handles) { handle in
+                MoveHandleView(handle: handle, model: model)
+            }
+        }
+    }
+}
+
+/// One axis arrow of the Move tool: drag along it to slide the body; tap the
+/// readout to type an exact offset. Same frozen-scale drag as
+/// `ExtrudeHandleView`.
+private struct MoveHandleView: View {
+    let handle: Renderer.ProjectedMoveHandle
+    let model: AppModel
+
+    private struct DragStart {
+        let value: Double
+        let direction: CGVector
+        let pointsPerMM: CGFloat
+    }
+    @State private var dragStart: DragStart?
+    @State private var editing = false
+
+    private static let standoff: CGFloat = 30
+    private static let names = ["X", "Y", "Z"]
+    private static let colors: [Color] = [.red, .green, .blue]
+
+    private var value: Double {
+        let o = model.moveOffset
+        return [o.x, o.y, o.z][handle.axis]
+    }
+
+    var body: some View {
+        let color = Self.colors[handle.axis]
+        let angle = Angle(radians: Double(atan2(handle.screenDirection.dy, handle.screenDirection.dx)) + .pi / 2)
+        let position = CGPoint(
+            x: handle.screenPosition.x + handle.screenDirection.dx * Self.standoff,
+            y: handle.screenPosition.y + handle.screenDirection.dy * Self.standoff)
+
+        ZStack {
+            Circle().fill(color)
+            Image(systemName: "arrow.up")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .rotationEffect(angle)
+        }
+        .frame(width: 40, height: 40)
+        .overlay(Circle().strokeBorder(.white.opacity(dragStart == nil ? 0.6 : 1), lineWidth: dragStart == nil ? 1 : 3))
+        .shadow(radius: 3)
+        .overlay(alignment: .bottom) {
+            Button { editing = true } label: {
+                Text("\(Self.names[handle.axis]) \(String(format: "%.1f", value))")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.background, in: Capsule())
+                    .overlay(Capsule().strokeBorder(color.opacity(0.7)))
+            }
+            .buttonStyle(.plain)
+            .offset(y: 28)
+            .popover(isPresented: $editing) {
+                DistancePopover(title: "\(Self.names[handle.axis]) offset (mm)", initial: value) {
+                    var o = model.moveOffset
+                    switch handle.axis {
+                    case 0: o.x = $0
+                    case 1: o.y = $0
+                    default: o.z = $0
+                    }
+                    model.setMoveOffset(o)
+                }
+            }
+        }
+        .position(position)
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { drag in
+                    if dragStart == nil {
+                        dragStart = DragStart(value: value, direction: handle.screenDirection,
+                                              pointsPerMM: max(handle.pointsPerMM, 0.2))
+                        model.beginMoveDrag()
+                    }
+                    guard let start = dragStart else { return }
+                    let along = drag.translation.width * start.direction.dx + drag.translation.height * start.direction.dy
+                    let mm = Double(along / start.pointsPerMM)
+                    model.updateMoveDrag(axis: handle.axis, value: ((start.value + mm) * 10).rounded() / 10)
+                }
+                .onEnded { _ in
+                    guard dragStart != nil else { return }
+                    model.endMoveDrag()
                     dragStart = nil
                 }
         )

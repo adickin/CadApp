@@ -63,6 +63,8 @@ struct MetalView: UIViewRepresentable {
     /// The selected extrusion's drag arrow (ROADMAP.md Phase 6e).
     var extrudeHandle: AppModel.ExtrudeHandleGeometry?
     var onHandleProjected: ((Renderer.ProjectedHandle?) -> Void)?
+    var moveHandles: [AppModel.MoveHandleGeometry] = []
+    var onMoveHandlesProjected: (([Renderer.ProjectedMoveHandle]) -> Void)?
     /// Written by `updateUIView` with a screen-to-sketch-plane unprojection
     /// query (ROADMAP.md Phase 5h) -- lets `ContentView`'s dimension-label
     /// drag gesture (a plain SwiftUI overlay, never a raw touch) reuse the
@@ -164,6 +166,8 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.onLabelsProjected = onLabelsProjected
         context.coordinator.renderer?.extrudeHandle = extrudeHandle
         context.coordinator.renderer?.onHandleProjected = onHandleProjected
+        context.coordinator.renderer?.moveHandles = moveHandles
+        context.coordinator.renderer?.onMoveHandlesProjected = onMoveHandlesProjected
 
         // SS7.6's one narrow branch point: which gesture drives which
         // camera method flips here, everything else about `Camera` is

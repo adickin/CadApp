@@ -325,6 +325,15 @@ final class AppModel: ObservableObject {
     /// The same bound at the face level (ROADMAP.md Phase 6b) -- see
     /// `FaceSelection`.
     private var pickableFaceIndexLimit = 0
+    /// Which node each drawn body is, and which merged face/edge indices
+    /// belong to it (ROADMAP.md Phase 6i) -- what lets a tap pick a *body*.
+    private struct BodyRange {
+        let nodeID: NodeID
+        let faces: Range<Int>
+        let edges: Range<Int>
+    }
+    private var bodyRanges: [BodyRange] = []
+    private var displayedBodyIDs: [NodeID] = []
     private let evaluator = Evaluator()
     private let history: DocumentHistory
 
@@ -764,6 +773,8 @@ final class AppModel: ObservableObject {
             // (`updateAdaptiveTessellation`) re-draws the old bodies from
             // `displayedShapes`, and face picks still resolve against them.
             displayedShapes = []
+            displayedBodyIDs = []
+            bodyRanges = []
             evaluatedShapes = [:]
             pickableEdgeIndexLimit = 0
             pickableFaceIndexLimit = 0
@@ -816,15 +827,17 @@ final class AppModel: ObservableObject {
             self.evaluatedShapes = result.shapes.compactMapValues { try? $0.get() }
             self.refreshFaceSelection()
 
-            let shapes = displayNodeIDs.compactMap { id -> Shape? in
-                if case .success(let shape) = result.shapes[id] { return shape }
+            let drawn = displayNodeIDs.compactMap { id -> (NodeID, Shape)? in
+                if case .success(let shape) = result.shapes[id] { return (id, shape) }
                 return nil
             }
+            let shapes = drawn.map(\.1)
             // Never lose the user's work (SS8.1): with nothing evaluable,
             // keep the last-good mesh on screen and surface the failure via
             // `evaluationErrors` instead of clearing the view.
             guard !shapes.isEmpty else { return }
             self.displayedShapes = shapes
+            self.displayedBodyIDs = drawn.map(\.0)
             self.retessellate(shapes, deflection: self.currentDeflection)
         }
     }
@@ -871,6 +884,11 @@ final class AppModel: ObservableObject {
                 self.edges = merged.edges
                 self.pickableEdgeIndexLimit = merged.pickableEdgeIndexLimit
                 self.pickableFaceIndexLimit = merged.pickableFaceIndexLimit
+                self.bodyRanges = merged.faceBounds.count == self.displayedBodyIDs.count
+                    ? zip(self.displayedBodyIDs, zip(merged.faceBounds, merged.edgeBounds)).map {
+                        BodyRange(nodeID: $0, faces: $1.0, edges: $1.1)
+                    }
+                    : []
             }
         }
     }
@@ -882,13 +900,14 @@ final class AppModel: ObservableObject {
     /// which must not be offered as a fillet/chamfer target (Phase 6a) or as
     /// a sketch plane (Phase 6b) on the tip.
     nonisolated private static func merged(_ tessellated: [(mesh: Mesh, edges: EdgePolylines)])
-        -> (mesh: Mesh, edges: EdgePolylines, pickableEdgeIndexLimit: Int, pickableFaceIndexLimit: Int)? {
+        -> (mesh: Mesh, edges: EdgePolylines, pickableEdgeIndexLimit: Int, pickableFaceIndexLimit: Int,
+            faceBounds: [Range<Int>], edgeBounds: [Range<Int>])? {
         guard !tessellated.isEmpty else { return nil }
         if tessellated.count == 1 {
             let only = tessellated[0]
             let limit = (only.edges.polylines.map(\.edgeIndex).max()).map { $0 + 1 } ?? 0
             let faceLimit = (only.mesh.faceIds.max()).map { Int($0) + 1 } ?? 0
-            return (only.mesh, only.edges, limit, faceLimit)
+            return (only.mesh, only.edges, limit, faceLimit, [0..<faceLimit], [0..<limit])
         }
 
         var vertices: [Float] = []
@@ -900,6 +919,8 @@ final class AppModel: ObservableObject {
         var edgeIndexOffset = 0
         var pickableEdgeIndexLimit = 0
         var pickableFaceIndexLimit = 0
+        var faceBounds: [Range<Int>] = []
+        var edgeBounds: [Range<Int>] = []
 
         for (index, piece) in tessellated.enumerated() {
             vertices += piece.mesh.vertices
@@ -909,9 +930,12 @@ final class AppModel: ObservableObject {
                 EdgePolylines.Polyline(points: $0.points, edgeIndex: $0.edgeIndex + edgeIndexOffset)
             }
 
+            let faceStart = Int(faceIdOffset), edgeStart = edgeIndexOffset
             vertexOffset += UInt32(piece.mesh.vertexCount)
             faceIdOffset += (piece.mesh.faceIds.max() ?? 0) + 1
             edgeIndexOffset += (piece.edges.polylines.map(\.edgeIndex).max() ?? 0) + 1
+            faceBounds.append(faceStart..<Int(faceIdOffset))
+            edgeBounds.append(edgeStart..<edgeIndexOffset)
             if index == 0 {
                 pickableEdgeIndexLimit = edgeIndexOffset
                 pickableFaceIndexLimit = Int(faceIdOffset)
@@ -922,7 +946,9 @@ final class AppModel: ObservableObject {
             Mesh(vertices: vertices, indices: indices, faceIds: faceIds),
             EdgePolylines(polylines: polylines),
             pickableEdgeIndexLimit,
-            pickableFaceIndexLimit
+            pickableFaceIndexLimit,
+            faceBounds,
+            edgeBounds
         )
     }
 
@@ -1401,6 +1427,156 @@ final class AppModel: ObservableObject {
             !seeds.contains { SketchProfileBuilder.contains(point: $0, region: region) }
         }
         if remaining.isEmpty { finishSketch() }
+    }
+
+
+    // MARK: - Moving a body (ROADMAP.md Phase 6i)
+
+    /// What the Move tool is acting on. The tip is addressed as `.tip`, not by
+    /// node ID, because moving it appends a new node and so changes the ID;
+    /// a staged body's ID changes too, but `applyMoveOffset` re-points this.
+    enum MoveTarget: Equatable {
+        case tip
+        case staged(NodeID)
+    }
+
+    @Published var moveToolActive = false {
+        didSet { if !moveToolActive { moveTarget = nil } }
+    }
+    @Published private(set) var moveTarget: MoveTarget?
+    private var lastMoveBounds: (min: SIMD3<Float>, max: SIMD3<Float>)?
+
+    /// One drag arrow per world axis (0 = X, 1 = Y, 2 = Z), at the body's
+    /// bounding-box face along that axis.
+    struct MoveHandleGeometry: Equatable, Identifiable {
+        let axis: Int
+        let anchor: SIMD3<Float>
+        let direction: SIMD3<Float>
+        var id: Int { axis }
+    }
+
+    private var moveStep: FeatureStep? {
+        switch moveTarget {
+        case .tip: return features.last
+        case .staged(let id): return stagedBodies.first { $0.nodeID == id }
+        case nil: return nil
+        }
+    }
+
+    var moveTargetDescription: String? {
+        switch moveTarget {
+        case .tip: return "Main body"
+        case .staged: return "Staged body"
+        case nil: return nil
+        }
+    }
+
+    /// How far the selected body has been moved from where it was built.
+    var moveOffset: Vector3 {
+        if let step = moveStep, case .transform(_, let matrix) = step.operation,
+           let t = matrix.pureTranslation { return t }
+        return .zero
+    }
+
+    private func selectBodyToMove(_ pick: PickResult?) {
+        guard let pick else { moveTarget = nil; selectionLabel = nil; return }
+        let node: NodeID?
+        switch pick {
+        case .face(let index): node = bodyRanges.first { $0.faces.contains(index) }?.nodeID
+        case .edge(let index): node = bodyRanges.first { $0.edges.contains(index) }?.nodeID
+        }
+        guard let node else { return }
+        if node == features.last?.nodeID {
+            moveTarget = .tip
+        } else if stagedBodies.contains(where: { $0.nodeID == node }) {
+            moveTarget = .staged(node)
+        } else {
+            return
+        }
+        selectionLabel = moveTargetDescription
+    }
+
+    var moveHandleGeometries: [MoveHandleGeometry] {
+        guard moveToolActive, let target = moveTarget, let mesh else { return [] }
+        let nodeID: NodeID?
+        switch target {
+        case .tip: nodeID = features.last?.nodeID
+        case .staged(let id): nodeID = id
+        }
+        if let range = bodyRanges.first(where: { $0.nodeID == nodeID })?.faces {
+            var lo = SIMD3<Float>(repeating: .infinity), hi = SIMD3<Float>(repeating: -.infinity)
+            for v in 0..<mesh.vertexCount where range.contains(Int(mesh.faceIds[v])) {
+                let p = SIMD3<Float>(mesh.vertices[v * 3], mesh.vertices[v * 3 + 1], mesh.vertices[v * 3 + 2])
+                lo = simd_min(lo, p); hi = simd_max(hi, p)
+            }
+            if lo.x <= hi.x { lastMoveBounds = (lo, hi) }
+        }
+        guard let b = lastMoveBounds else { return [] }
+        let centre = (b.min + b.max) / 2, half = (b.max - b.min) / 2
+        return (0..<3).map { axis in
+            var dir = SIMD3<Float>.zero
+            dir[axis] = 1
+            return MoveHandleGeometry(axis: axis, anchor: centre + dir * half[axis], direction: dir)
+        }
+    }
+
+    /// Sets the selected body's absolute displacement. Updating an existing
+    /// pure-translation transform in place (rather than stacking another)
+    /// keeps repeated moves to one node.
+    @discardableResult
+    private func applyMoveOffset(_ offset: Vector3) -> Bool {
+        let matrix = Matrix4.translation(dx: offset.x, dy: offset.y, dz: offset.z)
+        switch moveTarget {
+        case .tip:
+            guard let last = features.last else { return false }
+            if case .transform(let node, let m) = last.operation, m.pureTranslation != nil {
+                features[features.count - 1].operation = .transform(node: node, matrix: matrix)
+            } else {
+                features.append(FeatureStep(nodeID: NodeID(), operation: .transform(node: last.nodeID, matrix: matrix)))
+            }
+        case .staged(let id):
+            guard let i = stagedBodies.firstIndex(where: { $0.nodeID == id }) else { return false }
+            let step = stagedBodies[i]
+            if case .transform(let node, let m) = step.operation, m.pureTranslation != nil {
+                stagedBodies[i].operation = .transform(node: node, matrix: matrix)
+            } else {
+                // The original node must stay in the document, now as the
+                // transform's input (it classifies as "consumed" on reload).
+                let moved = FeatureStep(nodeID: NodeID(), operation: .transform(node: id, matrix: matrix))
+                consumedBodies.append(step)
+                stagedBodies[i] = moved
+                moveTarget = .staged(moved.nodeID)
+            }
+        case nil:
+            return false
+        }
+        return true
+    }
+
+    /// Typed offset -- one undo step.
+    func setMoveOffset(_ offset: Vector3) {
+        guard offset.x.isFinite, offset.y.isFinite, offset.z.isFinite, applyMoveOffset(offset) else { return }
+        reevaluate()
+    }
+
+    func beginMoveDrag() { history.beginCoalescing() }
+
+    func updateMoveDrag(axis: Int, value: Double) {
+        var offset = moveOffset
+        switch axis {
+        case 0: offset.x = value
+        case 1: offset.y = value
+        default: offset.z = value
+        }
+        guard applyMoveOffset(offset) else { return }
+        history.update(document)
+        evaluateAndAutosave()
+    }
+
+    func endMoveDrag() {
+        history.endCoalescing()
+        canUndo = history.canUndo
+        canRedo = history.canRedo
     }
 
     // MARK: - Extrusion editing (ROADMAP.md Phase 6e)
@@ -2577,6 +2753,10 @@ final class AppModel: ObservableObject {
     /// in `edges` (Phase 3's `k_edge_polylines`) rather than needing any new
     /// renderer/bridge plumbing.
     func handlePick(_ pick: PickResult?) {
+        if moveToolActive {
+            selectBodyToMove(pick)
+            return
+        }
         switch pick {
         case .face(let index):
             selectionLabel = "Face \(index)"
