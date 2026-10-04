@@ -205,6 +205,19 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
         return out;
     }
 
+    // 3D measurements (ROADMAP.md Phase 6j): `in.edgeId` is a colour tag --
+    // 0 = fixed (same body) teal, 1 = editable (between bodies) orange,
+    // 2 = a pick waiting for its partner, white.
+    if (uniforms.lineKind == 7) {
+        EdgeFragmentOut out;
+        float3 color = in.edgeId == 0 ? float3(0.2, 0.8, 0.75)
+                     : in.edgeId == 1 ? float3(1.0, 0.55, 0.15)
+                                      : float3(1.0, 1.0, 1.0);
+        out.color = float4(color, 1.0);
+        out.id = 0;
+        return out;
+    }
+
     // Snap-candidate highlight while dragging an existing sketch point
     // (ROADMAP.md Phase 5e) -- bright cyan, distinct from every other kind.
     if (uniforms.lineKind == 4) {

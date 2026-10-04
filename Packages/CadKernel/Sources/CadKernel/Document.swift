@@ -89,6 +89,8 @@ public struct Document: Codable, Equatable, Sendable {
     public var roots: [NodeID]
     public var datums: [DatumID: Datum]
     public var sketches: [SketchID: Sketch]
+    /// ROADMAP.md Phase 6j. Absent in documents saved before it existed.
+    public var measurements: [MeasurementID: ModelMeasurement]
 
     public init(
         formatVersion: Int = 1,
@@ -96,7 +98,8 @@ public struct Document: Codable, Equatable, Sendable {
         nodes: [NodeID: Node] = [:],
         roots: [NodeID] = [],
         datums: [DatumID: Datum] = BuiltInDatum.all,
-        sketches: [SketchID: Sketch] = [:]
+        sketches: [SketchID: Sketch] = [:],
+        measurements: [MeasurementID: ModelMeasurement] = [:]
     ) {
         self.formatVersion = formatVersion
         self.units = units
@@ -104,6 +107,18 @@ public struct Document: Codable, Equatable, Sendable {
         self.roots = roots
         self.datums = datums
         self.sketches = sketches
+        self.measurements = measurements
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        formatVersion = try c.decode(Int.self, forKey: .formatVersion)
+        units = try c.decode(Unit.self, forKey: .units)
+        nodes = try c.decode([NodeID: Node].self, forKey: .nodes)
+        roots = try c.decode([NodeID].self, forKey: .roots)
+        datums = try c.decode([DatumID: Datum].self, forKey: .datums)
+        sketches = try c.decode([SketchID: Sketch].self, forKey: .sketches)
+        measurements = try c.decodeIfPresent([MeasurementID: ModelMeasurement].self, forKey: .measurements) ?? [:]
     }
 
     public func node(_ id: NodeID) -> Node? {

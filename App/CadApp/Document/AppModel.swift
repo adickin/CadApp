@@ -552,6 +552,7 @@ final class AppModel: ObservableObject {
         let initialSketches: [SketchID: Sketch]
         let initialStagedBodies: [FeatureStep]
         let initialConsumedBodies: [FeatureStep]
+        let initialMeasurements: [MeasurementID: ModelMeasurement]
 
         if let restoredDocument = Self.loadAutosaveDocument() {
             let linearized = FeatureTimeline.linearize(restoredDocument)
@@ -560,7 +561,9 @@ final class AppModel: ObservableObject {
             initialSketches = restoredDocument.sketches
             initialStagedBodies = offChain.staged
             initialConsumedBodies = offChain.consumed
+            initialMeasurements = restoredDocument.measurements
         } else {
+            initialMeasurements = [:]
             initialFeatures = []
             initialSketches = [:]
             initialStagedBodies = []
@@ -569,13 +572,15 @@ final class AppModel: ObservableObject {
 
         let seedDocument = Self.makeDocument(
             features: initialFeatures, sketches: initialSketches, stagedBodies: initialStagedBodies,
-            consumedBodies: initialConsumedBodies, displayNodeID: initialFeatures.last?.nodeID
+            consumedBodies: initialConsumedBodies, displayNodeID: initialFeatures.last?.nodeID,
+            measurements: initialMeasurements
         )
 
         self.features = initialFeatures
         self.sketches = initialSketches
         self.stagedBodies = initialStagedBodies
         self.consumedBodies = initialConsumedBodies
+        self.measurements = initialMeasurements
         self.unconsumedSketchOrder = Self.unusedSketchIDs(
             in: initialSketches, usedBy: initialFeatures + initialStagedBodies + initialConsumedBodies)
         self.history = DocumentHistory(initial: seedDocument)
@@ -590,15 +595,18 @@ final class AppModel: ObservableObject {
     private var document: Document {
         Self.makeDocument(
             features: features, sketches: sketches, stagedBodies: stagedBodies,
-            consumedBodies: consumedBodies, displayNodeID: features.last?.nodeID)
+            consumedBodies: consumedBodies, displayNodeID: features.last?.nodeID,
+            measurements: measurements)
     }
 
     private static func makeDocument(
         features: [FeatureStep], sketches: [SketchID: Sketch],
-        stagedBodies: [FeatureStep], consumedBodies: [FeatureStep], displayNodeID: NodeID?
+        stagedBodies: [FeatureStep], consumedBodies: [FeatureStep], displayNodeID: NodeID?,
+        measurements: [MeasurementID: ModelMeasurement] = [:]
     ) -> Document {
         var doc = Document()
         doc.sketches = sketches
+        doc.measurements = measurements
         for step in features + stagedBodies + consumedBodies {
             doc.nodes[step.nodeID] = Node(id: step.nodeID, operation: step.operation)
         }
@@ -628,6 +636,8 @@ final class AppModel: ObservableObject {
         features = []
         stagedBodies = []
         consumedBodies = []
+        measurements = [:]
+        measureFirst = nil
         sketches = [:]
         unconsumedSketchOrder = []
         dimensionPlacements = [:]
@@ -664,6 +674,7 @@ final class AppModel: ObservableObject {
         sketches = doc.sketches
         stagedBodies = offChain.staged
         consumedBodies = offChain.consumed
+        measurements = doc.measurements
         unconsumedSketchOrder = Self.unusedSketchIDs(
             in: sketches, usedBy: features + stagedBodies + consumedBodies)
         previewingStagedBodyID = nil
@@ -1430,6 +1441,163 @@ final class AppModel: ObservableObject {
     }
 
 
+
+    // MARK: - Measurements (ROADMAP.md Phase 6j)
+
+    @Published private(set) var measurements: [MeasurementID: ModelMeasurement] = [:]
+    @Published var measureToolActive = false {
+        didSet {
+            if !measureToolActive { measureFirst = nil; measureMessage = nil }
+            else { measureMessage = "Tap a flat face or an edge." }
+        }
+    }
+    /// The first reference of a measurement in progress.
+    @Published private(set) var measureFirst: MeasureRef?
+    @Published private(set) var measureMessage: String?
+
+    struct MeasureLine {
+        let points: [SIMD3<Float>]
+        /// 0 = fixed (same body), 1 = editable (between bodies), 2 = pending pick.
+        let tag: UInt32
+    }
+
+    struct MeasureLabelGeometry: Equatable, Identifiable {
+        let id: MeasurementID
+        let anchor: SIMD3<Float>
+        let text: String
+        let editable: Bool
+    }
+
+    struct MeasurementRow: Identifiable {
+        let id: MeasurementID
+        let value: Double
+        let editable: Bool
+    }
+
+    private var resolvedMeasurements: [(id: MeasurementID, measurement: ModelMeasurement, resolved: ResolvedMeasurement)] {
+        let doc = document
+        return measurements.values
+            .sorted { $0.id.uuid.uuidString < $1.id.uuid.uuidString }
+            .compactMap { m in
+                guard doc.nodes[m.a.node] != nil, doc.nodes[m.b.node] != nil,
+                      let r = MeasurementResolver.resolve(m, in: doc) else { return nil }
+                return (m.id, m, r)
+            }
+    }
+
+    var measurementRows: [MeasurementRow] {
+        resolvedMeasurements.map { MeasurementRow(id: $0.id, value: $0.resolved.value, editable: !$0.resolved.isFixed) }
+    }
+
+    var measurementLabels: [MeasureLabelGeometry] {
+        resolvedMeasurements.map { item in
+            let r = item.resolved
+            let mid = SIMD3<Float>(Float((r.start.x + r.end.x) / 2), Float((r.start.y + r.end.y) / 2), Float((r.start.z + r.end.z) / 2))
+            return MeasureLabelGeometry(id: item.id, anchor: mid, text: String(format: "%.1f", r.value), editable: !r.isFixed)
+        }
+    }
+
+    var measurementLines: [MeasureLine] {
+        func f(_ p: Point3) -> SIMD3<Float> { SIMD3<Float>(Float(p.x), Float(p.y), Float(p.z)) }
+        /// A small 3-axis cross marking a picked spot.
+        func cross(_ p: Point3, _ size: Double) -> [[SIMD3<Float>]] {
+            [[f(Point3(x: p.x - size, y: p.y, z: p.z)), f(Point3(x: p.x + size, y: p.y, z: p.z))],
+             [f(Point3(x: p.x, y: p.y - size, z: p.z)), f(Point3(x: p.x, y: p.y + size, z: p.z))],
+             [f(Point3(x: p.x, y: p.y, z: p.z - size)), f(Point3(x: p.x, y: p.y, z: p.z + size))]]
+        }
+        var lines: [MeasureLine] = []
+        for item in resolvedMeasurements {
+            let r = item.resolved, tag: UInt32 = r.isFixed ? 0 : 1
+            lines.append(MeasureLine(points: [f(r.start), f(r.end)], tag: tag))
+            // Arrowheads: two short strokes back from each end.
+            let u = r.direction
+            let helper = abs(u.x) < 0.9 ? Vector3(x: 1, y: 0, z: 0) : Vector3(x: 0, y: 1, z: 0)
+            let side = u.cross(helper).normalized
+            let size = min(max(r.value * 0.06, 0.8), 4)
+            for (tip, sign) in [(r.start, 1.0), (r.end, -1.0)] {
+                for s in [-1.0, 1.0] {
+                    let back = Point3(
+                        x: tip.x + (u.x * sign + side.x * s * 0.4) * size,
+                        y: tip.y + (u.y * sign + side.y * s * 0.4) * size,
+                        z: tip.z + (u.z * sign + side.z * s * 0.4) * size)
+                    lines.append(MeasureLine(points: [f(tip), f(back)], tag: tag))
+                }
+            }
+            // Extension lines from the picked spots, where they differ from the ends.
+            let m = item.measurement
+            let doc = document
+            for (ref, end) in [(m.a, r.start), (m.b, r.end)] {
+                let o = MeasurementResolver.worldPoint(ref, in: doc)
+                if abs(o.x - end.x) + abs(o.y - end.y) + abs(o.z - end.z) > 1e-6 {
+                    lines.append(MeasureLine(points: [f(o), f(end)], tag: tag))
+                }
+            }
+        }
+        if let first = measureFirst {
+            let p = MeasurementResolver.worldPoint(first, in: document)
+            for stroke in cross(p, 1.5) { lines.append(MeasureLine(points: stroke, tag: 2)) }
+        }
+        return lines
+    }
+
+    private func measurePick(_ pick: PickResult?) {
+        guard let pick else { return }
+        let ref: MeasureRef
+        switch pick {
+        case .face(let index):
+            guard let range = bodyRanges.first(where: { $0.faces.contains(index) }),
+                  let shape = evaluatedShapes[range.nodeID] else { return }
+            guard let plane = try? shape.planarFace(at: index - range.faces.lowerBound) else {
+                measureMessage = "That face is curved -- pick a flat face or an edge."
+                return
+            }
+            ref = MeasureRef(node: range.nodeID, kind: .face, point: plane.origin, normal: plane.normal)
+        case .edge(let index):
+            guard let range = bodyRanges.first(where: { $0.edges.contains(index) }),
+                  let polyline = edges?.polylines.first(where: { $0.edgeIndex == index }) else { return }
+            ref = MeasureRef(node: range.nodeID, kind: .point, point: Self.midpoint(of: polyline))
+        }
+        guard let first = measureFirst else {
+            measureFirst = ref
+            measureMessage = "Now tap the second face or edge."
+            return
+        }
+        let m = ModelMeasurement(a: first, b: ref)
+        measurements[m.id] = m
+        measureFirst = nil
+        measureMessage = "Measurement added. Tap another face or edge to start the next."
+        reevaluate()
+    }
+
+    func deleteMeasurement(_ id: MeasurementID) {
+        guard measurements.removeValue(forKey: id) != nil else { return }
+        reevaluate()
+    }
+
+    /// Edit a between-bodies measurement by moving the second body so it reads
+    /// `value`. A fixed (same-body) measurement can't be edited.
+    func setMeasurement(_ id: MeasurementID, to value: Double) {
+        guard value.isFinite, let m = measurements[id],
+              let edit = MeasurementResolver.edit(m, to: value, in: document) else { return }
+        let target: MoveTarget
+        if edit.body == features.last?.nodeID {
+            target = .tip
+        } else if stagedBodies.contains(where: { $0.nodeID == edit.body }) {
+            target = .staged(edit.body)
+        } else {
+            measureMessage = "That body is already merged into another -- move the merged body instead."
+            return
+        }
+        let saved = moveTarget
+        moveTarget = target
+        let current = moveOffset
+        let applied = applyMoveOffset(Vector3(x: current.x + edit.delta.x, y: current.y + edit.delta.y, z: current.z + edit.delta.z))
+        // Leave the Move tool's own selection alone unless it was this body.
+        if saved != target { moveTarget = saved }
+        guard applied else { return }
+        reevaluate()
+    }
+
     // MARK: - Moving a body (ROADMAP.md Phase 6i)
 
     /// What the Move tool is acting on. The tip is addressed as `.tip`, not by
@@ -1529,7 +1697,8 @@ final class AppModel: ObservableObject {
         switch moveTarget {
         case .tip:
             guard let last = features.last else { return false }
-            if case .transform(let node, let m) = last.operation, m.pureTranslation != nil {
+            if case .transform(let node, let m) = last.operation, let old = m.pureTranslation {
+                rebaseMeasurements(onNode: last.nodeID, by: Vector3(x: offset.x - old.x, y: offset.y - old.y, z: offset.z - old.z))
                 features[features.count - 1].operation = .transform(node: node, matrix: matrix)
             } else {
                 features.append(FeatureStep(nodeID: NodeID(), operation: .transform(node: last.nodeID, matrix: matrix)))
@@ -1537,7 +1706,8 @@ final class AppModel: ObservableObject {
         case .staged(let id):
             guard let i = stagedBodies.firstIndex(where: { $0.nodeID == id }) else { return false }
             let step = stagedBodies[i]
-            if case .transform(let node, let m) = step.operation, m.pureTranslation != nil {
+            if case .transform(let node, let m) = step.operation, let old = m.pureTranslation {
+                rebaseMeasurements(onNode: step.nodeID, by: Vector3(x: offset.x - old.x, y: offset.y - old.y, z: offset.z - old.z))
                 stagedBodies[i].operation = .transform(node: node, matrix: matrix)
             } else {
                 // The original node must stay in the document, now as the
@@ -1551,6 +1721,23 @@ final class AppModel: ObservableObject {
             return false
         }
         return true
+    }
+
+    /// A measurement reference is recorded in the coordinates of the node it was
+    /// picked on. Editing that very node's translation in place moves those
+    /// coordinates, so the references move with it -- otherwise the measurement
+    /// would keep pointing at where the body *used* to be.
+    private func rebaseMeasurements(onNode node: NodeID, by delta: Vector3) {
+        guard delta.x != 0 || delta.y != 0 || delta.z != 0 else { return }
+        func shifted(_ ref: MeasureRef) -> MeasureRef {
+            guard ref.node == node else { return ref }
+            var r = ref
+            r.point = Point3(x: ref.point.x + delta.x, y: ref.point.y + delta.y, z: ref.point.z + delta.z)
+            return r
+        }
+        for (id, m) in measurements {
+            measurements[id] = ModelMeasurement(id: m.id, a: shifted(m.a), b: shifted(m.b))
+        }
     }
 
     /// Typed offset -- one undo step.
@@ -2755,6 +2942,10 @@ final class AppModel: ObservableObject {
     func handlePick(_ pick: PickResult?) {
         if moveToolActive {
             selectBodyToMove(pick)
+            return
+        }
+        if measureToolActive {
+            measurePick(pick)
             return
         }
         switch pick {

@@ -5,6 +5,43 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6j: Measurements
+
+Adam: "need a way to add measurements"; edit the distance between two objects
+to place them exactly; a measurement within one object stays fixed; colour them
+differently so you can tell which is which.
+
+### Added
+- Measure tool (rail): tap a flat face or an edge, then a second one. Draws a
+  dimension line with arrowheads and a value pill. **Orange** = between two
+  different bodies, tap the pill to type a distance and the second body moves to
+  make it true. **Teal + lock** = both on the same body, fixed. White cross marks
+  a first pick waiting for its partner. Measurements are listed (with delete) in
+  the Tool page and saved in the document (`Document.measurements`, optional on
+  load so old files open).
+- Kernel (`Measurement.swift`, 6 new tests, 118 total): `MeasureRef` records a
+  place on a body in its node's coordinates; `MeasurementResolver` follows the
+  body forward through moves/fillets/booleans (`head`), so the measurement tracks
+  the part. Merging two bodies (boolean) makes their measurement fixed. Faces
+  measure perpendicular to the plane; face-to-edge uses that plane too; edge-to-edge
+  is straight-line between midpoints.
+- Moving a body edited in place now shifts references picked on that node
+  (`rebaseMeasurements`) -- found by the self-test: without it an edit changed
+  nothing.
+
+### Verified / not
+- Real `AppModel` on the simulator (temporary self-test, removed): box top to a
+  moved cylinder's bottom cap read 10, editing to 25 moved the cylinder and
+  re-read 25, a same-body measurement read 20 and was fixed, undo restored.
+  Screenshot shows the orange line and pill. Not exercised: tapping the pill and
+  the on-screen picking (no touch injection here).
+- Limits, not hidden: no vertex picking (edges measure from their midpoint); only
+  flat faces; value is plane/midpoint distance, not true minimum distance between
+  curved shapes (no OCCT `BRepExtrema` -- see ROADMAP open items); a body already
+  merged as a boolean tool can't be moved independently, so its measurements
+  become fixed; lines are drawn with depth test, so they can be hidden behind a
+  body.
+
 ## [Unreleased] — Phase 6i: Move a body
 
 Adam: "Can't move an object after it's been extruded."

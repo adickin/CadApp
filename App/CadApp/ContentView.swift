@@ -20,6 +20,7 @@ struct ContentView: View {
     @AppStorage("inspectorVisible") private var inspectorVisible = true
     @StateObject private var handleOverlay = ExtrudeHandleOverlay()
     @StateObject private var moveOverlay = MoveHandleOverlay()
+    @StateObject private var measureOverlay = MeasureLabelOverlay()
     @Environment(\.scenePhase) private var scenePhase
 
     /// Which non-sketch tool the right-hand inspector is showing parameters
@@ -51,7 +52,7 @@ struct ContentView: View {
     }
 
     private enum InspectorTool: Equatable {
-        case none, box, cylinder, filletChamfer, combine, move
+        case none, box, cylinder, filletChamfer, combine, move, measure
     }
 
     var body: some View {
@@ -85,6 +86,9 @@ struct ContentView: View {
                 onLabelsProjected: { labelOverlay.labels = $0 },
                 extrudeHandle: model.extrudeHandleGeometry,
                 onHandleProjected: { handleOverlay.handle = $0 },
+                measurementLines: model.measurementLines,
+                measureLabels: model.measurementLabels,
+                onMeasureLabelsProjected: { measureOverlay.labels = $0 },
                 moveHandles: model.moveHandleGeometries,
                 onMoveHandlesProjected: { moveOverlay.handles = $0 },
                 unprojector: unprojector
@@ -105,6 +109,7 @@ struct ContentView: View {
 
                 ExtrudeHandleLayer(overlay: handleOverlay, model: model)
                 MoveHandleLayer(overlay: moveOverlay, model: model)
+                MeasureLabelLayer(overlay: measureOverlay, model: model)
             }
 
             // ROADMAP.md Phase 5i -- **must stay below `.overlay`**, not
@@ -228,6 +233,9 @@ struct ContentView: View {
                     RailButton(icon: "arrow.up.and.down.and.arrow.left.and.right", title: "Move",
                                enabled: !sketching && hasBody,
                                active: inspector == .move) { inspector = inspector == .move ? .none : .move }
+                    RailButton(icon: "ruler", title: "Measure",
+                               enabled: !sketching && hasBody,
+                               active: inspector == .measure) { inspector = inspector == .measure ? .none : .measure }
                     RailButton(icon: "plus.square.on.square", title: "Combine",
                                enabled: !sketching && !model.stagedBodies.isEmpty,
                                active: inspector == .combine) { inspector = .combine }
@@ -307,6 +315,7 @@ struct ContentView: View {
         // brings the page that shows it to the front.
         .onChange(of: inspector) { _, tool in
             model.moveToolActive = (tool == .move)
+            model.measureToolActive = (tool == .measure)
             if tool != .none { inspectorTab = .tool }
         }
         .onChange(of: model.activeSketchIsPresent) { _, _ in inspectorTab = .tool }
@@ -328,6 +337,40 @@ struct ContentView: View {
             case .filletChamfer: filletChamferSection
             case .combine: stagedBodySection
             case .move: moveInspector
+            case .measure: measureInspector
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var measureInspector: some View {
+        Text("Measure").font(.headline)
+        Text(model.measureMessage ?? "Tap a flat face or an edge.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 12) {
+            Label("Between bodies -- tap to edit", systemImage: "circle.fill").foregroundStyle(.orange)
+            Label("Same body -- fixed", systemImage: "circle.fill").foregroundStyle(.teal)
+        }
+        .font(.caption2)
+        .labelStyle(.titleAndIcon)
+        .fixedSize(horizontal: false, vertical: true)
+
+        if !model.measurementRows.isEmpty {
+            Divider()
+            ForEach(model.measurementRows) { row in
+                HStack {
+                    Image(systemName: row.editable ? "circle.fill" : "lock.fill")
+                        .foregroundStyle(row.editable ? Color.orange : Color.teal)
+                        .font(.caption)
+                    Text(String(format: "%.2f mm", row.value)).font(.caption.monospacedDigit())
+                    Spacer()
+                    Button(role: .destructive) { model.deleteMeasurement(row.id) } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
         }
     }
@@ -1209,6 +1252,52 @@ private struct MoveHandleView: View {
                     dragStart = nil
                 }
         )
+    }
+}
+
+private final class MeasureLabelOverlay: ObservableObject {
+    @Published var labels: [Renderer.ProjectedMeasureLabel] = []
+}
+
+private struct MeasureLabelLayer: View {
+    @ObservedObject var overlay: MeasureLabelOverlay
+    let model: AppModel
+
+    var body: some View {
+        ForEach(overlay.labels) { label in
+            MeasureLabelView(label: label, model: model)
+        }
+    }
+}
+
+/// A 3D measurement's value. Orange (between bodies): tap to type a new
+/// distance, which moves the second body. Teal with a lock (same body): fixed.
+private struct MeasureLabelView: View {
+    let label: Renderer.ProjectedMeasureLabel
+    let model: AppModel
+    @State private var editing = false
+
+    var body: some View {
+        let color: Color = label.editable ? .orange : .teal
+        Button {
+            if label.editable { editing = true }
+        } label: {
+            HStack(spacing: 3) {
+                if !label.editable { Image(systemName: "lock.fill").font(.system(size: 8)) }
+                Text(label.text).font(.caption.monospacedDigit().weight(.semibold))
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(.background, in: Capsule())
+            .overlay(Capsule().strokeBorder(color, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+        .position(label.screenPosition)
+        .popover(isPresented: $editing) {
+            DistancePopover(title: "Distance (mm)", initial: Double(label.text) ?? 0) {
+                model.setMeasurement(label.id, to: $0)
+            }
+        }
     }
 }
 

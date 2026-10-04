@@ -122,6 +122,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var dimensionIndexBuffer: MTLBuffer?
     private var dimensionIndexCount = 0
 
+    /// 3D measurement lines (ROADMAP.md Phase 6j), `Uniforms.lineKind == 7`;
+    /// `EdgeVertex.edgeId` carries the colour tag.
+    private var measureVertexBuffer: MTLBuffer?
+    private var measureIndexBuffer: MTLBuffer?
+    private var measureIndexCount = 0
+    private var lastMeasureSignature: [[Float]] = []
+
     /// The snap-candidate highlight ring while dragging an existing sketch
     /// point (ROADMAP.md Phase 5e) -- same pipeline/buffer shape again,
     /// `Uniforms.lineKind == 4`.
@@ -195,6 +202,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     var moveHandles: [AppModel.MoveHandleGeometry] = []
     var onMoveHandlesProjected: (([ProjectedMoveHandle]) -> Void)?
     private var lastProjectedMoveHandles: [ProjectedMoveHandle] = []
+
+    /// 3D measurement value labels, projected each frame (Phase 6j).
+    struct ProjectedMeasureLabel: Equatable, Identifiable {
+        let id: MeasurementID
+        let text: String
+        let editable: Bool
+        let screenPosition: CGPoint
+    }
+    var measureLabels: [AppModel.MeasureLabelGeometry] = []
+    var onMeasureLabelsProjected: (([ProjectedMeasureLabel]) -> Void)?
+    private var lastProjectedMeasureLabels: [ProjectedMeasureLabel] = []
 
     struct ProjectedLabel: Identifiable {
         let id: SketchEntityID
@@ -410,6 +428,39 @@ final class Renderer: NSObject, MTKViewDelegate {
         dimensionIndexBuffer = device.makeBuffer(
             bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
         dimensionIndexCount = indices.count
+    }
+
+    func update(measurementLines: [AppModel.MeasureLine]) {
+        // Called from every SwiftUI update; skip the GPU upload when unchanged.
+        let signature = measurementLines.map { line in line.points.flatMap { [$0.x, $0.y, $0.z] } + [Float(line.tag)] }
+        guard signature != lastMeasureSignature else { return }
+        lastMeasureSignature = signature
+
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        for line in measurementLines where line.points.count >= 2 {
+            for i in 0..<(line.points.count - 1) {
+                let p0 = line.points[i], p1 = line.points[i + 1]
+                let base = UInt32(verts.count)
+                let id = line.tag
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: id))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: id))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: id))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: id))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            measureVertexBuffer = nil
+            measureIndexBuffer = nil
+            measureIndexCount = 0
+            return
+        }
+        measureVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        measureIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        measureIndexCount = indices.count
     }
 
     /// The snap-candidate highlight ring while dragging an existing sketch
@@ -750,6 +801,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                 indexBuffer: dimensionIndexBuffer, indexBufferOffset: 0)
         }
 
+        if let measureVertexBuffer, let measureIndexBuffer, measureIndexCount > 0 {
+            uniforms.lineKind = 7
+            uniforms.lineWidthPx = 3.0 * screenScale
+            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(measureVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: measureIndexCount, indexType: .uint32,
+                indexBuffer: measureIndexBuffer, indexBufferOffset: 0)
+            uniforms.lineWidthPx = 2.0 * screenScale
+        }
+
         if let snapHighlightVertexBuffer, let snapHighlightIndexBuffer, snapHighlightIndexCount > 0 {
             uniforms.lineKind = 4
             encoder.setRenderPipelineState(edgePipelineState)
@@ -832,6 +897,17 @@ final class Renderer: NSObject, MTKViewDelegate {
             if projected != lastProjectedHandle {
                 lastProjectedHandle = projected
                 onHandleProjected?(projected)
+            }
+        }
+        if onMeasureLabelsProjected != nil {
+            let viewSize = view.bounds.size
+            let projected = measureLabels.compactMap { label -> ProjectedMeasureLabel? in
+                guard let p = project(label.anchor, viewSize: viewSize) else { return nil }
+                return ProjectedMeasureLabel(id: label.id, text: label.text, editable: label.editable, screenPosition: p)
+            }
+            if projected != lastProjectedMeasureLabels {
+                lastProjectedMeasureLabels = projected
+                onMeasureLabelsProjected?(projected)
             }
         }
         if onMoveHandlesProjected != nil {

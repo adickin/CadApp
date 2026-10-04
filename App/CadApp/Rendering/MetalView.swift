@@ -63,6 +63,9 @@ struct MetalView: UIViewRepresentable {
     /// The selected extrusion's drag arrow (ROADMAP.md Phase 6e).
     var extrudeHandle: AppModel.ExtrudeHandleGeometry?
     var onHandleProjected: ((Renderer.ProjectedHandle?) -> Void)?
+    var measurementLines: [AppModel.MeasureLine] = []
+    var measureLabels: [AppModel.MeasureLabelGeometry] = []
+    var onMeasureLabelsProjected: (([Renderer.ProjectedMeasureLabel]) -> Void)?
     var moveHandles: [AppModel.MoveHandleGeometry] = []
     var onMoveHandlesProjected: (([Renderer.ProjectedMoveHandle]) -> Void)?
     /// Written by `updateUIView` with a screen-to-sketch-plane unprojection
@@ -166,6 +169,9 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.onLabelsProjected = onLabelsProjected
         context.coordinator.renderer?.extrudeHandle = extrudeHandle
         context.coordinator.renderer?.onHandleProjected = onHandleProjected
+        context.coordinator.renderer?.update(measurementLines: measurementLines)
+        context.coordinator.renderer?.measureLabels = measureLabels
+        context.coordinator.renderer?.onMeasureLabelsProjected = onMeasureLabelsProjected
         context.coordinator.renderer?.moveHandles = moveHandles
         context.coordinator.renderer?.onMoveHandlesProjected = onMoveHandlesProjected
 
