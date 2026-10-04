@@ -5,6 +5,35 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6h: Panel fixes, tabbed inspector, confirm-able numbers
+
+Adam's first real-use feedback: Combine Union/Subtract and the fillet "All
+edges / Tap to select" control "just close the side menu"; the right panel is
+"too much"; no easy way to confirm a typed number; the extrude number isn't
+tappable; no sign the app is in mm.
+
+### Root cause
+Both panels carried a `.simultaneousGesture` swipe-to-hide (horizontal drag
+> 40pt). Sliding a finger across a segmented Picker is exactly that drag, so it
+hid the panel instead of changing the segment. Removed; the edge tab is the only
+hide control now.
+
+### Changed
+- Right panel is tabbed (Tool / Features / Extrusions / Info); one page at a
+  time. Picking a tool, opening a sketch or selecting an extrusion brings its
+  page forward.
+- `NumberField`: a check button appears beside a focused field; tapping it or
+  tapping away commits (and dismisses the keypad).
+- Tapping the number under the extrude arrow opens a small popover to type the
+  distance.
+- "mm" badge at the top of the viewport.
+
+### Verified / not
+- App builds and launches on the iPhone 16 Pro simulator; screenshot shows the
+  tab strip and badge. Not exercised (no touch injection here): dragging across
+  the segmented controls, the keypad check button, the popover. Needs on-device
+  confirmation.
+
 ## [Unreleased] — Phase 6g: World planes always visible
 
 Adam: "the x-y-z planes should stay visible at all times. It keeps

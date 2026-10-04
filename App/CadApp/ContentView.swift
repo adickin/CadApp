@@ -13,6 +13,7 @@ struct ContentView: View {
     /// see `SketchPlaneUnprojector` for why it isn't a `@State` closure.
     @State private var unprojector = SketchPlaneUnprojector()
     @State private var inspector: InspectorTool = .none
+    @State private var inspectorTab: InspectorTab = .tool
     @State private var confirmingClear = false
     /// Either side panel can be slid away to give the model the whole screen.
     @AppStorage("railVisible") private var railVisible = true
@@ -26,6 +27,28 @@ struct ContentView: View {
     private static let railWidth: CGFloat = 112
     private static let inspectorWidth: CGFloat = 250
 
+    /// ROADMAP.md Phase 6h: the right panel shows one page at a time.
+    private enum InspectorTab: String, CaseIterable, Identifiable {
+        case tool, features, extrusions, info
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .tool: return "slider.horizontal.3"
+            case .features: return "list.bullet"
+            case .extrusions: return "arrow.up.to.line"
+            case .info: return "info.circle"
+            }
+        }
+        var title: String {
+            switch self {
+            case .tool: return "Tool"
+            case .features: return "Features"
+            case .extrusions: return "Extrusions"
+            case .info: return "Info"
+            }
+        }
+    }
+
     private enum InspectorTool: Equatable {
         case none, box, cylinder, filletChamfer, combine
     }
@@ -35,7 +58,6 @@ struct ContentView: View {
             if railVisible {
                 toolRail
                     .transition(.move(edge: .leading))
-                    .simultaneousGesture(Self.swipeToHide(towards: .leading) { railVisible = false })
             }
 
             MetalView(
@@ -101,11 +123,21 @@ struct ContentView: View {
             if inspectorVisible {
                 inspectorPanel
                     .transition(.move(edge: .trailing))
-                    .simultaneousGesture(Self.swipeToHide(towards: .trailing) { inspectorVisible = false })
             }
         }
         .animation(.easeInOut(duration: 0.22), value: railVisible)
         .animation(.easeInOut(duration: 0.22), value: inspectorVisible)
+        // Units are millimetres only in v1 (`Document.units`); say so.
+        .overlay(alignment: .top) {
+            Text("mm")
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.secondary.opacity(0.3)))
+                .padding(.top, 4)
+                .allowsHitTesting(false)
+                .accessibilityLabel("Units: millimetres")
+        }
         // The slide tabs live on the safe-area-respecting container, not on
         // the Metal view: that view extends under the camera cutout, which
         // swallowed the tab once the rail was collapsed. Padded in by the
@@ -136,16 +168,6 @@ struct ContentView: View {
             set: { shareURL = $0?.url }
         )) { wrapped in
             ShareSheet(url: wrapped.url)
-        }
-    }
-
-    /// A deliberate, mostly-horizontal swipe toward a panel's own edge slides
-    /// it away. Long minimum distance so it never steals a scroll or a tap.
-    private static func swipeToHide(towards edge: Edge, _ hide: @escaping () -> Void) -> some Gesture {
-        DragGesture(minimumDistance: 40).onEnded { value in
-            let dx = value.translation.width, dy = value.translation.height
-            guard abs(dx) > abs(dy) * 2 else { return }
-            if (edge == .leading && dx < -40) || (edge == .trailing && dx > 40) { hide() }
         }
     }
 
@@ -237,54 +259,85 @@ struct ContentView: View {
     /// timeline. Tools themselves are on the left rail; nothing here is a
     /// tool picker.
     private var inspectorPanel: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                extrudeEditor
-
-                if model.activeSketchIsPresent {
-                    sketchInspector
-                } else if model.isChoosingSurface {
-                    surfaceChooser
-                } else {
-                    switch inspector {
-                    case .none: idleInspector
-                    case .box: boxInspector
-                    case .cylinder: cylinderInspector
-                    case .filletChamfer: filletChamferSection
-                    case .combine: stagedBodySection
-                    }
-                }
-
-                Divider()
-                featuresSection
-
-                if !model.extrusions.isEmpty {
-                    Divider()
-                    extrusionsSection
-                }
-
-                if !model.finishedSketches.isEmpty {
-                    Divider()
-                    profilesSection
-                }
-
-                Divider()
-                Text("Selection").font(.headline)
-                Text(model.selectionLabel ?? "(none)")
-                    .font(.caption)
-                    .foregroundStyle(model.selectionLabel == nil ? .secondary : .primary)
-
-                if let exportError {
-                    Text(exportError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+        VStack(spacing: 0) {
+            Picker("Page", selection: $inspectorTab) {
+                ForEach(InspectorTab.allCases) { tab in
+                    Image(systemName: tab.icon).tag(tab).accessibilityLabel(tab.title)
                 }
             }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .pickerStyle(.segmented)
+            .padding([.horizontal, .top], 10)
+            .padding(.bottom, 6)
+
+            Text(inspectorTab.title.uppercased())
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch inspectorTab {
+                    case .tool: toolPage
+                    case .features: featuresSection
+                    case .extrusions:
+                        extrudeEditor
+                        if model.extrusions.isEmpty {
+                            Text("No extrusions yet.").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            extrusionsSection
+                        }
+                    case .info: infoPage
+                    }
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .frame(width: Self.inspectorWidth)
         .background(.regularMaterial)
+        // Picking a tool, starting a sketch, or selecting an extrusion
+        // brings the page that shows it to the front.
+        .onChange(of: inspector) { _, tool in if tool != .none { inspectorTab = .tool } }
+        .onChange(of: model.activeSketchIsPresent) { _, _ in inspectorTab = .tool }
+        .onChange(of: model.isChoosingSurface) { _, choosing in if choosing { inspectorTab = .tool } }
+        .onChange(of: model.selectedExtrudeID) { _, id in if id != nil { inspectorTab = .extrusions } }
+    }
+
+    @ViewBuilder
+    private var toolPage: some View {
+        if model.activeSketchIsPresent {
+            sketchInspector
+        } else if model.isChoosingSurface {
+            surfaceChooser
+        } else {
+            switch inspector {
+            case .none: idleInspector
+            case .box: boxInspector
+            case .cylinder: cylinderInspector
+            case .filletChamfer: filletChamferSection
+            case .combine: stagedBodySection
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var infoPage: some View {
+        Text("Selection").font(.headline)
+        Text(model.selectionLabel ?? "(none)")
+            .font(.caption)
+            .foregroundStyle(model.selectionLabel == nil ? .secondary : .primary)
+
+        if !model.finishedSketches.isEmpty {
+            Divider()
+            profilesSection
+        }
+
+        if let exportError {
+            Text(exportError)
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
     }
 
     // MARK: - Extrusion editing (ROADMAP.md Phase 6e)
@@ -301,7 +354,9 @@ struct ContentView: View {
                     Button("Done") { model.selectExtrude(nil) }.font(.caption)
                 }
                 HStack(alignment: .bottom) {
-                    labeledField("Distance", value: $model.extrudeEditDistance)
+                    labeledField("Distance", value: $model.extrudeEditDistance) {
+                        model.applyExtrudeDistance(model.extrudeEditDistance)
+                    }
                     Button("Set") { model.applyExtrudeDistance(model.extrudeEditDistance) }
                 }
                 Picker("Direction", selection: Binding(
@@ -552,7 +607,7 @@ struct ContentView: View {
 
         if let selected = model.selectedSketchEntity {
             HStack(alignment: .bottom) {
-                labeledField("Dimension", value: $model.dimensionValue)
+                labeledField("Dimension", value: $model.dimensionValue) { model.commitDimension() }
                 Button("Set") { model.commitDimension() }
             }
             .id(selected)
@@ -785,15 +840,9 @@ struct ContentView: View {
 
     @State private var booleanOp: BooleanOp = .subtract
 
-    private func labeledField(_ title: String, value: Binding<Double>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            // Typed numeric input per cad-app-design.md SS7.5: "never make
-            // the user drag to hit 18.00mm."
-            TextField(title, value: value, format: .number)
-                .textFieldStyle(.roundedBorder)
-                .keyboardType(.decimalPad)
-        }
+    /// `onCommit` runs when the user confirms (check button, or tapping away).
+    private func labeledField(_ title: String, value: Binding<Double>, onCommit: (() -> Void)? = nil) -> some View {
+        NumberField(title: title, value: value, onCommit: onCommit)
     }
 
     private func export(_ makeURL: () throws -> URL) {
@@ -959,6 +1008,7 @@ private struct ExtrudeHandleView: View {
         let symmetric: Bool
     }
     @State private var dragStart: DragStart?
+    @State private var editingDistance = false
 
     /// How far past the end face the arrow sits, so it isn't on the geometry.
     private static let standoff: CGFloat = 30
@@ -980,11 +1030,21 @@ private struct ExtrudeHandleView: View {
         .overlay(Circle().strokeBorder(.white.opacity(dragStart == nil ? 0.6 : 1), lineWidth: dragStart == nil ? 1 : 3))
         .shadow(radius: 3)
         .overlay(alignment: .bottom) {
-            Text(String(format: "%.1f", model.extrudeEditDistance))
-                .font(.caption2.monospacedDigit())
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(.background, in: Capsule())
-                .offset(y: 24)
+            // Tap the number to type an exact distance (Phase 6h).
+            Button { editingDistance = true } label: {
+                Text(String(format: "%.1f", model.extrudeEditDistance))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.background, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.tint.opacity(0.6)))
+            }
+            .buttonStyle(.plain)
+            .offset(y: 28)
+            .popover(isPresented: $editingDistance) {
+                DistancePopover(title: "Distance (mm)", initial: model.extrudeEditDistance) {
+                    model.applyExtrudeDistance($0)
+                }
+            }
         }
         .position(position)
         .gesture(
@@ -1068,4 +1128,77 @@ private struct RailButton: View {
 
 #Preview {
     ContentView()
+}
+
+/// ROADMAP.md Phase 6h: a numeric field with an explicit way to confirm. The
+/// decimal pad has no Return key, so while the field is focused a check
+/// button appears beside it; tapping it (or tapping away, which blurs the
+/// field) commits and dismisses the keypad.
+struct NumberField: View {
+    let title: String
+    @Binding var value: Double
+    var onCommit: (() -> Void)?
+    var showsTitle = true
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if showsTitle { Text(title).font(.caption).foregroundStyle(.secondary) }
+            HStack(spacing: 6) {
+                // Typed numeric input per cad-app-design.md SS7.5: "never make
+                // the user drag to hit 18.00mm."
+                TextField(title, value: $value, format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .keyboardType(.decimalPad)
+                    .focused($focused)
+                    .onSubmit { confirm() }
+                if focused {
+                    Button(action: confirm) {
+                        Image(systemName: "checkmark.circle.fill").font(.title2)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel("Confirm")
+                }
+            }
+        }
+        .onChange(of: focused) { was, now in
+            // Next runloop turn: the field writes its parsed text into
+            // `value` as editing ends, and the commit must see that value.
+            if was && !now { DispatchQueue.main.async { onCommit?() } }
+        }
+    }
+
+    private func confirm() {
+        focused = false // the blur commits
+    }
+}
+
+/// A small popover with one number to type and confirm -- used by the
+/// extrude arrow's readout (Phase 6h), and reusable by any on-canvas value.
+struct DistancePopover: View {
+    let title: String
+    let onApply: (Double) -> Void
+    @State private var value: Double
+    @Environment(\.dismiss) private var dismiss
+
+    init(title: String, initial: Double, onApply: @escaping (Double) -> Void) {
+        self.title = title
+        self.onApply = onApply
+        _value = State(initialValue: initial)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            NumberField(title: title, value: $value, showsTitle: false)
+                .frame(width: 110)
+            Button("Set") {
+                onApply(value)
+                dismiss()
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(12)
+        .presentationCompactAdaptation(.popover)
+    }
 }
