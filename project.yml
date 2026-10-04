@@ -36,3 +36,17 @@ targets:
         # Info.plist). Fine here anyway since iPad and iPhone want the same
         # landscape-only restriction.
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  CadAppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: UITests
+    dependencies:
+      - target: CadApp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.adamdickin.cadapp.uitests
+        SWIFT_VERSION: "6.0"
+        DEVELOPMENT_TEAM: S2S63V4EZ9

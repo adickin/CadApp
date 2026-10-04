@@ -1579,9 +1579,8 @@ named the same way too, so nothing here stores a persistent face name.
 
 From Adam's first real-use notes.
 
-1. [x] **Root cause of "closes the side menu":** `.simultaneousGesture` swipe-to-hide
-   (horizontal drag > 40pt) on both panels fired when sliding a finger across a
-   segmented Picker (Combine Union/Subtract, Edges All/Tap-to-select). Removed.
+1. [x] **"Closes the side menu":** removed the panels' swipe-to-hide gesture. *This was
+   not the cause of the segmented controls failing* -- see Phase 6k.
 2. [x] Right panel is four tabs (Tool / Features / Extrusions / Info).
 3. [x] `NumberField`: check button while focused, commit on blur; used everywhere
    `labeledField` was.
@@ -1635,6 +1634,17 @@ From Adam's first real-use notes.
 - [ ] The sketch Dimension tool relies on both the raw-touch and tap paths reaching the app for
   a tap on a point (de-duplicated by a 0.35s window); only exercised via direct calls.
 - [ ] Pill tap/popover and on-screen picking untested on device.
+
+## Phase 6k — Segmented controls that work — STATUS: fixed and UI-tested on simulator, on-device confirmation pending
+
+1. [x] Every SwiftUI segmented `Picker` ignored selection (reproduced with XCUITest);
+   replaced with `SegmentedButtons`. UI tests added (`UITests/`, `CadAppUITests` target).
+
+**Still genuinely open:**
+
+- [ ] Root cause of the Picker failure is unknown; other SwiftUI controls (Toggle, Menu)
+  haven't been checked and none are used yet.
+- [ ] Extrude-arrow drag and the Move arrows aren't UI-tested.
 
 ## Phase 6 — Export, Files, polish (= M6, in full)
 

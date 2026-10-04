@@ -277,12 +277,9 @@ struct ContentView: View {
     /// tool picker.
     private var inspectorPanel: some View {
         VStack(spacing: 0) {
-            Picker("Page", selection: $inspectorTab) {
-                ForEach(InspectorTab.allCases) { tab in
-                    Image(systemName: tab.icon).tag(tab).accessibilityLabel(tab.title)
-                }
-            }
-            .pickerStyle(.segmented)
+            SegmentedButtons(
+                selection: $inspectorTab,
+                options: InspectorTab.allCases.map { .init(value: $0, icon: $0.icon, accessibilityLabel: $0.title) })
             .padding([.horizontal, .top], 10)
             .padding(.bottom, 6)
 
@@ -439,15 +436,13 @@ struct ContentView: View {
                     }
                     Button("Set") { model.applyExtrudeDistance(model.extrudeEditDistance) }
                 }
-                Picker("Direction", selection: Binding(
-                    get: { direction },
-                    set: { model.setSelectedExtrudeDirection($0) })
-                ) {
-                    Text(model.selectedExtrudeIsOnFace ? "Out" : "Up").tag(ExtrudeDirection.positive)
-                    Text(model.selectedExtrudeIsOnFace ? "Into" : "Down").tag(ExtrudeDirection.negative)
-                    Text("Both").tag(ExtrudeDirection.symmetric)
-                }
-                .pickerStyle(.segmented)
+                SegmentedButtons(
+                    selection: Binding(get: { direction }, set: { model.setSelectedExtrudeDirection($0) }),
+                    options: [
+                        .init(value: .positive, title: model.selectedExtrudeIsOnFace ? "Out" : "Up"),
+                        .init(value: .negative, title: model.selectedExtrudeIsOnFace ? "Into" : "Down"),
+                        .init(value: .symmetric, title: "Both"),
+                    ])
                 Text("Or drag the arrow in the view.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -722,11 +717,9 @@ struct ContentView: View {
         // to do with it, if anything, is a separate, independent choice
         // made afterward in "Profiles" below (ROADMAP.md Phase 5b).
         if model.isEditingExistingSketch {
-            Picker("Result", selection: $model.sketchOpMode) {
-                Text("Extrude").tag(SketchOpMode.extrude)
-                Text("Revolve").tag(SketchOpMode.revolve)
-            }
-            .pickerStyle(.segmented)
+            SegmentedButtons(
+                selection: $model.sketchOpMode,
+                options: [.init(value: .extrude, title: "Extrude"), .init(value: .revolve, title: "Revolve")])
 
             if model.sketchOpMode == .extrude {
                 labeledField("Extrude distance", value: $model.extrudeDistance)
@@ -786,20 +779,22 @@ struct ContentView: View {
                 // meaningful on a datum plane -- but the labels name the
                 // face's own normal when there is one, since "positive" is
                 // meaningless and "out of the face" is not.
-                Picker("Direction", selection: $model.extrudeDirection) {
-                    Text(model.isSketchingOnAFace ? "Out" : "Up").tag(ExtrudeDirection.positive)
-                    Text(model.isSketchingOnAFace ? "Into" : "Down").tag(ExtrudeDirection.negative)
-                    Text("Both").tag(ExtrudeDirection.symmetric)
-                }
-                .pickerStyle(.segmented)
+                SegmentedButtons(
+                    selection: $model.extrudeDirection,
+                    options: [
+                        .init(value: .positive, title: model.isSketchingOnAFace ? "Out" : "Up"),
+                        .init(value: .negative, title: model.isSketchingOnAFace ? "Into" : "Down"),
+                        .init(value: .symmetric, title: "Both"),
+                    ])
                 .disabled(!model.canExtrudeSelectedRegion)
 
-                Picker("Result", selection: $model.extrudeResult) {
-                    Text("New Body").tag(ExtrudeResult.newBody)
-                    Text("Join").tag(ExtrudeResult.join)
-                    Text("Cut").tag(ExtrudeResult.cut)
-                }
-                .pickerStyle(.segmented)
+                SegmentedButtons(
+                    selection: $model.extrudeResult,
+                    options: [
+                        .init(value: .newBody, title: "New Body"),
+                        .init(value: .join, title: "Join"),
+                        .init(value: .cut, title: "Cut"),
+                    ])
                 .disabled(!model.canExtrudeSelectedRegion || model.features.isEmpty)
 
                 Button(Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
@@ -884,12 +879,13 @@ struct ContentView: View {
         Text(model.stagedBodies.count == 1 ? "Staged Body" : "Staged Bodies (\(model.stagedBodies.count))")
             .font(.headline)
 
-        Picker("Combine", selection: $booleanOp) {
-            Text("Union").tag(BooleanOp.union)
-            Text("Subtract").tag(BooleanOp.subtract)
-            Text("Intersect").tag(BooleanOp.intersect)
-        }
-        .pickerStyle(.segmented)
+        SegmentedButtons(
+            selection: $booleanOp,
+            options: [
+                .init(value: .union, title: "Union"),
+                .init(value: .subtract, title: "Subtract"),
+                .init(value: .intersect, title: "Intersect"),
+            ])
 
         ForEach(model.stagedBodies, id: \.nodeID) { body in
             VStack(alignment: .leading, spacing: 4) {
@@ -921,11 +917,9 @@ struct ContentView: View {
 
         labeledField(model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue)
 
-        Picker("Edges", selection: $model.edgeSelectionMode) {
-            Text("All edges").tag(EdgeSelectionMode.all)
-            Text("Tap to select").tag(EdgeSelectionMode.tapToSelect)
-        }
-        .pickerStyle(.segmented)
+        SegmentedButtons(
+            selection: $model.edgeSelectionMode,
+            options: [.init(value: .all, title: "All edges"), .init(value: .tapToSelect, title: "Tap to select")])
 
         if model.edgeSelectionMode == .tapToSelect {
             Text(model.pickedEdgePoint == nil ? "Tap an edge in the viewport" : "Edge selected")
@@ -1450,5 +1444,58 @@ struct DistancePopover: View {
         }
         .padding(12)
         .presentationCompactAdaptation(.popover)
+    }
+}
+
+/// A segmented control built from plain Buttons.
+///
+/// Every SwiftUI `Picker(.segmented)` in the app ignored taps and drags on
+/// device and in the simulator -- the selection bubble moved and then snapped
+/// back to the first segment (Adam's reports: Combine Union/Subtract, edge
+/// mode, extrude direction, then the panel tabs). Plain Buttons in the same
+/// panels worked, and swapping a segment's content or removing the tab
+/// `onChange` handlers did not help, so the root cause of the Picker failure
+/// is not established; this sidesteps it.
+struct SegmentedButtons<Value: Hashable>: View {
+    struct Option: Identifiable {
+        let value: Value
+        var title: String?
+        var icon: String?
+        var accessibilityLabel: String?
+        var id: Value { value }
+    }
+
+    @Binding var selection: Value
+    let options: [Option]
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options) { option in
+                let selected = option.value == selection
+                Button {
+                    selection = option.value
+                } label: {
+                    Group {
+                        if let icon = option.icon {
+                            Image(systemName: icon)
+                        } else {
+                            Text(option.title ?? "").lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                    }
+                    .font(.caption.weight(selected ? .semibold : .regular))
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .background(selected ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.accessibilityLabel ?? option.title ?? "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 9))
+        .opacity(isEnabled ? 1 : 0.4)
     }
 }

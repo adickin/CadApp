@@ -5,6 +5,34 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6k: Segmented controls that work
+
+Adam, after deploying 6h-6j: "I can drag the bubble but it always snaps back to
+up. Same for the tabs across the top." (Extrude direction Up/Down/Both; the new
+panel tabs. Earlier: Combine, edge mode.)
+
+### Found
+- Reproduced with an XCUITest on the iOS 26.5 simulator: tapping a tab segment
+  left the page on Tool. Same with the swipe gesture gone, with the tab
+  `onChange` handlers removed, and with plain `Text` segments instead of icons.
+  A plain `Button` in the same panel (rail "Box") worked.
+- **Root cause not established.** Every `Picker(.segmented)` in this app ignores
+  selection; what in this view hierarchy makes them do so is unknown. My 6h
+  explanation (the swipe-to-hide gesture) was wrong -- it was a real hazard but
+  not the cause.
+
+### Changed
+- `SegmentedButtons`: a segmented control made of Buttons. All seven Pickers
+  (panel tabs, extrude direction x2, Result x2, Combine, Edge mode) use it.
+- `UITests/PanelTests.swift` + a `CadAppUITests` target in `project.yml`:
+  tabs switch, and the Fillet edge-mode segment takes a tap. Both fail with the
+  old Pickers, pass now (`xcodebuild test -scheme CadApp -destination ...`).
+
+### Verified / not
+- Via the UI tests above, on the simulator. Not yet confirmed on device. The
+  extrude-arrow drag (the other "move the extrude thing" reading) is not covered
+  by a test.
+
 ## [Unreleased] — Phase 6j: Measurements
 
 Adam: "need a way to add measurements"; edit the distance between two objects
@@ -83,11 +111,12 @@ edges / Tap to select" control "just close the side menu"; the right panel is
 "too much"; no easy way to confirm a typed number; the extrude number isn't
 tappable; no sign the app is in mm.
 
-### Root cause
-Both panels carried a `.simultaneousGesture` swipe-to-hide (horizontal drag
-> 40pt). Sliding a finger across a segmented Picker is exactly that drag, so it
-hid the panel instead of changing the segment. Removed; the edge tab is the only
-hide control now.
+### Root cause -- first diagnosis was wrong, see the 6h follow-up below
+I first blamed the panels' `.simultaneousGesture` swipe-to-hide (removed, and
+the edge tab is now the only hide control). On device Adam found the segmented
+controls still didn't work (the bubble dragged and snapped back; the new tabs
+never switched). The real problem is the SwiftUI segmented `Picker` itself --
+see the follow-up.
 
 ### Changed
 - Right panel is tabbed (Tool / Features / Extrusions / Info); one page at a
