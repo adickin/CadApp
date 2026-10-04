@@ -206,6 +206,8 @@ struct ContentView: View {
                                active: model.toolMode == .rectangle) { model.selectTool(.rectangle) }
                     RailButton(icon: "circle", title: "Circle", enabled: sketching,
                                active: model.toolMode == .circle) { model.selectTool(.circle) }
+                    RailButton(icon: "arrow.left.and.right", title: "Dimension", enabled: sketching,
+                               active: sketching && model.pointDimensionMode) { model.togglePointDimensionMode() }
                     RailButton(icon: "minus.circle", title: "Delete",
                                enabled: sketching && model.hasSketchSelection) { model.deleteSketchSelection() }
                 }
@@ -681,6 +683,25 @@ struct ContentView: View {
                 }
                 .buttonStyle(.bordered)
             }
+        }
+
+        if model.pointDimensionMode {
+            Text(model.dimensionFirstPoint == nil
+                 ? "Dimension: tap a point, then a second point."
+                 : "Now tap the second point.")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+        }
+
+        if model.selectedPointDimension != nil {
+            HStack(alignment: .bottom) {
+                labeledField("Distance", value: $model.dimensionValue) { model.commitPointDimension() }
+                Button("Set") { model.commitPointDimension() }
+            }
+            Button(role: .destructive) { model.deleteSelectedPointDimension() } label: {
+                Label("Delete dimension", systemImage: "minus.circle").font(.caption)
+            }
+            .buttonStyle(.bordered)
         }
 
         if let selected = model.selectedSketchEntity {

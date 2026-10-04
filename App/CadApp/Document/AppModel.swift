@@ -1276,6 +1276,9 @@ final class AppModel: ObservableObject {
         sketchSnapHighlight = nil
         draggedDimensionEntityID = nil
         toolMode = .none
+        pointDimensionMode = false
+        dimensionFirstPoint = nil
+        selectedPointDimension = nil
         sketchPolylines = []
         sketchDimensionLabels = []
         sketchDimensionLines = []
@@ -1292,6 +1295,8 @@ final class AppModel: ObservableObject {
         guard activeSketch != nil else { return }
         toolMode = (toolMode == mode) ? .none : mode
         if toolMode != .none {
+            pointDimensionMode = false
+            dimensionFirstPoint = nil
             clearRegionSelection()
         }
     }
@@ -1920,6 +1925,10 @@ final class AppModel: ObservableObject {
     func sketchTouchBegan(_ point: Point2, grabbedTarget: SketchGrabTarget?) {
         switch grabbedTarget {
         case .point(let pointID):
+            if pointDimensionMode {
+                pickDimensionPoint(pointID)
+                return
+            }
             draggedPointID = pointID
             dragStartPosition = activeSketchPointPositions[pointID]
             didUnsnapCurrentDrag = false
@@ -2252,6 +2261,140 @@ final class AppModel: ObservableObject {
         updateSketchRenderGeometry()
     }
 
+
+    // MARK: - Point-to-point sketch dimensions (ROADMAP.md Phase 6j)
+
+    /// While on, tapping two sketch points dimensions the distance between them.
+    @Published private(set) var pointDimensionMode = false
+    @Published private(set) var dimensionFirstPoint: SketchPointID?
+    @Published private(set) var selectedPointDimension: SketchConstraintID?
+    private var lastDimensionPick = Date.distantPast
+
+    struct PointDimension: Identifiable {
+        let id: SketchConstraintID
+        let a: SketchPointID
+        let b: SketchPointID
+        let value: Double
+    }
+
+    /// Distance constraints between two points that are *not* the two ends of a
+    /// line -- a line's own length is that line's dimension, shown on the line.
+    static func pointDimensions(in sketch: Sketch) -> [PointDimension] {
+        var lineEnds: Set<[SketchPointID]> = []
+        for case .line(let p1, let p2) in sketch.entities.values {
+            lineEnds.insert([p1, p2]); lineEnds.insert([p2, p1])
+        }
+        return sketch.constraints.compactMap { id, constraint in
+            guard case .distance(.point(let a), .point(let b), let value) = constraint,
+                  !lineEnds.contains([a, b]) else { return nil }
+            return PointDimension(id: id, a: a, b: b, value: value)
+        }
+        .sorted { $0.id.uuid.uuidString < $1.id.uuid.uuidString }
+    }
+
+    func togglePointDimensionMode() {
+        guard activeSketch != nil else { return }
+        pointDimensionMode.toggle()
+        dimensionFirstPoint = nil
+        if pointDimensionMode {
+            toolMode = .none
+            clearRegionSelection()
+            selectedSketchEntity = nil
+        }
+        updateDimensionFirstHighlight()
+    }
+
+    private func updateDimensionFirstHighlight() {
+        guard let first = dimensionFirstPoint, let p = solvedSketch?.points[first], let datum = sketchDatum else {
+            if snapCandidatePointID == nil { sketchSnapHighlight = nil }
+            return
+        }
+        sketchSnapHighlight = Self.circlePolyline(center: p, radius: 3).map { local in
+            let world = datum.worldPoint(from: local)
+            return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
+        }
+    }
+
+    private func pickDimensionPoint(_ id: SketchPointID) {
+        // A tap can arrive through both the raw-touch and the tap-recognizer
+        // path; count it once.
+        let now = Date()
+        guard now.timeIntervalSince(lastDimensionPick) > 0.35 else { return }
+        lastDimensionPick = now
+
+        guard let first = dimensionFirstPoint else {
+            dimensionFirstPoint = id
+            updateDimensionFirstHighlight()
+            return
+        }
+        dimensionFirstPoint = nil
+        defer { updateDimensionFirstHighlight() }
+        guard first != id, var sketch = activeSketch, let solved = solvedSketch,
+              let a = solved.points[first], let b = solved.points[id] else { return }
+
+        // Both ends of one line: that's the line's own dimension.
+        if let line = sketch.entities.first(where: {
+            if case .line(let p1, let p2) = $0.value { return (p1 == first && p2 == id) || (p1 == id && p2 == first) }
+            return false
+        }) {
+            pointDimensionMode = false
+            selectSketchEntity(line.key)
+            return
+        }
+        if let existing = Self.pointDimensions(in: sketch).first(where: { ($0.a == first && $0.b == id) || ($0.a == id && $0.b == first) }) {
+            selectedPointDimension = existing.id
+            dimensionValue = existing.value
+            return
+        }
+        let cid = sketch.addConstraint(.distance(.point(first), .point(id), a.distance(to: b)))
+        activeSketch = sketch
+        selectedPointDimension = cid
+        dimensionValue = a.distance(to: b)
+        resolveActiveSketch()
+    }
+
+    func commitPointDimension() {
+        guard let cid = selectedPointDimension, var sketch = activeSketch,
+              case .distance(let a, let b, _)? = sketch.constraints[cid], dimensionValue > 0 else { return }
+        sketch.constraints[cid] = .distance(a, b, dimensionValue)
+        activeSketch = sketch
+        resolveActiveSketch()
+    }
+
+    func deleteSelectedPointDimension() {
+        guard let cid = selectedPointDimension, var sketch = activeSketch else { return }
+        sketch.constraints[cid] = nil
+        activeSketch = sketch
+        selectedPointDimension = nil
+        resolveActiveSketch()
+    }
+
+    /// Adds each point-to-point dimension's label and line to the sketch's
+    /// dimension overlays (same amber as a line's own dimension).
+    private func appendPointDimensions(sketch: Sketch, solved: SolvedSketch, datum: Datum) {
+        func world(_ p: Point2) -> SIMD3<Float> {
+            let w = datum.worldPoint(from: p)
+            return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
+        }
+        var lines: [[SIMD3<Float>]] = []
+        for dim in Self.pointDimensions(in: sketch) {
+            guard let a = solved.points[dim.a], let b = solved.points[dim.b] else { continue }
+            let mid = Point2(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            sketchDimensionLabels.append(SketchDimensionLabel(
+                id: SketchEntityID(uuid: dim.id.uuid), text: String(format: "%.1f", a.distance(to: b)),
+                worldPosition: world(mid)))
+            lines.append([world(a), world(b)])
+            let len = a.distance(to: b)
+            guard len > 1e-6 else { continue }
+            let u = (x: (b.x - a.x) / len, y: (b.y - a.y) / len)
+            for segment in Self.arrowheadSegments(at: a, pointingAlong: (-u.x, -u.y))
+                + Self.arrowheadSegments(at: b, pointingAlong: u) {
+                lines.append(segment.map(world))
+            }
+        }
+        sketchDimensionLines += lines
+    }
+
     // MARK: - Phase 5: sketch entity selection + dimensioning
 
     /// Finds the nearest committed entity (line/circle/arc) to `point`
@@ -2293,7 +2436,16 @@ final class AppModel: ObservableObject {
     /// with `selectNearestEntity`'s geometric-tap fallback rather than
     /// duplicating the dimension-seeding logic.
     func selectSketchEntity(_ id: SketchEntityID) {
+        if let sketch = activeSketch,
+           let free = Self.pointDimensions(in: sketch).first(where: { $0.id.uuid == id.uuid }) {
+            clearRegionSelection()
+            selectedSketchEntity = nil
+            selectedPointDimension = free.id
+            dimensionValue = free.value
+            return
+        }
         guard activeSketch?.entities[id] != nil else { return }
+        selectedPointDimension = nil
         clearRegionSelection() // one selection at a time, same as a tap
         selectedSketchEntity = id
         seedDimensionValue(for: id)
@@ -2413,6 +2565,7 @@ final class AppModel: ObservableObject {
             let suppressed = Self.suppressedParallelDuplicateLines(sketch: sketch, solved: solvedSketch)
             sketchDimensionLabels = Self.dimensionLabels(sketch: sketch, solved: solvedSketch, datum: datum, suppressing: suppressed, placements: dimensionPlacements)
             sketchDimensionLines = Self.dimensionLines(sketch: sketch, solved: solvedSketch, datum: datum, suppressing: suppressed, placements: dimensionPlacements)
+            appendPointDimensions(sketch: sketch, solved: solvedSketch, datum: datum)
             refreshRegions(sketch: sketch, solved: solvedSketch, datum: datum)
         } else {
             sketchDimensionLabels = []
@@ -2637,6 +2790,16 @@ final class AppModel: ObservableObject {
     /// clears the selection.
     func sketchTapped(_ point: Point2) {
         guard activeSketch != nil, toolMode == .none else { return }
+        if pointDimensionMode {
+            if let solvedSketch {
+                let hit = solvedSketch.points
+                    .map { (id: $0.key, d: point.distance(to: $0.value)) }
+                    .filter { $0.d <= snapRadius * 1.5 }
+                    .min { $0.d < $1.d }
+                if let hit { pickDimensionPoint(hit.id) }
+            }
+            return
+        }
         // A line or circle under the finger wins (so it can be deleted or
         // moved on its own); otherwise the closed shape it's inside.
         selectNearestEntity(near: point)

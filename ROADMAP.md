@@ -1575,6 +1575,67 @@ named the same way too, so nothing here stores a persistent face name.
   the practical workaround, which takes most of the pressure off `Shape.face`
   ever accepting inner wires.
 
+## Phase 6h — Panel fixes, tabbed inspector, confirmable numbers — STATUS: verified on simulator (build + screenshot), on-device confirmation pending
+
+From Adam's first real-use notes.
+
+1. [x] **Root cause of "closes the side menu":** `.simultaneousGesture` swipe-to-hide
+   (horizontal drag > 40pt) on both panels fired when sliding a finger across a
+   segmented Picker (Combine Union/Subtract, Edges All/Tap-to-select). Removed.
+2. [x] Right panel is four tabs (Tool / Features / Extrusions / Info).
+3. [x] `NumberField`: check button while focused, commit on blur; used everywhere
+   `labeledField` was.
+4. [x] Tap the number under the extrude arrow → popover to type the distance.
+5. [x] "mm" badge.
+
+**Still genuinely open:**
+
+- [ ] None of the touch interactions were exercised (no touch injection here): the
+  segmented controls, the keypad check button, the popover. Needs Adam on device.
+- [ ] Commit-on-blur depends on the field writing its parsed value before the focus
+  change lands; handled with a one-runloop delay, but unproven on device.
+- [ ] The 22pt panel tabs and the new mm badge on the phone's cutout/safe area not
+  checked beyond one simulator screenshot.
+
+## Phase 6i — Move a body — STATUS: verified through the real `AppModel` on the simulator, on-device confirmation pending
+
+1. [x] Move tool: pick a body, drag X/Y/Z arrows or type offsets. Built on the existing
+   `Operation.transform`; repeated moves edit one node. Drag = one undo step.
+2. [x] Picks resolve to bodies via per-body face/edge index ranges in the merged mesh.
+
+**Still genuinely open:**
+
+- [ ] Arrow drag and popover untested on device.
+- [ ] Translation only -- no rotate/scale. Face-seated sketches on a *rotated* base body
+  would still fail to re-resolve (the Phase 6b limit); translation does not trigger it
+  because moves are appended after the features that reference the body.
+- [ ] A body already merged by a Join/Cut can't be moved on its own.
+- [ ] Arrow anchors come from the re-tessellated mesh, so they trail the body by a frame
+  mid-drag.
+
+## Phase 6j — Measurements — STATUS: verified through the real `AppModel` on the simulator, on-device confirmation pending
+
+1. [x] 3D Measure tool between flat faces / edge midpoints, orange (between bodies, editable
+   -- moves the second body) vs teal + lock (same body, fixed). Persisted in the document.
+2. [x] Kernel `MeasurementResolver` (6 tests): follows a body through moves, merging makes
+   measurements fixed, old documents load.
+3. [x] Sketch point-to-point dimension (Dimension tool: tap two points; label editable like a
+   line length; delete). Uses the existing planegcs `.distance` constraint.
+
+**Still genuinely open:**
+
+- [ ] No vertex picking; curved faces not measurable; the value is plane/midpoint distance,
+  not a true minimum distance (OCCT `BRepExtrema` was not wired -- the geometry needed is
+  already in the picks, and a bridge call is a bigger change than the planes warrant for
+  boxes/extrusions).
+- [ ] Measurement lines are depth-tested, so one can hide behind a body.
+- [ ] Editing a sketch point-to-point dimension re-solves with planegcs, which satisfies it by
+  moving whichever points it likes -- in the test, two un-dimensioned lines both changed
+  length (10/10 -> 8.6/6.4) rather than one sliding. Dimension the lines too to pin them.
+- [ ] The sketch Dimension tool relies on both the raw-touch and tap paths reaching the app for
+  a tap on a point (de-duplicated by a 0.35s window); only exercised via direct calls.
+- [ ] Pill tap/popover and on-screen picking untested on device.
+
 ## Phase 6 — Export, Files, polish (= M6, in full)
 
 STEP AP214 fallback writer, `UIDocumentBrowserViewController` + UTI

@@ -29,7 +29,15 @@ differently so you can tell which is which.
   (`rebaseMeasurements`) -- found by the self-test: without it an edit changed
   nothing.
 
+- Sketch point-to-point dimension: Dimension tool in the Draw group -- tap two
+  points of the sketch, get an editable distance label (existing planegcs
+  `.distance` constraint); delete from the inspector. Two ends of one line
+  select that line's own dimension instead.
+
 ### Verified / not
+- Sketch dimension driven through the real `AppModel` (temporary self-test,
+  removed): 2 lines, points 10 apart-> 20 mm dimension, edited to 25 re-solved
+  (planegcs stretched both lines to get there), delete removed it.
 - Real `AppModel` on the simulator (temporary self-test, removed): box top to a
   moved cylinder's bottom cap read 10, editing to 25 moved the cylinder and
   re-read 25, a same-body measurement read 20 and was fixed, undo restored.
