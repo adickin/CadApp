@@ -33,6 +33,13 @@ things are worth flagging before building starts:
 
 Nothing else in the doc changed. §1–13 and §15 stand as written.
 
+**UI source design (added 2026-10-24):**
+[`~/work/research/cad-ui-design-doc.md`](../research/cad-ui-design-doc.md)
+(the touch-first CAD UI design doc) governs how the UI looks and behaves from
+Phase U1 on. Where it and `cad-app-design.md` disagree on UI, the UI doc
+wins; where it's marked ⚠, prototype before treating it as spec. The two
+deliberate deviations are listed under "UI redesign" below.
+
 ---
 
 ## Platform target: iOS + iPadOS
@@ -1646,6 +1653,183 @@ From Adam's first real-use notes.
   haven't been checked and none are used yet.
 - [ ] Extrude-arrow drag and the Move arrows aren't UI-tested.
 
+## Phase 6l — Bug pass — STATUS: planned
+
+From Adam (2026-10-24): "if I extrude a face I can't select an extruded face
+and then draw on top of it", and "if I draw a small circle the UI radius
+overlaps the entire thing". Causes below are from reading the code, not yet
+reproduced -- each fix starts with a failing test (`CadKernel` or
+`CadAppUITests`) that proves the cause.
+
+1. [ ] **Can't sketch on an extruded face -- two suspected causes.**
+   - Extrude Result defaults to New Body, so with a body already present every
+     extrude is *staged*; `selectFace` (`AppModel.swift`) refuses any face above
+     `pickableFaceIndexLimit` ("belongs to a staged body"). Fix: resolve a
+     picked face to whichever drawn body owns it (`bodyRanges` already maps
+     merged face IDs to nodes), offset to that body's local face index, and
+     seat the `FaceRef` on that node. `refreshFaceSelection` gets the same
+     treatment (it also only handles the tip).
+   - Every extrude auto-selects itself, and the 44pt arrow + distance pill sits
+     30pt off the new end face -- looking down the axis it lands on the face's
+     centre and eats the tap. Fix: deselect the extrusion on any viewport tap
+     elsewhere or on starting a sketch, and keep the arrow outside the face's
+     projected outline when the axis is near-parallel to the view.
+   - UI test: box → sketch on its top → extrude → tap the new top → sketch
+     starts there.
+2. [ ] **Dimension annotations sized in screen space.** Radius label is
+   centred on the circle's edge and arrows/ticks are fixed mm
+   (`arrowLength` 2.5, `dimensionTickHalfLength` 2.0), so a small circle is
+   buried. Use `sketchPlaneUnitsPerPoint` to size arrows/ticks in points (capped
+   to a fraction of the entity); when the circle's projected radius is too
+   small for the label, place it outside on a 45° leader with the arrow
+   pointing in. Same for short lines. Circle labels become draggable like line
+   labels.
+3. [ ] **Labels swallow touches while a draw tool is armed** (`DragGesture
+   (minimumDistance: 0)` on the label pill) -- a stroke starting on a label
+   selects instead of drawing. Labels pass touches through unless in Select.
+4. [ ] **Degenerate entities from taps:** line/circle/rect accept anything
+   over 1e-6 mm. Minimum size in screen points (via the same plane scale).
+5. [ ] Verify, fix if reproduced: a face tap between `runEvaluation` landing
+   and `retessellate` landing resolves an old-mesh face index against the new
+   shape; undo/redo while a sketch is open can remove that sketch's own
+   extrude under `editingSketchID`; edges in the ID pass crowding out small
+   faces.
+
+---
+
+## UI redesign — Phases U1–U7
+
+Brings the app in line with the UI design doc (see top of file). Measured
+against it today: canvas ≈57% of the screen on Adam's iPhone 14 Pro in
+landscape (112pt rail + 250pt inspector) vs a ≥85% target; tool-then-
+geometry instead of select-then-act; single selection; undo buried in a
+scrolling rail; a "staged body" concept the doc doesn't have; a separate
+Dimension mode; plain number fields.
+
+**Decided deviations from the UI doc (Adam, 2026-10-24):**
+
+1. **Hand roles without a Pencil.** The doc's "fingers navigate, pen creates"
+   leaves a Pencil-less device unable to draw. A **Finger-only** input preset
+   (automatic until a Pencil touch is seen, overridable in settings) keeps
+   today's behavior: with a draw tool armed one finger draws and two fingers
+   navigate; otherwise one finger orbits. **Touch + Pen** follows the doc.
+2. **Tool panel on iPhone.** Floating next to the selection on iPad; a short
+   bottom sheet on iPhone, where a floating panel would cover the model.
+   Prototype both before locking in.
+
+**Out of scope for now** (doc sections deferred, not dropped):
+Visualization and 2D Drawings workspaces, AR, desktop mouse/trackpad presets,
+Section View and Saved Views, Sweep/Loft/Shell (already backlog). ⚠ items --
+box select, typing a length mid-stroke, gizmo rotation rings, History
+relevance filters -- get a prototype before they're spec.
+
+Per this project's testing rule, all new pure logic (selection rules, tool
+registry ranking, expression parsing, interaction state transitions) lives
+in the `CadKernel` package so it runs headlessly; gestures/layout get
+`CadAppUITests` coverage where possible and a manual on-device checklist
+regardless.
+
+## Phase U1 — Selection, tool registry, input presets — STATUS: planned
+
+Mostly invisible; everything after builds on it.
+
+1. [ ] **Selection model** (doc §4): typed multi-selection of faces, edges,
+   bodies, sketch regions, sketch entities, sketch points. Tap toggles, tap on
+   empty canvas clears, double-tap promotes face → body. Replaces
+   `selectedFace` / `pickedEdgePoint` / `moveTarget` / `measureFirst` /
+   `selectedSketchEntity` / `selectedRegion` as separate one-off slots.
+2. [ ] **Tool registry:** `{ id, accepts: [SelectionSignature], priority,
+   isDefault }`, ranked by priority and per-user use count; top 4–6 shown,
+   rest under More.
+3. [ ] **Interaction state machine:** idle / selecting / tool-active /
+   handle-drag / sketch, replacing the current spread of booleans
+   (`moveToolActive`, `measureToolActive`, `isChoosingSurface`,
+   `pointDimensionMode`, …).
+4. [ ] **Intent layer + presets** (doc §2): `orbit`, `pan`, `zoom`, `select`,
+   `drag-handle`, `invoke-tool`; Touch + Pen and Finger-only presets (see
+   deviation 1). `MetalView`'s recognizers and raw-touch view map onto
+   intents instead of deciding behavior themselves.
+
+## Phase U2 — Screen layout — STATUS: planned
+
+1. [ ] **Top bar:** undo/redo (always visible, doc §12), one Export menu
+   (STEP/STL), units badge, overflow menu (Clear, acknowledgements later).
+2. [ ] **Slim icon rail** with four flyout groups: Sketch (Line, Rect,
+   Circle…), Create (Box, Cylinder, construction planes), Modify (Extrude,
+   Revolve, Fillet, Chamfer, Union/Subtract/Intersect), Arrange (Move,
+   Measure).
+3. [ ] **Right sidebar:** Outliner + History, collapsed by default; replaces
+   the Tool / Features / Extrusions / Info tabs.
+4. [ ] **View controls** (doc §8): Home, standard views (top/front/right/iso),
+   perspective/ortho toggle.
+5. [ ] Measure canvas share on iPhone 14 Pro and an iPad simulator against
+   the ≥85% target; record actual numbers here.
+
+## Phase U3 — Smart menu, floating tool panel, numpad — STATUS: planned
+
+1. [ ] **Smart menu** near the selection, from the U1 registry: face → Sketch,
+   Extrude; region → Extrude, Revolve; edges → Fillet, Chamfer; one body →
+   Move (default, auto-starts); two bodies → Union / Subtract / Intersect,
+   Measure; two faces/edges → Measure. "More" lists every valid tool.
+2. [ ] **Tool panel** for the active tool's parameters, floating near the work
+   (iPad) / bottom sheet (iPhone) -- deviation 2.
+3. [ ] **Numpad with calculator:** fields accept `25+3.5`, `40/2`, and a unit
+   suffix (`mm`, `cm`, `in`), parsed by a tested expression evaluator in
+   `CadKernel`. Replaces `NumberField` and `DistancePopover`.
+4. [ ] Port every existing tool onto menu + panel; the rail stays as the
+   second route to the same tools (doc §4 escape hatches). Command search and
+   iPad-keyboard hotkeys are a follow-up, not this phase.
+
+## Phase U4 — Sketching flow — STATUS: planned
+
+1. [ ] **Double-tap a flat face** (finger) → camera animates to look straight
+   at it and a sketch starts on it. Same for a construction plane / the grid.
+   Replaces the "Choose a surface" step.
+2. [ ] **Line is the default tool** when a sketch opens (doc §5), not Select.
+3. [ ] **Selection-based dimensions** -- no Dimension mode: one line → length,
+   circle/arc → radius/diameter, two points → distance, two lines → distance
+   (parallel) or angle. Retires `pointDimensionMode`.
+4. [ ] **Inferred constraints as faint glyphs** before commit, solid next to
+   the geometry after.
+5. [ ] Regions stay auto-detected and selectable; "Finish Sketch" becomes
+   tap-away/✓ in the top bar with a confirm before discarding a non-empty
+   sketch.
+
+## Phase U5 — Drag-glyph extrude, push/pull — STATUS: planned
+
+1. [ ] **Select a region → drag glyph** (doc §6): outward joins, inward cuts,
+   on an empty plane makes a new body; mode overridable in the tool panel. Live
+   value readout beside the finger, typing takes over. Retires the manual
+   New Body / Join / Cut default.
+2. [ ] **Push/pull a body face with no sketch:** new kernel op extruding a
+   planar face by `FaceRef` (bridge call + golden-shape tests), appended as a
+   history step like every other edit (doc §9).
+3. [ ] Extrude handle never sits on the face it drives (supersedes the 6l
+   stopgap).
+
+## Phase U6 — Bodies instead of staging — STATUS: planned
+
+The biggest structural change: the document goes from "one tip + staged
+bodies" to N first-class bodies.
+
+1. [ ] `FeatureTimeline` / `Document` model several live bodies; booleans are
+   explicit (select two bodies → Union/Subtract/Intersect). Old documents
+   migrate: tip + staged bodies become bodies. Kernel tests for the migration
+   and evaluation.
+2. [ ] **Outliner:** bodies, sketches, planes; show/hide, rename, delete, zoom
+   to; selecting a row selects in the canvas and vice versa.
+3. [ ] Fillet/Chamfer/Move/Measure/sketch-on-face work on any body (removes
+   the 6l face-pick fix's reason to exist, and Phase 6i's "a body merged by a
+   Join/Cut can't be moved").
+
+## Phase U7 — History sidebar — STATUS: planned
+
+1. [ ] Linear timeline; tapping a step reopens it with its settings, later
+   steps rebuild (generalises today's sketch re-edit and extrusion editing).
+2. [ ] Direct edits (push/pull, Move) land as ordinary steps -- one undo
+   stack, one history.
+3. [ ] ⚠ Relevance filter ("Other steps" fold) -- prototype first.
+
 ## Phase 6 — Export, Files, polish (= M6, in full)
 
 STEP AP214 fallback writer, `UIDocumentBrowserViewController` + UTI
@@ -1655,7 +1839,9 @@ compliance requirement, not a nice-to-have), Pencil Pro affordances (squeeze
 → contextual palette, barrel roll → plane rotation/dimension scrub, haptics
 on snap, double-tap → last two tools). Pencil Pro items are additive polish
 on Pencil-capable iPads only — nothing here blocks or changes the iPhone/
-Pencil-less-iPad fallback from Phase 4.
+Pencil-less-iPad fallback from Phase 4. The squeeze palette should open
+the U3 Smart menu at the Pencil tip rather than being a second, separate
+palette.
 
 ## Phase 7 — v1 acceptance: the L-bracket test (= M7)
 
