@@ -5,6 +5,27 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U4: Sketching flow
+
+### Added
+- Double-tap a flat face, construction plane or the ground grid: the camera
+  looks straight at it and a sketch opens there.
+- Line is armed when a new sketch opens.
+- Two-line dimensions: distance when parallel, angle otherwise, with labels.
+- `SketchConstraint.pointLineDistance`; solver bridge: point-line distance,
+  line-circle / circle-circle / circle-arc tangency; Tangent tool.
+- Constraint glyphs (committed, and faint while a line is drawn);
+  `CadKernel.ConstraintGlyphs`. Tap to select, Delete to remove.
+- `SolvedSketch(unsolved:)` for previews; `ViewMath.azimuth(puttingOnScreenRight:)`.
+
+### Fixed
+- Tapping a line in Select selected its dimension alone instead of toggling
+  the line, so lines couldn't be multi-selected by tapping.
+
+### Tests
+- Kernel 189. UI 18 (`SketchFlowUITests`: double-tap to sketch with Line
+  armed, glyph select/delete, two-line angle via the numpad).
+
 ## [Unreleased] — Phase U3: Smart menu, numpad
 
 ### Added

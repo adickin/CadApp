@@ -247,8 +247,10 @@ struct ToolPanelContent: View {
         // ROADMAP.md Phase U1: the dimension follows the selection -- one
         // line, one circle, two points, or a tapped dimension label.
         if let target = model.dimensionTarget {
-            labeledField(target.title, value: $model.dimensionValue) { model.commitDimension() }
-                .id(target.title + "\(model.selection.items.count)")
+            NumericField(title: model.dimensionTitle, value: $model.dimensionValue, unit: model.dimensionUnit) {
+                model.commitDimension()
+            }
+            .id("\(target)")
             if model.dimensionIsDriving {
                 Button(role: .destructive) { model.removeDimension() } label: {
                     Label("Remove dimension", systemImage: "minus.circle").font(.caption)

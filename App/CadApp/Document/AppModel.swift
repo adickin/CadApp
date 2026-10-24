@@ -104,6 +104,16 @@ struct SketchDimensionLabel {
     let worldPosition: SIMD3<Float>
 }
 
+/// A constraint's glyph beside the geometry (ROADMAP.md Phase U4), world
+/// space. `faint` while it's only inferred, mid-stroke; then `constraint` is nil.
+struct SketchGlyph: Identifiable {
+    let id: String
+    let constraint: SketchConstraintID?
+    let symbol: String
+    let worldPosition: SIMD3<Float>
+    let faint: Bool
+}
+
 /// cad-app-design.md SS3.4's `EdgeFilter.all` (today's only mode through
 /// Phase 4) vs `.nearPoint` driven by an actual viewport edge pick (Phase 5).
 enum EdgeSelectionMode: Equatable {
@@ -256,6 +266,9 @@ final class AppModel: ObservableObject {
     /// inline with each entity itself, alongside the plain strokes in
     /// `sketchPolylines` -- see `dimensionAnnotations`.
     @Published var sketchDimensionLines: [[SIMD3<Float>]] = []
+    /// Constraint glyphs: the sketch's own, plus faint inferred ones while
+    /// a line is being drawn (ROADMAP.md Phase U4).
+    @Published var sketchGlyphs: [SketchGlyph] = []
     /// Every selected sketch region, line, circle and point, world-space,
     /// drawn as a highlight (ROADMAP.md Phase 6a, widened to a multi-
     /// selection in U1) -- so it's obvious what an extrude, Delete or drag
@@ -290,7 +303,7 @@ final class AppModel: ObservableObject {
         add(sig[.line], "line", "lines")
         add(sig[.circle], "circle", "circles")
         add(sig[.point], "point", "points")
-        add(sig[.constraint], "dimension", "dimensions")
+        add(sig[.constraint], "constraint", "constraints")
         return parts.joined(separator: ", ")
     }
     @Published var dimensionValue: Double = 0
@@ -499,7 +512,7 @@ final class AppModel: ObservableObject {
     /// which changes no local coordinate (see `Datum.offsetAlongNormal`) but
     /// keeps strokes, grid, dimensions, and the region highlight from
     /// z-fighting with the face triangles they sit exactly on top of.
-    private func resolveSketchDatum(for plane: SketchPlaneRef) -> Datum? {
+    func resolveSketchDatum(for plane: SketchPlaneRef) -> Datum? {
         let resolved = try? SketchPlaneResolver.datum(
             for: plane,
             datums: doc.datums,
@@ -984,14 +997,17 @@ final class AppModel: ObservableObject {
         beginSketch(on: .face(FaceRef(node: face.node, point: face.point, normal: face.normal)))
     }
 
-    private func beginSketch(on plane: SketchPlaneRef) {
+    func beginSketch(on plane: SketchPlaneRef) {
         guard let datum = resolveSketchDatum(for: plane) else {
             sketchErrorMessage = "Couldn't place a sketch on that face -- try picking it again."
             return
         }
         let target = selection.bodies.first
         resetSketchSession()
-        openSketchSession(Sketch(plane: plane), datum: datum)
+        // ROADMAP.md Phase U4 (UI design doc SS5: "the Line tool is active
+        // when sketch mode starts"). A sketch re-opened for editing starts in
+        // Select instead -- there, the next thing is usually a dimension.
+        openSketchSession(Sketch(plane: plane), datum: datum, drawTool: .line)
         sketchTargetBody = target
         sketchOpMode = .extrude
         updateSketchRenderGeometry()
@@ -999,15 +1015,14 @@ final class AppModel: ObservableObject {
 
     /// Everything opening a sketch -- new or re-opened -- shares: the model
     /// selection goes (a sketch is edited on its own), and the interaction
-    /// state becomes sketching, in Select (ROADMAP.md Phase 5c: see the
-    /// grid/axes and orbit freely before committing to drawing).
-    private func openSketchSession(_ sketch: Sketch, datum: Datum) {
+    /// state becomes sketching with `drawTool` armed.
+    private func openSketchSession(_ sketch: Sketch, datum: Datum, drawTool: SketchDrawTool? = nil) {
         if isChoosingSurface { interaction.send(.endTool) }
         selection.clear()
         activeSketch = sketch
         activeSketchDatum = datum
         sketchErrorMessage = nil
-        interaction.send(.openSketch(drawTool: nil))
+        interaction.send(.openSketch(drawTool: drawTool))
     }
 
     /// Re-opens an already-committed extrude/revolve feature's sketch for
@@ -1107,6 +1122,7 @@ final class AppModel: ObservableObject {
         sketchPolylines = []
         sketchDimensionLabels = []
         sketchDimensionLines = []
+        sketchGlyphs = []
         regionCount = 0
     }
 
@@ -1733,11 +1749,14 @@ final class AppModel: ObservableObject {
             endSketchHandleDrag()
             return
         }
-        if let entityID = draggedDimensionEntityID {
+        if draggedDimensionEntityID != nil {
             // A drag has nothing left to commit -- `updateDimensionPlacement`
             // already wrote the live value on every move. A grab that never
-            // moved was a tap on the dimension: select it.
-            if !dimensionDragMoved { selectDimensionLabel(entityID) }
+            // moved was a tap -- and an inline dimension lies on its line, so
+            // it's a tap on the line, toggling it like any canvas tap. (It used
+            // to select the dimension alone, so tapping lines could never build
+            // up a multi-selection: found by UI test, U4.)
+            if !dimensionDragMoved { sketchTapped(dragTouchStart ?? point) }
             draggedDimensionEntityID = nil
             endSketchHandleDrag()
             return
@@ -2030,20 +2049,16 @@ final class AppModel: ObservableObject {
     /// What the dimension field edits, read straight off the selection --
     /// UI design doc SS5: "dimensions are based on selection ... no separate
     /// mode". One line: its length. One circle or arc: its radius. Two
-    /// points: the distance between them. A dimension label: that dimension.
+    /// points: the distance between them. Two lines (ROADMAP.md Phase U4):
+    /// the distance between them if parallel, else the angle between them. A
+    /// dimension label: that dimension.
     enum DimensionTarget: Equatable {
         case length(SketchEntityID)
         case radius(SketchEntityID)
         case distance(SketchPointID, SketchPointID)
+        case lineDistance(SketchEntityID, SketchEntityID)
+        case angle(SketchEntityID, SketchEntityID)
         case constraint(SketchConstraintID)
-
-        var title: String {
-            switch self {
-            case .length: return "Length"
-            case .radius: return "Radius"
-            case .distance, .constraint: return "Distance"
-            }
-        }
     }
 
     var dimensionTarget: DimensionTarget? {
@@ -2051,7 +2066,7 @@ final class AppModel: ObservableObject {
         let sig = selection.signature
         if sig.total == 1, let cid = selection.constraints.first, let c = sketch.constraints[cid] {
             switch c {
-            case .distance, .radius: return .constraint(cid)
+            case .distance, .radius, .pointLineDistance, .angle: return .constraint(cid)
             default: return nil
             }
         }
@@ -2062,7 +2077,60 @@ final class AppModel: ObservableObject {
         if sig.total == 2, sig[.point] == 2 {
             return .distance(selection.points[0], selection.points[1])
         }
+        if sig.total == 2, sig[.line] == 2 {
+            let lines = selection.entities
+            guard let a = lineDirection(lines[0]), let b = lineDirection(lines[1]) else { return nil }
+            let cross = abs(a.x * b.y - a.y * b.x)
+            return cross < sin(Double.pi / 180) ? .lineDistance(lines[0], lines[1]) : .angle(lines[0], lines[1])
+        }
         return nil
+    }
+
+    var dimensionTitle: String {
+        switch dimensionTarget {
+        case .length?: return "Length"
+        case .radius?: return "Radius"
+        case .angle?: return "Angle"
+        case .constraint(let cid)?:
+            switch activeSketch?.constraints[cid] {
+            case .radius?: return "Radius"
+            case .angle?: return "Angle"
+            default: return "Distance"
+            }
+        default: return "Distance"
+        }
+    }
+
+    /// "mm", or "°" for an angle.
+    var dimensionUnit: String { dimensionTitle == "Angle" ? "°" : "mm" }
+
+    /// A line's solved endpoints and unit direction.
+    private func lineEnds(_ id: SketchEntityID) -> (a: Point2, b: Point2, p1: SketchPointID, p2: SketchPointID)? {
+        guard let sketch = activeSketch, case .line(let p1, let p2)? = sketch.entities[id],
+              let a = solvedSketch?.points[p1] ?? sketch.points[p1],
+              let b = solvedSketch?.points[p2] ?? sketch.points[p2] else { return nil }
+        return (a, b, p1, p2)
+    }
+
+    private func lineDirection(_ id: SketchEntityID) -> Point2? {
+        guard let ends = lineEnds(id) else { return nil }
+        let len = ends.a.distance(to: ends.b)
+        guard len > 1e-9 else { return nil }
+        return Point2(x: (ends.b.x - ends.a.x) / len, y: (ends.b.y - ends.a.y) / len)
+    }
+
+    /// The signed angle (radians) from line `a`'s direction to `b`'s -- what
+    /// planegcs's line-line angle constraint holds.
+    private func signedAngle(_ a: SketchEntityID, _ b: SketchEntityID) -> Double? {
+        guard let u = lineDirection(a), let v = lineDirection(b) else { return nil }
+        return atan2(u.x * v.y - u.y * v.x, u.x * v.x + u.y * v.y)
+    }
+
+    /// Distance from `p` to the (unbounded) line through `a`-`b`.
+    private static func distance(from p: Point2, toLine a: Point2, _ b: Point2) -> Double {
+        let len = a.distance(to: b)
+        guard len > 1e-12 else { return p.distance(to: a) }
+        return abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / len
     }
 
     /// The driving constraint the target already has, if any -- so typing a
@@ -2087,17 +2155,30 @@ final class AppModel: ObservableObject {
             }?.key
         case .distance(let a, let b):
             return between(a, b)
+        case .lineDistance(let l1, let l2):
+            return sketch.constraints.first { _, c in
+                guard case .pointLineDistance(.point(let p), let line, _) = c,
+                      case .line(let a1, let a2)? = sketch.entities[l1],
+                      case .line(let b1, let b2)? = sketch.entities[l2] else { return false }
+                return (line == l1 && (p == b1 || p == b2)) || (line == l2 && (p == a1 || p == a2))
+            }?.key
+        case .angle(let l1, let l2):
+            return sketch.constraints.first { _, c in
+                guard case .angle(let a, let b, _) = c else { return false }
+                return (a == l1 && b == l2) || (a == l2 && b == l1)
+            }?.key
         }
     }
 
     /// The target's current measured value -- what the field starts at.
+    /// Angles in degrees, 0...180.
     private func measuredValue(of target: DimensionTarget) -> Double? {
         guard let sketch = activeSketch else { return nil }
         func position(_ id: SketchPointID) -> Point2? { solvedSketch?.points[id] ?? sketch.points[id] }
         switch target {
         case .length(let id):
-            guard case .line(let p1, let p2)? = sketch.entities[id], let a = position(p1), let b = position(p2) else { return nil }
-            return a.distance(to: b)
+            guard let e = lineEnds(id) else { return nil }
+            return e.a.distance(to: e.b)
         case .radius(let id):
             switch sketch.entities[id] {
             case .circle(_, let r)?, .arc(_, let r, _, _)?: return solvedSketch?.radii[id] ?? r
@@ -2106,9 +2187,15 @@ final class AppModel: ObservableObject {
         case .distance(let a, let b):
             guard let pa = position(a), let pb = position(b) else { return nil }
             return pa.distance(to: pb)
+        case .lineDistance(let l1, let l2):
+            guard let a = lineEnds(l1), let b = lineEnds(l2) else { return nil }
+            return Self.distance(from: b.a, toLine: a.a, a.b)
+        case .angle(let l1, let l2):
+            return signedAngle(l1, l2).map { abs($0) * 180 / .pi }
         case .constraint(let cid):
             switch sketch.constraints[cid] {
-            case .distance(_, _, let v)?, .radius(_, let v)?: return v
+            case .distance(_, _, let v)?, .radius(_, let v)?, .pointLineDistance(_, _, let v)?: return v
+            case .angle(_, _, let v)?: return abs(v) * 180 / .pi
             default: return nil
             }
         }
@@ -2127,8 +2214,10 @@ final class AppModel: ObservableObject {
     /// Sets the selected thing's size to `dimensionValue`, adding a driving
     /// dimension or updating the one it has.
     func commitDimension() {
-        guard let target = dimensionTarget, var sketch = activeSketch, dimensionValue > 0 else { return }
+        guard let target = dimensionTarget, var sketch = activeSketch else { return }
         let value = dimensionValue
+        let isAngle = dimensionUnit == "°"
+        guard isAngle ? (value > 0 && value < 180) : value > 0 else { return }
         let constraint: SketchConstraint
         switch target {
         case .length(let id):
@@ -2139,10 +2228,19 @@ final class AppModel: ObservableObject {
         case .distance(let a, let b):
             if a == b { return }
             constraint = .distance(.point(a), .point(b), value)
+        case .lineDistance(let l1, let l2):
+            guard let b = lineEnds(l2) else { return }
+            constraint = .pointLineDistance(.point(b.p1), l1, value)
+        case .angle(let l1, let l2):
+            // Keep the turn direction the lines already have.
+            let sign: Double = (signedAngle(l1, l2) ?? 1) < 0 ? -1 : 1
+            constraint = .angle(l1, l2, sign * value * .pi / 180)
         case .constraint(let cid):
             switch sketch.constraints[cid] {
             case .distance(let a, let b, _)?: constraint = .distance(a, b, value)
             case .radius(let e, _)?: constraint = .radius(e, value)
+            case .pointLineDistance(let p, let l, _)?: constraint = .pointLineDistance(p, l, value)
+            case .angle(let a, let b, let old)?: constraint = .angle(a, b, (old < 0 ? -1 : 1) * value * .pi / 180)
             default: return
             }
         }
@@ -2261,14 +2359,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// A tap on a constraint's glyph selects the constraint, alone -- Delete
+    /// on the Smart menu then takes it off.
+    func selectConstraint(_ id: SketchConstraintID) {
+        guard activeSketch?.constraints[id] != nil else { return }
+        selection.set([.sketchConstraint(id)])
+        updateSketchRenderGeometry()
+    }
+
     /// A tap on a dimension label (ROADMAP.md Phase 5b: every dimension is an
     /// always-visible, directly tappable label): selects what it measures --
     /// the line or circle, or a point-to-point dimension itself -- alone, so
     /// the field shows its value.
     func selectDimensionLabel(_ id: SketchEntityID) {
         guard let sketch = activeSketch else { return }
-        if let free = Self.pointDimensions(in: sketch).first(where: { $0.id.uuid == id.uuid }) {
-            selection.set([.sketchConstraint(free.id)])
+        // Labels of dimensions that aren't an entity's own size (point to
+        // point, line to line, angles) carry their constraint's id.
+        if let cid = sketch.constraints.keys.first(where: { $0.uuid == id.uuid }) {
+            selection.set([.sketchConstraint(cid)])
         } else if let entity = sketch.entities[id] {
             selection.set([.sketchEntity(id, entity.selectionShape)])
         }
@@ -2313,11 +2421,35 @@ final class AppModel: ObservableObject {
         case .circle:
             preview = Self.circlePolyline(center: strokeStart, radius: strokeStart.distance(to: current))
         }
-        updateSketchRenderGeometry(previewPolyline: preview)
+        updateSketchRenderGeometry(previewPolyline: preview, previewGlyphs: inferredGlyphs(start: strokeStart, end: current))
     }
 
-    private func updateSketchRenderGeometry(previewPolyline: [Point2]? = nil) {
+    /// What drawing this line would infer (`commitEntity` adds the same), as
+    /// faint glyphs on the stroke in progress (UI design doc SS5: "Show
+    /// inferred constraints as faint glyphs before they are committed").
+    private func inferredGlyphs(start: Point2, end: Point2) -> [ConstraintGlyphs.Glyph] {
+        guard toolMode == .line, var sketch = activeSketch, start.distance(to: end) > tapVsDragDistance else { return [] }
+        let p1 = sketch.addPoint(start), p2 = sketch.addPoint(end)
+        let entity = SketchEntity.line(p1: p1, p2: p2)
+        let id = sketch.addEntity(entity)
+        let snappedEnd = strokeStartSnap != nil || strokeEndSnap != nil
+        let hints = SketchInference.inferConstraints(for: entity, newEntityID: id, in: sketch).filter { hint in
+            guard snappedEnd else { return true }
+            switch hint.constraint {
+            case .horizontal, .vertical, .parallel: return false
+            default: return true
+            }
+        }
+        var solved = solvedSketch ?? SolvedSketch(unsolved: sketch)
+        solved.points[p1] = start
+        solved.points[p2] = end
+        return ConstraintGlyphs.glyphs(for: hints.map { (id: nil, constraint: $0.constraint) },
+                                       in: sketch, solved: solved, offset: 14 * sketchPlaneUnitsPerPoint)
+    }
+
+    private func updateSketchRenderGeometry(previewPolyline: [Point2]? = nil, previewGlyphs: [ConstraintGlyphs.Glyph] = []) {
         guard let sketch = activeSketch, let datum = sketchDatum else {
+            sketchGlyphs = []
             sketchPolylines = []
             sketchDimensionLabels = []
             sketchDimensionLines = []
@@ -2340,14 +2472,28 @@ final class AppModel: ObservableObject {
             }
         }
 
+        func world(_ p: Point2) -> SIMD3<Float> {
+            let w = datum.worldPoint(from: p)
+            return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
+        }
+        var glyphs: [SketchGlyph] = []
         if let solvedSketch {
             let suppressed = Self.suppressedParallelDuplicateLines(sketch: sketch, solved: solvedSketch)
             (sketchDimensionLabels, sketchDimensionLines) = dimensionAnnotations(
                 sketch: sketch, solved: solvedSketch, datum: datum, suppressing: suppressed)
+            for (i, g) in ConstraintGlyphs.glyphs(in: sketch, solved: solvedSketch, offset: 14 * sketchPlaneUnitsPerPoint).enumerated() {
+                glyphs.append(SketchGlyph(id: "c\(i)-\(g.constraint?.uuid.uuidString ?? "")", constraint: g.constraint,
+                                          symbol: g.symbol.rawValue, worldPosition: world(g.location), faint: false))
+            }
         } else {
             sketchDimensionLabels = []
             sketchDimensionLines = []
         }
+        for (i, g) in previewGlyphs.enumerated() {
+            glyphs.append(SketchGlyph(id: "p\(i)", constraint: nil, symbol: g.symbol.rawValue,
+                                      worldPosition: world(g.location), faint: true))
+        }
+        sketchGlyphs = glyphs
         refreshSketchSelectionOutlines()
     }
 
@@ -2726,6 +2872,60 @@ final class AppModel: ObservableObject {
             add(SketchEntityID(uuid: dim.id.uuid), text, DimensionLayout.linear(
                 a: a, b: b, labelWidthPoints: DimensionLayout.labelWidthPoints(for: text),
                 unitsPerPoint: scale, awayFrom: centroid))
+        }
+        // ROADMAP.md Phase U4: line-to-line distances and angles.
+        for (cid, constraint) in sketch.constraints.sorted(by: { $0.key.uuid.uuidString < $1.key.uuid.uuidString }) {
+            func ends(_ line: SketchEntityID) -> (Point2, Point2)? {
+                guard case .line(let p1, let p2)? = sketch.entities[line],
+                      let a = solved.points[p1], let b = solved.points[p2] else { return nil }
+                return (a, b)
+            }
+            switch constraint {
+            case .pointLineDistance(.point(let pid), let line, _):
+                guard let p = solved.points[pid], let (a, b) = ends(line) else { continue }
+                let len = a.distance(to: b)
+                guard len > 1e-9 else { continue }
+                let t = ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (len * len)
+                let foot = Point2(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                let text = String(format: "%.1f", foot.distance(to: p))
+                add(SketchEntityID(uuid: cid.uuid), text, DimensionLayout.linear(
+                    a: foot, b: p, labelWidthPoints: DimensionLayout.labelWidthPoints(for: text),
+                    unitsPerPoint: scale, awayFrom: centroid))
+            case .angle(let l1, let l2, let value):
+                guard let (a1, a2) = ends(l1), let (b1, b2) = ends(l2) else { continue }
+                // At the lines' intersection (or between their middles if it's
+                // far off), with an arc between them.
+                let d1 = Point2(x: a2.x - a1.x, y: a2.y - a1.y), d2 = Point2(x: b2.x - b1.x, y: b2.y - b1.y)
+                let denom = d1.x * d2.y - d1.y * d2.x
+                let mid1 = Point2(x: (a1.x + a2.x) / 2, y: (a1.y + a2.y) / 2)
+                let mid2 = Point2(x: (b1.x + b2.x) / 2, y: (b1.y + b2.y) / 2)
+                var vertex = Point2(x: (mid1.x + mid2.x) / 2, y: (mid1.y + mid2.y) / 2)
+                if abs(denom) > 1e-9 {
+                    let t = ((b1.x - a1.x) * d2.y - (b1.y - a1.y) * d2.x) / denom
+                    let x = Point2(x: a1.x + d1.x * t, y: a1.y + d1.y * t)
+                    if x.distance(to: mid1) < 4 * (a1.distance(to: a2) + b1.distance(to: b2)) { vertex = x }
+                }
+                // Arms toward each line's middle from the vertex.
+                func arm(_ m: Point2, _ d: Point2) -> Double {
+                    let dir = m.distance(to: vertex) > 1e-9 ? Point2(x: m.x - vertex.x, y: m.y - vertex.y) : d
+                    return atan2(dir.y, dir.x)
+                }
+                var start = arm(mid1, d1), end = arm(mid2, d2)
+                var sweep = end - start
+                while sweep > .pi { sweep -= 2 * .pi }
+                while sweep < -.pi { sweep += 2 * .pi }
+                end = start + sweep
+                if sweep < 0 { swap(&start, &end) }
+                let r = 28 * scale
+                let arc = Self.arcPolyline(center: vertex, radius: r, start: start, end: end, steps: 16)
+                let middle = (start + end) / 2
+                let label = Point2(x: vertex.x + cos(middle) * (r + 14 * scale), y: vertex.y + sin(middle) * (r + 14 * scale))
+                let text = String(format: "%.1f°", abs(value) * 180 / .pi)
+                labels.append(SketchDimensionLabel(id: SketchEntityID(uuid: cid.uuid), text: text, worldPosition: world(label)))
+                lines.append(arc.map(world))
+            default:
+                continue
+            }
         }
         return (labels, lines)
     }

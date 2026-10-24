@@ -119,6 +119,14 @@ KSketchResult k_sketch_add_constraint_perpendicular(KSketchSystem* sys, uint32_t
 KSketchResult k_sketch_add_constraint_tangent_line_arc(KSketchSystem* sys, uint32_t lineIndex, uint32_t arcIndex);
 KSketchResult k_sketch_add_constraint_tangent_arc_arc(KSketchSystem* sys, uint32_t arc1Index, uint32_t arc2Index);
 
+/// ROADMAP.md Phase U4: tangency with full circles (the solver had it, the
+/// bridge only exposed arcs), and a point's distance from a line -- what a
+/// dimension between two parallel lines drives.
+KSketchResult k_sketch_add_constraint_tangent_line_circle(KSketchSystem* sys, uint32_t lineIndex, uint32_t circleIndex);
+KSketchResult k_sketch_add_constraint_tangent_circle_circle(KSketchSystem* sys, uint32_t circle1Index, uint32_t circle2Index);
+KSketchResult k_sketch_add_constraint_tangent_circle_arc(KSketchSystem* sys, uint32_t circleIndex, uint32_t arcIndex);
+KSketchResult k_sketch_add_constraint_point_line_distance(KSketchSystem* sys, KPointRef p, uint32_t lineIndex, double distance);
+
 KSketchResult k_sketch_add_constraint_equal_length(KSketchSystem* sys, uint32_t line1Index, uint32_t line2Index);
 KSketchResult k_sketch_add_constraint_equal_radius(KSketchSystem* sys, KRadiusEntityRef a, KRadiusEntityRef b);
 KSketchResult k_sketch_add_constraint_distance(KSketchSystem* sys, KPointRef p1, KPointRef p2, double distance);

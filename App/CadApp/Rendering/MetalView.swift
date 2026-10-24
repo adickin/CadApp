@@ -87,6 +87,8 @@ struct MetalView: UIViewRepresentable {
     /// and floating tool panel sit next to.
     var selectionAnchor: SIMD3<Float>?
     var onSelectionAnchorProjected: ((CGPoint?) -> Void)?
+    var sketchGlyphs: [SketchGlyph] = []
+    var onGlyphsProjected: (([Renderer.ProjectedGlyph]) -> Void)?
     /// Written by `updateUIView` with a screen-to-sketch-plane unprojection
     /// query (ROADMAP.md Phase 5h) -- lets `ContentView`'s dimension-label
     /// drag gesture (a plain SwiftUI overlay, never a raw touch) reuse the
@@ -203,6 +205,8 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.update(constructionPlanes: constructionPlanes)
         context.coordinator.renderer?.selectionAnchor = selectionAnchor
         context.coordinator.renderer?.onSelectionAnchorProjected = onSelectionAnchorProjected
+        context.coordinator.renderer?.sketchGlyphs = sketchGlyphs
+        context.coordinator.renderer?.onGlyphsProjected = onGlyphsProjected
         context.coordinator.renderer?.onDistanceChanged = onCameraDistanceChanged
         context.coordinator.toolMode = toolMode
         if context.coordinator.sketchDatum != sketchDatum, sketchDatum != nil {
@@ -377,8 +381,8 @@ struct MetalView: UIViewRepresentable {
                 renderer.cancelCameraAnimation()
                 renderer.camera.isOrthographic = orthographic
                 control.isOrthographic = orthographic
-            case .lookAt(let point, let normal, let radius):
-                let a = ViewMath.anglesLooking(along: normal, currentAzimuth: Double(current.azimuth))
+            case .lookAt(let point, let normal, let radius, let azimuthIfVertical):
+                let a = ViewMath.anglesLooking(along: normal, currentAzimuth: azimuthIfVertical ?? Double(current.azimuth))
                 var destination = Camera.framing(
                     center: SIMD3<Float>(Float(point.x), Float(point.y), Float(point.z)), radius: Float(radius),
                     azimuth: Float(a.azimuth), elevation: Float(a.elevation), aspect: aspect, orthographic: current.isOrthographic)
@@ -709,8 +713,10 @@ enum CameraCommand {
     /// Frame `bounds` from where the camera already looks.
     case fit(SceneBounds?)
     case setOrthographic(Bool)
-    /// Look straight at a plane through `point` with outward `normal`.
-    case lookAt(point: Point3, normal: Vector3, radius: Double)
+    /// Look straight at a plane through `point` with outward `normal`. For a
+    /// plane facing straight up or down, `azimuthIfVertical` sets the turn
+    /// (else the current one is kept).
+    case lookAt(point: Point3, normal: Vector3, radius: Double, azimuthIfVertical: Double? = nil)
 }
 
 /// The camera's handle for SwiftUI and `AppModel` -- same plain-reference-box

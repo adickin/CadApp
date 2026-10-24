@@ -22,9 +22,7 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     case line, rectangle, circle
     // In a sketch: act on the selection
     case extrude, revolve, dimension
-    // No tangent: the solver bridge only has line-arc and arc-arc tangency,
-    // and nothing in the app draws arcs yet.
-    case horizontal, vertical, parallel, perpendicular, equal, coincident, concentric
+    case horizontal, vertical, parallel, perpendicular, equal, tangent, coincident, concentric
     case deleteSketchItems
 }
 
@@ -194,6 +192,9 @@ public enum ToolRegistry {
                  accepts: [p([.line: .exactly(2)])], priority: 68, isDefault: false, isModal: false),
         ToolSpec(id: .equal, title: "Equal", icon: "equal.square", context: .sketch, group: nil,
                  accepts: [p([.line: .atLeast(2)]), p([.circle: .atLeast(2)])], priority: 66, isDefault: false, isModal: false),
+        ToolSpec(id: .tangent, title: "Tangent", icon: "circle.and.line.horizontal", context: .sketch, group: nil,
+                 accepts: [p([.line: .exactly(1), .circle: .exactly(1)]), p([.circle: .exactly(2)])],
+                 priority: 64, isDefault: false, isModal: false),
         ToolSpec(id: .coincident, title: "Coincident", icon: "smallcircle.filled.circle", context: .sketch, group: nil,
                  accepts: [p([.point: .exactly(2)])], priority: 62, isDefault: false, isModal: false),
         ToolSpec(id: .concentric, title: "Concentric", icon: "circle.circle", context: .sketch, group: nil,

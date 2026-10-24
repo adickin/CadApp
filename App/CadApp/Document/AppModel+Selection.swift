@@ -194,18 +194,35 @@ extension AppModel {
         if selectedExtrudeID != nil { selectExtrude(nil) }
         guard let pick = tap.pick, let item = selectionItem(for: pick) else {
             if let ray = tap.ray, let plane = plane(hitBy: ray.origin, direction: ray.direction) {
-                if tap.intent == .select {
+                switch tap.intent {
+                case .select:
                     if activeTool == .sketch { selection.set([.plane(plane)]) } else { selection.tap(.plane(plane)) }
+                case .lookAt:
+                    lookAtAndSketch(on: .datum(plane))
+                default:
+                    break
                 }
                 return
             }
             if tap.intent == .select { selection.clear() }
+            // Double-tapping the ground grid sketches on it, looking straight down.
+            if tap.intent == .lookAt, let ray = tap.ray, groundGridHit(ray) {
+                lookAtAndSketch(on: .datum(BuiltInDatum.worldXY))
+            }
             return
         }
         switch tap.intent {
-        case .selectUpward, .lookAt:
-            // U1: a finger double-tap selects upward too. U4 turns a finger
-            // double-tap on a *flat* face into "look at it and sketch".
+        case .lookAt:
+            // ROADMAP.md Phase U4 (UI design doc SS2/SS5): a finger double-tap
+            // on a flat face turns the camera to look straight at it and opens
+            // a sketch there. Anything that can't be sketched on -- a curved
+            // face, an edge -- selects upward instead, as a pen double-tap does.
+            if case .face(let base, let point, let normal?) = item, let body = bodies.first(where: { $0.base == base }) {
+                lookAtAndSketch(on: .face(FaceRef(node: body.head, point: point, normal: normal)))
+            } else {
+                selection.promote(item)
+            }
+        case .selectUpward:
             selection.promote(item)
         case .select:
             selectFromTap(item)
@@ -256,6 +273,30 @@ extension AppModel {
                   let polyline = edges?.polylines.first(where: { $0.edgeIndex == index }) else { return nil }
             return .edge(body: body.base, point: Self.midpoint(of: polyline))
         }
+    }
+
+    /// Turns the camera to face `plane` square on and opens a sketch on it.
+    func lookAtAndSketch(on plane: SketchPlaneRef) {
+        guard let datum = resolveSketchDatum(for: plane) else { return }
+        let radius: Double
+        if case .face(let face) = plane, let body = doc.body(containing: face.node), let b = bounds(of: body) {
+            radius = ViewMath.boundingSphere(min: b.min, max: b.max).radius
+        } else {
+            radius = sceneBounds.map { ViewMath.boundingSphere(min: $0.min, max: $0.max).radius } ?? 50
+        }
+        camera.perform?(.lookAt(point: datum.origin, normal: datum.normal, radius: radius,
+                                azimuthIfVertical: ViewMath.azimuth(puttingOnScreenRight: datum.xAxis)))
+        if isChoosingSurface { interaction.send(.endTool) }
+        beginSketch(on: plane)
+    }
+
+    /// Whether a ray meets world XY inside the drawn reference grid.
+    private func groundGridHit(_ ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)) -> Bool {
+        guard abs(ray.direction.z) > 1e-6 else { return false }
+        let t = -ray.origin.z / ray.direction.z
+        guard t > 0 else { return false }
+        let hit = ray.origin + ray.direction * t
+        return abs(hit.x) <= 100 && abs(hit.y) <= 100
     }
 
     /// Selects a body from a list (Features tab now, U2's Outliner later).

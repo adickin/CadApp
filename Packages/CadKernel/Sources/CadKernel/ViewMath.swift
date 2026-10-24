@@ -77,6 +77,14 @@ public enum ViewMath {
         return (azimuth, elevation)
     }
 
+    /// The azimuth at which, looking straight down, the in-plane direction
+    /// `right` (only its XY part counts) points to the right of the screen --
+    /// what a top-down "look at" uses so a sketch's X axis reads left to right
+    /// rather than at whatever angle the camera happened to be.
+    public static func azimuth(puttingOnScreenRight right: Vector3) -> Double {
+        atan2(-right.x, right.y)
+    }
+
     /// Ease-in-out on 0...1 for camera moves.
     public static func smoothstep(_ t: Double) -> Double {
         let x = max(0, min(1, t))

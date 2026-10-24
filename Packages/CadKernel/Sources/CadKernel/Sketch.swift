@@ -86,6 +86,10 @@ public enum SketchConstraint: Codable, Hashable, Sendable {
     case distance(SketchPointRef, SketchPointRef, Double)
     case angle(SketchEntityID, SketchEntityID, Double)
     case radius(SketchEntityID, Double)
+    /// ROADMAP.md Phase U4: a point's distance from a line (through it,
+    /// unbounded) -- the dimension between two parallel lines is one of
+    /// these from the second line's start point.
+    case pointLineDistance(SketchPointRef, SketchEntityID, Double)
 }
 
 /// A fuzzy reference to a planar face of an evaluated body -- which node
@@ -310,6 +314,8 @@ extension SketchConstraint {
             return Set([a.entityID, b.entityID].compactMap { $0 })
         case .horizontal(let e), .vertical(let e), .radius(let e, _):
             return [e]
+        case .pointLineDistance(let p, let line, _):
+            return Set([p.entityID, line].compactMap { $0 })
         case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b),
              .equalLength(let a, let b), .equalRadius(let a, let b), .angle(let a, let b, _):
             return [a, b]
@@ -321,6 +327,8 @@ extension SketchConstraint {
         switch self {
         case .coincident(let a, let b), .distance(let a, let b, _):
             return Set([a.pointID, b.pointID].compactMap { $0 })
+        case .pointLineDistance(let p, _, _):
+            return Set([p.pointID].compactMap { $0 })
         default:
             return []
         }

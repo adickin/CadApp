@@ -13,6 +13,7 @@ struct ContentView: View {
     @StateObject private var moveOverlay = MoveHandleOverlay()
     @StateObject private var measureOverlay = MeasureLabelOverlay()
     @StateObject private var anchorOverlay = SelectionAnchorOverlay()
+    @StateObject private var glyphOverlay = GlyphOverlay()
     /// ROADMAP.md Phase 5h: lets a dimension label's drag gesture convert
     /// its own screen position to a sketch-plane point, same unprojection
     /// raw touches already use -- filled in by `MetalView.updateUIView`.
@@ -118,6 +119,8 @@ struct ContentView: View {
             constructionPlanes: model.constructionPlaneOutlines.map { ($0.outline, $0.selected) },
             selectionAnchor: model.selectionAnchor,
             onSelectionAnchorProjected: { anchorOverlay.point = $0 },
+            sketchGlyphs: model.sketchGlyphs,
+            onGlyphsProjected: { glyphOverlay.glyphs = $0 },
             unprojector: unprojector,
             cameraControl: model.camera
         )
@@ -139,6 +142,7 @@ struct ContentView: View {
                     .allowsHitTesting(model.toolMode == .none)
             }
 
+            GlyphLayer(overlay: glyphOverlay, model: model)
             ExtrudeHandleLayer(overlay: handleOverlay, model: model, unprojector: unprojector)
             MoveHandleLayer(overlay: moveOverlay, model: model, unprojector: unprojector)
             MeasureLabelLayer(overlay: measureOverlay, model: model)

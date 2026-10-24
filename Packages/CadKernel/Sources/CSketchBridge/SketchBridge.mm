@@ -274,6 +274,40 @@ KSketchResult k_sketch_add_constraint_tangent_arc_arc(KSketchSystem* sys, uint32
     return okResult();
 }
 
+KSketchResult k_sketch_add_constraint_tangent_line_circle(KSketchSystem* sys, uint32_t lineIndex, uint32_t circleIndex) {
+    if (lineIndex >= sys->lines.size() || circleIndex >= sys->circles.size()) {
+        return errorResult("k_sketch_add_constraint_tangent_line_circle: index out of range");
+    }
+    sys->sys.addConstraintTangent(sys->lines[lineIndex], sys->circles[circleIndex]);
+    return okResult();
+}
+
+KSketchResult k_sketch_add_constraint_tangent_circle_circle(KSketchSystem* sys, uint32_t circle1Index, uint32_t circle2Index) {
+    if (circle1Index >= sys->circles.size() || circle2Index >= sys->circles.size()) {
+        return errorResult("k_sketch_add_constraint_tangent_circle_circle: index out of range");
+    }
+    sys->sys.addConstraintTangent(sys->circles[circle1Index], sys->circles[circle2Index]);
+    return okResult();
+}
+
+KSketchResult k_sketch_add_constraint_tangent_circle_arc(KSketchSystem* sys, uint32_t circleIndex, uint32_t arcIndex) {
+    if (circleIndex >= sys->circles.size() || arcIndex >= sys->arcs.size()) {
+        return errorResult("k_sketch_add_constraint_tangent_circle_arc: index out of range");
+    }
+    sys->sys.addConstraintTangent(sys->circles[circleIndex], sys->arcs[arcIndex]);
+    return okResult();
+}
+
+KSketchResult k_sketch_add_constraint_point_line_distance(KSketchSystem* sys, KPointRef pRef, uint32_t lineIndex, double distance) {
+    GCS::Point p;
+    if (!resolvePoint(sys, pRef, p) || lineIndex >= sys->lines.size()) {
+        return errorResult("k_sketch_add_constraint_point_line_distance: invalid point or line");
+    }
+    double* distParam = newConstant(sys, distance);
+    sys->sys.addConstraintP2LDistance(p, sys->lines[lineIndex], distParam);
+    return okResult();
+}
+
 KSketchResult k_sketch_add_constraint_equal_length(KSketchSystem* sys, uint32_t line1Index, uint32_t line2Index) {
     if (line1Index >= sys->lines.size() || line2Index >= sys->lines.size()) {
         return errorResult("k_sketch_add_constraint_equal_length: line index out of range");

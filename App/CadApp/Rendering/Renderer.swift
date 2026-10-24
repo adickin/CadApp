@@ -257,6 +257,18 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var lastProjectedAnchor: CGPoint?
     private var anchorReported = false
 
+    /// Constraint glyphs (ROADMAP.md Phase U4), projected like the labels.
+    struct ProjectedGlyph: Identifiable, Equatable {
+        let id: String
+        let constraint: SketchConstraintID?
+        let symbol: String
+        let faint: Bool
+        let screenPosition: CGPoint
+    }
+    var sketchGlyphs: [SketchGlyph] = []
+    var onGlyphsProjected: (([ProjectedGlyph]) -> Void)?
+    private var lastProjectedGlyphs: [ProjectedGlyph] = []
+
     struct ProjectedLabel: Identifiable {
         let id: SketchEntityID
         let text: String
@@ -1016,6 +1028,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             if projected != lastProjectedHandle {
                 lastProjectedHandle = projected
                 onHandleProjected?(projected)
+            }
+        }
+        if let onGlyphsProjected {
+            let viewSize = view.bounds.size
+            let projected = sketchGlyphs.compactMap { g -> ProjectedGlyph? in
+                project(g.worldPosition, viewSize: viewSize).map {
+                    ProjectedGlyph(id: g.id, constraint: g.constraint, symbol: g.symbol, faint: g.faint,
+                                   screenPosition: CGPoint(x: $0.x.rounded(), y: $0.y.rounded()))
+                }
+            }
+            if projected != lastProjectedGlyphs {
+                lastProjectedGlyphs = projected
+                onGlyphsProjected(projected)
             }
         }
         if let onSelectionAnchorProjected {

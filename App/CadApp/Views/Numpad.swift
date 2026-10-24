@@ -10,6 +10,9 @@ import CadKernel
 struct NumericField: View {
     let title: String
     @Binding var value: Double
+    /// Shown after the value; "°" for an angle (whose numpad then doesn't
+    /// convert length units).
+    var unit = "mm"
     var onCommit: (() -> Void)?
     var showsTitle = true
     @State private var editing = false
@@ -24,7 +27,7 @@ struct NumericField: View {
                     Text(NumpadView.format(value))
                         .font(.body.monospacedDigit())
                     Spacer(minLength: 4)
-                    Text("mm").font(.caption2).foregroundStyle(.secondary)
+                    Text(unit).font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 8).frame(height: 34)
                 .frame(width: isSheet ? 110 : nil)
@@ -37,7 +40,7 @@ struct NumericField: View {
             .accessibilityValue(NumpadView.format(value))
             .accessibilityIdentifier("field.\(title)")
             .popover(isPresented: $editing) {
-                NumpadView(title: title, initial: value) { newValue in
+                NumpadView(title: title, initial: value, unit: unit) { newValue in
                     value = newValue
                     onCommit?()
                 }
@@ -52,13 +55,15 @@ struct NumericField: View {
 /// value, as a selected field would; after that keys append.
 struct NumpadView: View {
     let title: String
+    let unit: String
     let onDone: (Double) -> Void
     @State private var text: String
     @State private var replacing = true
     @Environment(\.dismiss) private var dismiss
 
-    init(title: String, initial: Double, onDone: @escaping (Double) -> Void) {
+    init(title: String, initial: Double, unit: String = "mm", onDone: @escaping (Double) -> Void) {
         self.title = title
+        self.unit = unit
         self.onDone = onDone
         _text = State(initialValue: Self.format(initial))
     }
@@ -99,7 +104,7 @@ struct NumpadView: View {
                 .accessibilityIdentifier("numpad.display")
             Group {
                 switch result {
-                case .success(let v): Text("= \(Self.format(v)) mm").foregroundStyle(.secondary)
+                case .success(let v): Text("= \(Self.format(v)) \(unit)").foregroundStyle(.secondary)
                 case .failure(let f): Text(f.message).foregroundStyle(.orange)
                 }
             }

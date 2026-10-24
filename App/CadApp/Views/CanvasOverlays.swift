@@ -381,3 +381,40 @@ struct MeasureLabelView: View {
         }
     }
 }
+
+// MARK: - Constraint glyphs (ROADMAP.md Phase U4)
+
+final class GlyphOverlay: ObservableObject {
+    @Published var glyphs: [Renderer.ProjectedGlyph] = []
+}
+
+struct GlyphLayer: View {
+    @ObservedObject var overlay: GlyphOverlay
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ForEach(overlay.glyphs) { glyph in
+            let selected = glyph.constraint.map { model.selection.constraints.contains($0) } ?? false
+            Button {
+                if let id = glyph.constraint { model.selectConstraint(id) }
+            } label: {
+                Text(glyph.symbol)
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(selected ? Color.white : Color.accentColor)
+                    .background(selected ? Color.accentColor : Color(uiColor: .systemBackground),
+                                in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.6)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(glyph.faint ? 0.45 : 1)
+            .position(glyph.screenPosition)
+            // Faint (inferred) glyphs, and every glyph while drawing, let the
+            // stroke through.
+            .allowsHitTesting(!glyph.faint && model.toolMode == .none)
+            .accessibilityLabel("Constraint \(glyph.symbol)")
+            .accessibilityIdentifier(glyph.faint ? "glyph.inferred" : "glyph")
+        }
+    }
+}

@@ -1898,20 +1898,48 @@ promotion to body. Single taps right after a double-tap are now dropped.
 - [ ] "More" uses a SwiftUI Menu, whose items XCUITest can't drive reliably,
   so it has no UI test.
 
-## Phase U4 — Sketching flow — STATUS: planned
+## Phase U4 — Sketching flow — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
-1. [ ] **Double-tap a flat face** (finger) → camera animates to look straight
-   at it and a sketch starts on it. Same for a construction plane / the grid.
-   Replaces the "Choose a surface" step.
-2. [ ] **Line is the default tool** when a sketch opens (doc §5), not Select.
-3. [ ] **Selection-based dimensions** -- no Dimension mode: one line → length,
-   circle/arc → radius/diameter, two points → distance, two lines → distance
-   (parallel) or angle. Retires `pointDimensionMode`.
-4. [ ] **Inferred constraints as faint glyphs** before commit, solid next to
-   the geometry after.
-5. [ ] Regions stay auto-detected and selectable; "Finish Sketch" becomes
-   tap-away/✓ in the top bar with a confirm before discarding a non-empty
-   sketch.
+1. [x] **Double-tap a flat face** (finger) -> the camera animates to look
+   straight at it and a sketch opens on it; same for a construction plane,
+   and for the ground grid (within its 100mm extent). A curved face or an
+   edge selects upward instead. Looking at a plane that faces up or down
+   turns the view so the plane's X axis reads left to right
+   (`ViewMath.azimuth(puttingOnScreenRight:)`) -- keeping the iso turn left
+   the grid at 45 degrees, and a screen-horizontal stroke wasn't horizontal.
+   The surface chooser stays as the rail's route.
+2. [x] **Line is the default pen** when a new sketch opens; a sketch
+   re-opened for editing starts in Select.
+3. [x] **Selection-based dimensions** -- done in U1 for one line / one
+   circle / two points; U4 adds **two lines**: the distance between them
+   when parallel (a new point-to-line distance constraint), else the angle
+   (degrees in the field, the constraint keeps the lines' turn direction).
+   Both draw labels (an arc for the angle) that select the dimension when
+   tapped. The solver bridge gained point-line distance and tangency with
+   full circles (line-circle, circle-circle, circle-arc), so **Tangent** is
+   back on the Smart menu. 6 kernel tests.
+4. [x] **Constraint glyphs**: H, V, parallel, perpendicular, tangent, equal,
+   coincident, concentric next to each constrained entity (stacked when one
+   carries several; `CadKernel.ConstraintGlyphs`), and faint ones on a line
+   being drawn showing what it will infer. Tap a glyph to select the
+   constraint; Delete on the Smart menu takes it off.
+5. [x] Finish / Cancel on the top bar with a confirm before discarding a
+   non-empty sketch -- done in U2. "Tap-away to finish" isn't built: a tap on
+   empty canvas clears the sketch selection, and making it also end the
+   sketch would collide with that.
+
+**Found while testing:** an inline dimension lies on its line, so tapping a
+line in Select grabbed its dimension, and a grab that didn't move selected
+the dimension alone -- tapping lines could never build up a multi-selection.
+A still grab now counts as a tap on the line.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device.
+- [ ] No arc tool, so arc tangency is solver-only.
+- [ ] Glyphs for the many structural coincidences (a rectangle's corners)
+  aren't shown -- those aren't constraints.
+- [ ] Typing a length mid-stroke (doc ⚠) isn't built.
 
 ## Phase U5 — Drag-glyph extrude, push/pull — STATUS: planned
 

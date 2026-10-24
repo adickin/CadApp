@@ -24,6 +24,35 @@ public struct SolvedSketch: Sendable {
     public var dof: Int
     public var status: SketchSolveStatus
 
+    /// Positions taken as solved as they stand -- for a preview of geometry
+    /// that hasn't been through the solver (ROADMAP.md Phase U4's
+    /// in-stroke constraint glyphs).
+    public init(unsolved sketch: Sketch) {
+        points = sketch.points
+        var radii: [SketchEntityID: Double] = [:]
+        var arcs: [SketchEntityID: ArcAngles] = [:]
+        for (id, entity) in sketch.entities {
+            switch entity {
+            case .circle(_, let r): radii[id] = r
+            case .arc(_, let r, let a, let b): radii[id] = r; arcs[id] = ArcAngles(start: a, end: b)
+            case .line: break
+            }
+        }
+        self.radii = radii
+        arcAngles = arcs
+        dof = 0
+        status = .success
+    }
+
+    init(points: [SketchPointID: Point2], radii: [SketchEntityID: Double], arcAngles: [SketchEntityID: ArcAngles],
+         dof: Int, status: SketchSolveStatus) {
+        self.points = points
+        self.radii = radii
+        self.arcAngles = arcAngles
+        self.dof = dof
+        self.status = status
+    }
+
     /// An arc's solved 3D-plane-local start point, from center + radius +
     /// startAngle (SS5.1: an arc's endpoints are derived, not stored --
     /// see `SketchEntity.arc`'s doc comment).
@@ -159,8 +188,18 @@ public enum SketchSolver {
                 try check(k_sketch_add_constraint_tangent_line_arc(sys, entryB.index, entryA.index))
             case (.arc, .arc):
                 try check(k_sketch_add_constraint_tangent_arc_arc(sys, entryA.index, entryB.index))
-            default:
-                throw SketchSolverError.bridgeFailure("tangent constraint supports only line-arc or arc-arc in v1")
+            case (.line, .circle):
+                try check(k_sketch_add_constraint_tangent_line_circle(sys, entryA.index, entryB.index))
+            case (.circle, .line):
+                try check(k_sketch_add_constraint_tangent_line_circle(sys, entryB.index, entryA.index))
+            case (.circle, .circle):
+                try check(k_sketch_add_constraint_tangent_circle_circle(sys, entryA.index, entryB.index))
+            case (.circle, .arc):
+                try check(k_sketch_add_constraint_tangent_circle_arc(sys, entryA.index, entryB.index))
+            case (.arc, .circle):
+                try check(k_sketch_add_constraint_tangent_circle_arc(sys, entryB.index, entryA.index))
+            case (.line, .line):
+                throw SketchSolverError.bridgeFailure("two lines can't be tangent")
             }
         }
 
@@ -188,6 +227,8 @@ public enum SketchSolver {
                 try check(k_sketch_add_constraint_angle(sys, try lineIndex(a), try lineIndex(b), value))
             case .radius(let entity, let value):
                 try check(k_sketch_add_constraint_radius(sys, try radiusEntityRef(entity), value))
+            case .pointLineDistance(let p, let line, let value):
+                try check(k_sketch_add_constraint_point_line_distance(sys, try resolvePointRef(p), try lineIndex(line), value))
             }
         }
 

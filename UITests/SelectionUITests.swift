@@ -3,10 +3,11 @@ import XCTest
 /// ROADMAP.md Phase U1: one selection, selection-based dimensions, and the
 /// intent layer's input presets. The selection bar (U2) names the selection.
 final class SelectionUITests: XCTestCase {
-    /// Tap toggles a face in and out; a tap on empty canvas clears; a
-    /// double-tap selects the face's body.
+    /// Tap toggles a face in and out; a tap on empty canvas clears; Select
+    /// Body selects upward. (A finger double-tap on a *flat* face opens a
+    /// sketch there since U4 -- `SketchFlowUITests`.)
     @MainActor
-    func testTapTogglesAndDoubleTapSelectsTheBody() throws {
+    func testTapTogglesAndSelectBodyGoesUpward() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         XCTAssertTrue(app.staticTexts["Body 1"].exists, "a new body is selected")
@@ -19,8 +20,9 @@ final class SelectionUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Move"].exists, "an auto-started Move ends when a face is picked instead")
         app.centre.tap(); sleep(1)
         XCTAssertFalse(app.staticTexts["Face of Body 1"].exists, "tapping the selected face takes it out")
-        app.centre.doubleTap(); sleep(1)
-        XCTAssertTrue(app.staticTexts["Body 1"].exists, "double-tap selects the whole body")
+        app.centre.tap(); sleep(1)
+        app.buttons["smart.selectBody"].tap(); sleep(1)
+        XCTAssertTrue(app.staticTexts["Body 1"].exists, "Select Body selects the whole body")
     }
 
     /// No Dimension mode: a rectangle edge, picked by its label, gives its
@@ -63,8 +65,7 @@ final class SelectionUITests: XCTestCase {
             let app = XCUIApplication.launchFresh(preset: preset)
             let c = XCUIApplication.centre
             app.useTool("sketch", in: "sketch")
-            app.buttons["Top (XY)"].tap(); sleep(1)
-            app.useTool("line", in: "sketch")
+            app.buttons["Top (XY)"].tap(); sleep(1) // Line is armed when a sketch opens (U4)
             app.at(c.x - 50, c.y).press(forDuration: 0.3, thenDragTo: app.at(c.x + 50, c.y + 20)); sleep(1)
             XCTAssertEqual(app.dimensionLabels.firstMatch.exists, draws,
                            "\(preset): a one-finger drag should \(draws ? "" : "not ")draw")

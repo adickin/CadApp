@@ -37,6 +37,15 @@ final class ViewMathTests: XCTestCase {
         XCTAssertEqual(ViewMath.shortestAngleDelta(from: 1, to: 1), 0, accuracy: 1e-12)
     }
 
+    func testTopDownAzimuthPutsXOnTheRight() {
+        XCTAssertEqual(ViewMath.azimuth(puttingOnScreenRight: Vector3(x: 1, y: 0, z: 0)), StandardView.top.angles.azimuth, accuracy: 1e-9,
+                       "the Top standard view already has X to the right")
+        // Screen right for a camera looking down at azimuth az is (-sin az, cos az).
+        let az = ViewMath.azimuth(puttingOnScreenRight: Vector3(x: 0, y: 1, z: 0))
+        XCTAssertEqual(-sin(az), 0, accuracy: 1e-9)
+        XCTAssertEqual(cos(az), 1, accuracy: 1e-9)
+    }
+
     func testLookingAtAFace() {
         let side = ViewMath.anglesLooking(along: Vector3(x: 0, y: 1, z: 0), currentAzimuth: 0)
         XCTAssertEqual(side.azimuth, .pi / 2, accuracy: 1e-9)

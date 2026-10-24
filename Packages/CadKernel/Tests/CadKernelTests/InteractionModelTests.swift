@@ -108,8 +108,7 @@ final class ToolRegistryTests: XCTestCase {
         XCTAssertTrue(lineTools.isSuperset(of: [.dimension, .parallel, .perpendicular, .equal]))
 
         let lineAndCircle = Selection([.sketchEntity(SketchEntityID(), .line), .sketchEntity(SketchEntityID(), .circle)])
-        XCTAssertEqual(ids(ToolRegistry.ranked(for: lineAndCircle, context: .sketch)), [.deleteSketchItems],
-                       "nothing dimensions or constrains a line against a circle yet")
+        XCTAssertEqual(ids(ToolRegistry.ranked(for: lineAndCircle, context: .sketch)), [.tangent, .deleteSketchItems])
 
         let region = Selection([.sketchRegion(SketchRegionRef(seedPoint: .zero))])
         XCTAssertEqual(ToolRegistry.defaultTool(for: region, context: .sketch), .extrude)
