@@ -29,4 +29,7 @@ public enum EdgeFilter: Codable, Hashable, Sendable {
     /// upstream parameters change (SS3.4).
     case nearPoint(Point3, tolerance: Double)
     case tangentChainFrom(seedPoint: Point3)
+    /// ROADMAP.md Phase U3: the nearest edge to each point -- several edges
+    /// tapped into one selection, filleted as one feature.
+    case nearPoints([Point3])
 }

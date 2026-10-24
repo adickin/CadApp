@@ -41,6 +41,9 @@ public enum JunctionResolver {
             // against. Matches SS3.4's own framing ("a heuristic, but it
             // degrades gracefully").
             return [try shape.nearestEdge(to: point)]
+        case .nearPoints(let points):
+            var seen: Set<Int> = []
+            return try points.map { try shape.nearestEdge(to: $0) }.filter { seen.insert($0).inserted }
         case .tangentChainFrom(let seedPoint):
             let seed = try shape.nearestEdge(to: seedPoint)
             return try shape.tangentChain(from: seed)

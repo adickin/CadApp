@@ -305,6 +305,27 @@ KResult k_planar_face_at_point(const KShape* shape, double px, double py, double
                                 double nx, double ny, double nz,
                                 double angleToleranceDegrees, KFacePlane* outPlane);
 
+/// ROADMAP.md Phases U1/U5/U6 -- face queries, whole-shape properties, and
+/// compounds.
+
+/// Face `faceIndex` of `shape` as a standalone face shape (a copy of the
+/// face's geometry and boundary), e.g. to extrude it for a push/pull.
+KResult k_extract_face(const KShape* shape, uint32_t faceIndex, KShape** outFace);
+
+/// Centre of mass of face `faceIndex`, planar or not -- what a selection of a
+/// curved face is remembered by. `outPoint` is xyz.
+KResult k_face_centroid(const KShape* shape, uint32_t faceIndex, double outPoint[3]);
+
+/// Volume of `shape` (mm^3). 0 for a shape with no solid.
+double k_volume(const KShape* shape);
+
+/// Axis-aligned bounding box: xmin, ymin, zmin, xmax, ymax, zmax.
+KResult k_bounding_box(const KShape* shape, double outBox[6]);
+
+/// A compound holding every shape in `shapes` (each copied by reference, as
+/// OCCT shares topology) -- what exporting several bodies writes out.
+KResult k_make_compound(const KShape* const* shapes, uint32_t count, KShape** outShape);
+
 /// Writes `shape` to `path` as STEP AP242. cad-app-design.md SS9: this is a
 /// dumb solid (exact geometry, no feature history) -- expected and correct.
 KResult k_export_step(const KShape* shape, const char* path);

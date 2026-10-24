@@ -280,6 +280,51 @@ public final class Shape {
         return Shape(handle: outHandle)
     }
 
+    /// Face `index` alone, as a face shape (ROADMAP.md Phase U5's push/pull).
+    public func extractFace(at index: Int) throws -> Shape {
+        var outHandle: OpaquePointer?
+        try check(k_extract_face(handle, UInt32(index), &outHandle))
+        guard let outHandle else {
+            throw KernelError(message: "k_extract_face reported success but returned no shape")
+        }
+        return Shape(handle: outHandle)
+    }
+
+    /// Centre of mass of face `index`, planar or curved (ROADMAP.md Phase U1).
+    public func faceCentroid(at index: Int) throws -> Point3 {
+        var p = [0.0, 0.0, 0.0]
+        try p.withUnsafeMutableBufferPointer { buffer in
+            try check(k_face_centroid(handle, UInt32(index), buffer.baseAddress))
+        }
+        return Point3(x: p[0], y: p[1], z: p[2])
+    }
+
+    /// Volume in mm^3 (0 if there's no solid).
+    public var volume: Double { k_volume(handle) }
+
+    /// Axis-aligned bounds.
+    public func boundingBox() throws -> (min: Point3, max: Point3) {
+        var b = [Double](repeating: 0, count: 6)
+        try b.withUnsafeMutableBufferPointer { buffer in
+            try check(k_bounding_box(handle, buffer.baseAddress))
+        }
+        return (Point3(x: b[0], y: b[1], z: b[2]), Point3(x: b[3], y: b[4], z: b[5]))
+    }
+
+    /// Several shapes as one compound -- exporting every body to one file.
+    public static func compound(_ shapes: [Shape]) throws -> Shape {
+        var outHandle: OpaquePointer?
+        let handles: [OpaquePointer?] = shapes.map { $0.handle }
+        let result = handles.withUnsafeBufferPointer { buffer in
+            k_make_compound(buffer.baseAddress, UInt32(buffer.count), &outHandle)
+        }
+        try check(result)
+        guard let outHandle else {
+            throw KernelError(message: "k_make_compound reported success but returned no shape")
+        }
+        return Shape(handle: outHandle)
+    }
+
     public func exportSTEP(to path: String) throws {
         try check(k_export_step(handle, path))
     }

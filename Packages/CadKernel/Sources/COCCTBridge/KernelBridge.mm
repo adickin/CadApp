@@ -47,6 +47,10 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepBndLib.hxx>
+#include <BRep_Builder.hxx>
+#include <Bnd_Box.hxx>
+#include <TopoDS_Compound.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
@@ -1524,6 +1528,115 @@ KResult k_planar_face_at_point(const KShape* shape, double px, double py, double
         }
 
         *outPlane = best;
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_extract_face(const KShape* shape, uint32_t faceIndex, KShape** outFace) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outFace = nullptr;
+    if (shape == nullptr) {
+        setError(result, "k_extract_face: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        if (faceIndex >= faces.size()) {
+            setError(result, "k_extract_face: face index is out of range for this shape");
+            return result;
+        }
+        // Keep the face's own orientation so its outward normal survives.
+        *outFace = new KShape{faces[faceIndex]};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_face_centroid(const KShape* shape, uint32_t faceIndex, double outPoint[3]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_face_centroid: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        if (faceIndex >= faces.size()) {
+            setError(result, "k_face_centroid: face index is out of range for this shape");
+            return result;
+        }
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(faces[faceIndex], props);
+        gp_Pnt c = props.CentreOfMass();
+        outPoint[0] = c.X();
+        outPoint[1] = c.Y();
+        outPoint[2] = c.Z();
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+double k_volume(const KShape* shape) {
+    if (shape == nullptr) {
+        return 0;
+    }
+    try {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape->shape, props);
+        return props.Mass();
+    } catch (const Standard_Failure&) {
+        return 0;
+    }
+}
+
+KResult k_bounding_box(const KShape* shape, double outBox[6]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_bounding_box: shape is null");
+        return result;
+    }
+    try {
+        Bnd_Box box;
+        BRepBndLib::Add(shape->shape, box);
+        if (box.IsVoid()) {
+            setError(result, "k_bounding_box: shape is empty");
+            return result;
+        }
+        box.Get(outBox[0], outBox[1], outBox[2], outBox[3], outBox[4], outBox[5]);
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_make_compound(const KShape* const* shapes, uint32_t count, KShape** outShape) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outShape = nullptr;
+    try {
+        TopoDS_Compound compound;
+        BRep_Builder builder;
+        builder.MakeCompound(compound);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (shapes[i] != nullptr) {
+                builder.Add(compound, shapes[i]->shape);
+            }
+        }
+        *outShape = new KShape{compound};
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);

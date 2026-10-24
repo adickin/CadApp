@@ -1800,20 +1800,50 @@ Mostly invisible; everything after builds on it.
 3. [ ] Extrude handle never sits on the face it drives (supersedes the 6l
    stopgap).
 
-## Phase U6 — Bodies instead of staging — STATUS: planned
+## Phase U6 — Bodies instead of staging — STATUS: items 1 and 3 implemented and tested (kernel + simulator UI tests), Outliner moves to U2
+
+**Done first, before U1** (2026-10-24): every later phase -- U1's body
+selection, U2's Outliner, U3's two-body booleans -- builds on "N bodies", and
+doing U1-U3 against tip + staged would have meant writing them twice.
 
 The biggest structural change: the document goes from "one tip + staged
 bodies" to N first-class bodies.
 
-1. [ ] `FeatureTimeline` / `Document` model several live bodies; booleans are
-   explicit (select two bodies → Union/Subtract/Intersect). Old documents
-   migrate: tip + staged bodies become bodies. Kernel tests for the migration
-   and evaluation.
-2. [ ] **Outliner:** bodies, sketches, planes; show/hide, rename, delete, zoom
-   to; selecting a row selects in the canvas and vice versa.
-3. [ ] Fillet/Chamfer/Move/Measure/sketch-on-face work on any body (removes
-   the 6l face-pick fix's reason to exist, and Phase 6i's "a body merged by a
-   Join/Cut can't be moved").
+1. [x] `Document` models several live bodies: every live body is a root, a
+   body's identity is its *base* node (first node of its primary chain, so
+   appending a fillet or move doesn't change it), and three new side tables
+   carry `bodyInfo` (name, hidden, keyed by base), `stepOrder` and
+   `sketchOrder`. Booleans are explicit (`Document.combine`). Editing goes
+   through kernel operations -- `addBody`, `appendStep`, `combine`,
+   `removeStep` (splices a one-input step or boolean out and rewires what
+   built on it; a boolean's tool comes back as a body; a body's first step
+   takes its chain), `deleteBody`, `collectGarbage` (follows
+   `dependencies(of:)`, so a body another body's sketch sits on survives).
+   Format version 2: version-1 files migrate on decode (tip first, then the
+   staged bodies; step order rebuilt from the dependency graph). 18 kernel
+   tests in `BodiesTests` (editing, rewiring, GC, migration, the new bridge
+   calls). `AppModel` edits `doc` directly -- the `features` /
+   `stagedBodies` / `consumedBodies` lists, `previewingStagedBodyID` and the
+   tip/staged `MoveTarget` are gone.
+2. [ ] **Outliner** -- built in U2 with the sidebar. This commit's stopgap:
+   the Features tab lists bodies with their steps, hide/show and delete.
+3. [x] Fillet/Chamfer/Move/Measure/sketch-on-face work on any body. Fillet
+   can take several tapped edges (new `EdgeFilter.nearPoints`); Move and a
+   measurement edit append to (or update) any body's trailing translation;
+   a join/cut from a face sketch targets the body owning the face, from a
+   datum-plane sketch the active body or else the most recently edited.
+   Export writes every visible body (a compound, new `k_make_compound`) --
+   before, staged bodies were silently left out of the file.
+
+**Still genuinely open:**
+
+- [ ] "Active body" (the body last tapped) stands in for a real body
+  selection until U1.
+- [ ] The cutter of a Join/Cut is named "Join"/"Cut" -- if the boolean is
+  removed it comes back under that name, not a "Body N".
+- [ ] Removing a body's first step deletes its whole chain; a sketch on one
+  of those faces then fails to evaluate (reported per step), it isn't
+  re-seated.
 
 ## Phase U7 — History sidebar — STATUS: planned
 

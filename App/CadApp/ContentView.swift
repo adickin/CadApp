@@ -191,7 +191,7 @@ struct ContentView: View {
     /// itself and the user can see what exists and what it's waiting on.
     private var toolRail: some View {
         let sketching = model.activeSketchIsPresent
-        let hasBody = !model.features.isEmpty
+        let hasBody = !model.bodies.isEmpty
         return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 railGroup("Sketch") {
@@ -243,14 +243,14 @@ struct ContentView: View {
                                enabled: !sketching && hasBody,
                                active: inspector == .measure) { inspector = inspector == .measure ? .none : .measure }
                     RailButton(icon: "plus.square.on.square", title: "Combine",
-                               enabled: !sketching && !model.stagedBodies.isEmpty,
+                               enabled: !sketching && model.bodies.count >= 2,
                                active: inspector == .combine) { inspector = .combine }
                 }
                 railGroup("Document") {
                     RailButton(icon: "arrow.uturn.backward", title: "Undo", enabled: model.canUndo) { model.undo() }
                     RailButton(icon: "arrow.uturn.forward", title: "Redo", enabled: model.canRedo) { model.redo() }
                     RailButton(icon: "trash", title: "Clear",
-                               enabled: hasBody || !model.stagedBodies.isEmpty || !model.finishedSketches.isEmpty || sketching) {
+                               enabled: hasBody || !model.finishedSketches.isEmpty || sketching) {
                         confirmingClear = true
                     }
                     RailButton(icon: "square.and.arrow.up", title: "STEP", enabled: hasBody) { export(model.exportSTEP) }
@@ -338,7 +338,7 @@ struct ContentView: View {
             case .box: boxInspector
             case .cylinder: cylinderInspector
             case .filletChamfer: filletChamferSection
-            case .combine: stagedBodySection
+            case .combine: combineSection
             case .move: moveInspector
             case .measure: measureInspector
             }
@@ -531,7 +531,7 @@ struct ContentView: View {
         } else {
             Text(model.selectedFace != nil
                  ? "Face selected -- tap Sketch to draw on it."
-                 : model.features.isEmpty
+                 : model.bodies.isEmpty
                  ? "Add a Box or Cylinder, or tap Sketch."
                  : "Tap a flat face then Sketch to draw on it, or pick a tool on the left.")
                 .font(.caption)
@@ -552,7 +552,7 @@ struct ContentView: View {
         labeledField("Width (X)", value: $model.newBoxSize.x)
         labeledField("Depth (Y)", value: $model.newBoxSize.y)
         labeledField("Height (Z)", value: $model.newBoxSize.z)
-        Button(model.features.isEmpty ? "Add Box" : "Add Second Body: Box") { model.addPrimitive(.box) }
+        Button("Add Box") { model.addPrimitive(.box) }
             .buttonStyle(.borderedProminent)
     }
 
@@ -561,66 +561,88 @@ struct ContentView: View {
         Text("Cylinder").font(.headline)
         labeledField("Radius", value: $model.newCylinderRadius)
         labeledField("Height", value: $model.newCylinderHeight)
-        Button(model.features.isEmpty ? "Add Cylinder" : "Add Second Body: Cylinder") { model.addPrimitive(.cylinder) }
+        Button("Add Cylinder") { model.addPrimitive(.cylinder) }
             .buttonStyle(.borderedProminent)
     }
 
     // MARK: - Features (ROADMAP.md Phase 5: the appendable feature timeline)
 
+    /// Every body (ROADMAP.md Phase U6) with its own steps under it. Each
+    /// step can be taken out (`Document.removeStep` rewires what built on
+    /// it); a body can be hidden or deleted whole.
     @ViewBuilder
     private var featuresSection: some View {
-        Text("Features").font(.headline)
+        Text("Bodies").font(.headline)
 
-        if model.features.isEmpty {
-            Text("No features yet -- pick Box or Cylinder on the left.")
+        if model.bodies.isEmpty {
+            Text("No bodies yet -- pick Box or Cylinder on the left.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
 
-        ForEach(Array(model.features.enumerated()), id: \.element.id) { index, step in
-            VStack(alignment: .leading, spacing: 2) {
+        ForEach(model.bodyRows) { row in
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(Self.label(for: step.operation))
-                        .font(.caption)
+                    Text(row.body.name).font(.caption.weight(.semibold))
                     Spacer()
-                    if isSketchBased(step.operation) {
-                        Button {
-                            model.editSketchFeature(step)
-                        } label: {
-                            Image(systemName: "pencil")
-                        }
-                        .buttonStyle(.borderless)
+                    Button {
+                        model.setHidden(!row.body.isHidden, body: row.body)
+                    } label: {
+                        Image(systemName: row.body.isHidden ? "eye.slash" : "eye")
                     }
-                    if index == model.features.count - 1 {
-                        Button(role: .destructive) {
-                            model.deleteLastFeature()
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(row.body.isHidden ? "Show \(row.body.name)" : "Hide \(row.body.name)")
+                    Button(role: .destructive) { model.deleteBody(row.body) } label: {
+                        Image(systemName: "trash")
                     }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Delete \(row.body.name)")
                 }
-
-                if let error = model.evaluationErrors[step.nodeID] {
-                    Text(error)
-                        .font(.caption2)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if case .fillet = step.operation {
-                        Button("Try chamfer instead") { model.convertToChamfer(step.nodeID) }
-                            .font(.caption2)
-                    }
-                }
-
-                if let diagnostic = model.evaluationDiagnostics[step.nodeID] {
-                    Text(diagnostic)
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                ForEach(row.steps) { step in
+                    stepRow(step)
                 }
             }
             .padding(.vertical, 2)
+        }
+    }
+
+    @ViewBuilder
+    private func stepRow(_ step: FeatureStep) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(Self.label(for: step.operation))
+                    .font(.caption)
+                    .padding(.leading, 8)
+                Spacer()
+                if isSketchBased(step.operation) {
+                    Button { model.editSketchFeature(step) } label: { Image(systemName: "pencil") }
+                        .buttonStyle(.borderless)
+                }
+                Button(role: .destructive) { model.removeStep(step.nodeID) } label: {
+                    Image(systemName: "minus.circle")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove step")
+            }
+
+            if let error = model.evaluationErrors[step.nodeID] {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if case .fillet = step.operation {
+                    Button("Try chamfer instead") { model.convertToChamfer(step.nodeID) }
+                        .font(.caption2)
+                }
+            }
+
+            if let diagnostic = model.evaluationDiagnostics[step.nodeID] {
+                Text(diagnostic)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -799,7 +821,7 @@ struct ContentView: View {
                         .init(value: .join, title: "Join"),
                         .init(value: .cut, title: "Cut"),
                     ])
-                .disabled(!model.canExtrudeSelectedRegion || model.features.isEmpty)
+                .disabled(!model.canExtrudeSelectedRegion || model.bodies.isEmpty)
 
                 Button(Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
                     .buttonStyle(.borderedProminent)
@@ -870,18 +892,13 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Staged bodies + boolean (Phase 5, widened Phase 6a)
+    // MARK: - Combine two bodies (ROADMAP.md Phase U6)
 
-    /// Every un-combined body, each with its own preview/combine/discard --
-    /// ROADMAP.md Phase 6a made this a list rather than a single slot,
-    /// because extruding two regions of one sketch to two depths puts two
-    /// bodies in flight at once. They're all drawn alongside the tip
-    /// already (see `AppModel.evaluateAndAutosave`); this section is where
-    /// each one gets resolved into the timeline.
+    /// Pick a target and a tool body and how to combine them. U3's Smart
+    /// menu offers the same on a two-body selection.
     @ViewBuilder
-    private var stagedBodySection: some View {
-        Text(model.stagedBodies.count == 1 ? "Staged Body" : "Staged Bodies (\(model.stagedBodies.count))")
-            .font(.headline)
+    private var combineSection: some View {
+        Text("Combine Bodies").font(.headline)
 
         SegmentedButtons(
             selection: $booleanOp,
@@ -891,25 +908,37 @@ struct ContentView: View {
                 .init(value: .intersect, title: "Intersect"),
             ])
 
-        ForEach(model.stagedBodies, id: \.nodeID) { body in
-            VStack(alignment: .leading, spacing: 4) {
-                Text(Self.label(for: body.operation))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Button(model.previewingStagedBodyID == body.nodeID ? "Back" : "Preview") {
-                        model.togglePreviewStagedBody(body)
+        let bodies = model.bodies
+        let target = bodies.first { $0.base == combineTarget } ?? bodies.first
+        let tool = bodies.first { $0.base == combineTool && $0.base != target?.base } ?? bodies.first { $0.base != target?.base }
+        Text("Target").font(.caption).foregroundStyle(.secondary)
+        bodyPicker(selection: target?.base) { combineTarget = $0 }
+        Text(booleanOp == .subtract ? "Cut away" : "Tool").font(.caption).foregroundStyle(.secondary)
+        bodyPicker(selection: tool?.base, excluding: target?.base) { combineTool = $0 }
+
+        Button("Combine") {
+            if let target, let tool { model.combine(booleanOp, target: target, tool: tool) }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(target == nil || tool == nil)
+        .accessibilityIdentifier("combineApply")
+    }
+
+    private func bodyPicker(selection: NodeID?, excluding: NodeID? = nil, onPick: @escaping (NodeID) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(model.bodies.filter { $0.base != excluding }) { body in
+                Button { onPick(body.base) } label: {
+                    HStack {
+                        Text(body.name).font(.caption)
+                        Spacer()
+                        if body.base == selection { Image(systemName: "checkmark") }
                     }
-                    .buttonStyle(.borderless)
-                    Button("Combine") { model.combineWithStagedBody(body, booleanOp) }
-                        .buttonStyle(.borderless)
-                        .disabled(model.features.isEmpty)
-                    Button("Discard", role: .destructive) { model.discardStagedBody(body) }
-                        .buttonStyle(.borderless)
+                    .padding(6)
+                    .background(body.base == selection ? Color.accentColor.opacity(0.15) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6))
                 }
-                .font(.caption)
+                .buttonStyle(.plain)
             }
-            .padding(.vertical, 2)
         }
     }
 
@@ -918,6 +947,9 @@ struct ContentView: View {
     @ViewBuilder
     private var filletChamferSection: some View {
         Text(model.filletChamferKind == .fillet ? "Fillet" : "Chamfer").font(.headline)
+        Text(model.filletTarget.map { "On \($0.name)" } ?? "Tap a body's edge or face to pick the body.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
         labeledField(model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue)
 
@@ -926,16 +958,19 @@ struct ContentView: View {
             options: [.init(value: .all, title: "All edges"), .init(value: .tapToSelect, title: "Tap to select")])
 
         if model.edgeSelectionMode == .tapToSelect {
-            Text(model.pickedEdgePoint == nil ? "Tap an edge in the viewport" : "Edge selected")
+            Text(model.pickedEdgePoints.isEmpty ? "Tap an edge in the viewport"
+                 : model.pickedEdgePoints.count == 1 ? "1 edge selected" : "\(model.pickedEdgePoints.count) edges selected")
                 .font(.caption)
-                .foregroundStyle(model.pickedEdgePoint == nil ? .secondary : .primary)
+                .foregroundStyle(model.pickedEdgePoints.isEmpty ? .secondary : .primary)
         }
 
         Button("Apply") { model.applyFilletOrChamfer() }
-            .disabled(model.features.isEmpty || (model.edgeSelectionMode == .tapToSelect && model.pickedEdgePoint == nil))
+            .disabled(model.filletTarget == nil || (model.edgeSelectionMode == .tapToSelect && model.pickedEdgePoints.isEmpty))
     }
 
     @State private var booleanOp: BooleanOp = .subtract
+    @State private var combineTarget: NodeID?
+    @State private var combineTool: NodeID?
 
     /// `onCommit` runs when the user confirms (check button, or tapping away).
     private func labeledField(_ title: String, value: Binding<Double>, onCommit: (() -> Void)? = nil) -> some View {

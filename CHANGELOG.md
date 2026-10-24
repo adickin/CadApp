@@ -5,6 +5,35 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U6: Bodies instead of staging
+
+Done before U1 -- see ROADMAP.md. The document is now N first-class bodies;
+there is no tip and nothing is "staged".
+
+### Changed
+- **Document format 2** (`CadKernel/Bodies.swift`): every live body is a root;
+  `bodyInfo` (name, hidden), `stepOrder`, `sketchOrder` side tables. Version-1
+  autosaves migrate on load: tip first, then staged bodies (by node ID, the
+  order the sidebar showed them), named "Body 1...n".
+- Kernel editing operations replace AppModel's hand-maintained lists:
+  `addBody`, `appendStep`, `combine`, `replaceOperation`, `removeStep`,
+  `deleteBody`, `collectGarbage`, plus `bodies`, `body(containing:)`,
+  `mostRecentBody`, `historySteps`, `unusedSketches`.
+- Any body can be filleted/chamfered (several tapped edges at once, new
+  `EdgeFilter.nearPoints`), moved (including one that has absorbed another
+  by a boolean -- Phase 6i's limitation), measured and edited by measurement,
+  sketched on, and joined to/cut from.
+- Combine: pick a target and a tool body (was: combine a staged body into
+  the tip). Features tab lists bodies with their steps; any step can be
+  removed (rewiring what built on it), a body hidden or deleted.
+- Export writes every visible body as one compound (was: the tip only).
+- Bridge: `k_extract_face`, `k_face_centroid`, `k_volume`, `k_bounding_box`,
+  `k_make_compound` (the first two are for U1/U5).
+
+### Tests
+- Kernel 143 (18 new in `BodiesTests`). UI 10 (2 new in `BodiesUITests`:
+  combine two boxes, remove the boolean to get the body back, hide).
+
 ## [Unreleased] — Phase 6l: Bug pass
 
 Adam: "if I extrude a face I can't select an extruded face and then draw on

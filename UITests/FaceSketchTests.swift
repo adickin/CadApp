@@ -13,9 +13,9 @@ final class FaceSketchTests: XCTestCase {
     }
 
     /// Box, then a circle sketched on its top face and extruded as a New Body
-    /// (the default) -- which stages it.
+    /// (the default) -- a second body, "Body 2" (ROADMAP.md Phase U6).
     @MainActor
-    private func buildBoxWithStagedCylinderOnTop() {
+    private func buildBoxWithCylinderBodyOnTop() {
         app = XCUIApplication()
         app.launchArguments = ["-freshDocument"]
         app.launch()
@@ -30,12 +30,12 @@ final class FaceSketchTests: XCTestCase {
         at(cx, cy).press(forDuration: 0.3, thenDragTo: at(cx + 45, cy)); sleep(1)
         at(cx - 15, cy + 10).tap(); sleep(1) // inside the circle: select its region
         app.buttons["Extrude Selected Face"].tap(); sleep(2)
-        XCTAssertTrue(app.staticTexts["Staged"].exists, "the extrusion should be a staged body")
+        XCTAssertTrue(app.staticTexts["Body 2"].exists, "the extrusion should be a body of its own")
     }
 
     @MainActor
-    func testCanSketchOnTopOfAStagedExtrusion() throws {
-        buildBoxWithStagedCylinderOnTop()
+    func testCanSketchOnTopOfAnExtrudedBody() throws {
+        buildBoxWithCylinderBodyOnTop()
         app.buttons["Sketch"].tap(); sleep(1)
         at(cx, cy).tap(); sleep(1)
         XCTAssertFalse(app.staticTexts["That face belongs to a staged body -- combine it in first."].exists)
@@ -50,7 +50,7 @@ final class FaceSketchTests: XCTestCase {
     /// (a zero-length drag) and stayed up.
     @MainActor
     func testTappingTheExtrudeArrowReachesTheCanvas() throws {
-        buildBoxWithStagedCylinderOnTop()
+        buildBoxWithCylinderBodyOnTop()
         let arrow = app.descendants(matching: .any)["extrudeArrow"]
         XCTAssertTrue(arrow.exists, "extruding should select the extrusion and show its arrow")
         arrow.tap(); sleep(1)
@@ -60,7 +60,7 @@ final class FaceSketchTests: XCTestCase {
     /// With the arrow still up, the new top face is directly tappable.
     @MainActor
     func testNewTopFaceIsSelectableWhileArrowIsShown() throws {
-        buildBoxWithStagedCylinderOnTop()
+        buildBoxWithCylinderBodyOnTop()
         at(cx, cy).tap(); sleep(1)
         XCTAssertFalse(app.descendants(matching: .any)["extrudeArrow"].exists)
         app.buttons["Tool"].tap(); sleep(1)
@@ -69,12 +69,11 @@ final class FaceSketchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Finish Sketch"].exists, "Sketch should open straight onto the selected face")
     }
 
-    /// Join on a staged body's face joins *that* body (Phase 6l), rather than
-    /// the tip: both extrusions end up as the boolean's inputs, and nothing is
-    /// left staged on its own.
+    /// Join on the second body's face joins *that* body (Phase 6l), rather
+    /// than the first one.
     @MainActor
-    func testJoinOnAStagedBodyJoinsThatBody() throws {
-        buildBoxWithStagedCylinderOnTop()
+    func testJoinOnTheSecondBodyJoinsThatBody() throws {
+        buildBoxWithCylinderBodyOnTop()
         at(cx, cy).tap(); sleep(1)
         app.buttons["Tool"].tap(); sleep(1)
         app.buttons["Sketch"].tap(); sleep(1)
@@ -84,17 +83,18 @@ final class FaceSketchTests: XCTestCase {
         app.buttons["Join"].tap(); sleep(1)
         app.buttons["Extrude and Join"].tap(); sleep(2)
         app.buttons["Extrusions"].tap(); sleep(1)
-        XCTAssertFalse(app.staticTexts["Staged"].exists, "the cylinder should have been joined, not left staged")
-        XCTAssertEqual(app.staticTexts.matching(identifier: "Join / Cut tool").count, 2)
+        XCTAssertTrue(app.staticTexts["Join / Cut in Body 2"].exists, "the new extrusion should be joined to Body 2")
+        XCTAssertFalse(app.staticTexts["Body 3"].exists, "nothing should be left as a body of its own")
         app.buttons["Features"].tap(); sleep(1)
-        XCTAssertFalse(app.staticTexts["Boolean union"].exists, "the box (tip) should be untouched")
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Boolean union").count, 1)
+        XCTAssertTrue(app.staticTexts["Body 1"].exists)
     }
 
     /// Undo with a sketch open on a body that the undo removes closes the
     /// sketch (Phase 6l) instead of leaving it pointing at a missing node.
     @MainActor
     func testUndoRemovingTheSketchedBodyClosesTheSketch() throws {
-        buildBoxWithStagedCylinderOnTop()
+        buildBoxWithCylinderBodyOnTop()
         at(cx, cy).tap(); sleep(1)
         app.buttons["Tool"].tap(); sleep(1)
         app.buttons["Sketch"].tap(); sleep(1)

@@ -91,15 +91,25 @@ public struct Document: Codable, Equatable, Sendable {
     public var sketches: [SketchID: Sketch]
     /// ROADMAP.md Phase 6j. Absent in documents saved before it existed.
     public var measurements: [MeasurementID: ModelMeasurement]
+    /// ROADMAP.md Phase U6 (see `Bodies.swift`): each body's name and
+    /// visibility, keyed by its base node; every step in the order it was
+    /// made; every sketch in the order it was made. Version-1 documents have
+    /// none of these and are migrated on decode.
+    public var bodyInfo: [NodeID: BodyInfo]
+    public var stepOrder: [NodeID]
+    public var sketchOrder: [SketchID]
 
     public init(
-        formatVersion: Int = 1,
+        formatVersion: Int = Document.currentFormatVersion,
         units: Unit = .millimeters,
         nodes: [NodeID: Node] = [:],
         roots: [NodeID] = [],
         datums: [DatumID: Datum] = BuiltInDatum.all,
         sketches: [SketchID: Sketch] = [:],
-        measurements: [MeasurementID: ModelMeasurement] = [:]
+        measurements: [MeasurementID: ModelMeasurement] = [:],
+        bodyInfo: [NodeID: BodyInfo] = [:],
+        stepOrder: [NodeID] = [],
+        sketchOrder: [SketchID] = []
     ) {
         self.formatVersion = formatVersion
         self.units = units
@@ -108,6 +118,9 @@ public struct Document: Codable, Equatable, Sendable {
         self.datums = datums
         self.sketches = sketches
         self.measurements = measurements
+        self.bodyInfo = bodyInfo
+        self.stepOrder = stepOrder
+        self.sketchOrder = sketchOrder
     }
 
     public init(from decoder: Decoder) throws {
@@ -119,6 +132,10 @@ public struct Document: Codable, Equatable, Sendable {
         datums = try c.decode([DatumID: Datum].self, forKey: .datums)
         sketches = try c.decode([SketchID: Sketch].self, forKey: .sketches)
         measurements = try c.decodeIfPresent([MeasurementID: ModelMeasurement].self, forKey: .measurements) ?? [:]
+        bodyInfo = try c.decodeIfPresent([NodeID: BodyInfo].self, forKey: .bodyInfo) ?? [:]
+        stepOrder = try c.decodeIfPresent([NodeID].self, forKey: .stepOrder) ?? []
+        sketchOrder = try c.decodeIfPresent([SketchID].self, forKey: .sketchOrder) ?? []
+        if formatVersion < 2 { migrateFromSingleTip() }
     }
 
     public func node(_ id: NodeID) -> Node? {
@@ -156,6 +173,7 @@ public struct Document: Codable, Equatable, Sendable {
     /// input), since a node consumed by another node isn't a root.
     public mutating func add(_ node: Node, addAsRoot: Bool = true) {
         nodes[node.id] = node
+        if !stepOrder.contains(node.id) { stepOrder.append(node.id) }
         if addAsRoot {
             roots.append(node.id)
         }
