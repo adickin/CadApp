@@ -5,6 +5,30 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U3: Smart menu, numpad
+
+### Added
+- Smart menu (bottom centre; top centre with the iPhone sheet): top tools for the selection
+  from `ToolRegistry`, More, the selection's name; model and sketch.
+- Default tools start on their own (one body -> Move) and end when the
+  selection no longer fits them.
+- Numpad with calculator for every number (`NumericField`/`NumpadView`);
+  `CadKernel.ExpressionEvaluator` (+ - x /, brackets, mm/cm/m/in/ft).
+
+### Changed
+- Sketch constraint buttons moved from the panel to the Smart menu; the
+  selection bar along the bottom is gone (the Smart menu replaces it).
+- `NumberField`, `DistancePopover` removed.
+
+### Fixed
+- A single tap arriving just after a double-tap undid it.
+- Move's arrows swallowed taps meant for the face under them; a tap that
+  doesn't drag now goes through to the canvas.
+
+### Tests
+- Kernel 182 (4 new). UI 15 (numpad, Smart menu and auto-start covered in
+  `SelectionUITests`; Union from the Smart menu in `BodiesUITests`).
+
 ## [Unreleased] — Phase U2: Screen layout
 
 ### Changed

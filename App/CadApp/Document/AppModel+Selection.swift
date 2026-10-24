@@ -44,6 +44,10 @@ extension AppModel {
 
     // MARK: - Tools
 
+    /// Tools the app has built so far (Push/Pull arrives with U5). The rail
+    /// and the Smart menu only offer these.
+    static let implementedTools: Set<ToolID> = Set(ToolID.allCases).subtracting([.pushPull])
+
     var activeTool: ToolID? { interaction.activeTool }
     var moveToolActive: Bool { activeTool == .move }
     var measureToolActive: Bool { activeTool == .measure }
@@ -75,6 +79,13 @@ extension AppModel {
     /// taps feed it); an immediate one acts on the selection now.
     func invoke(_ tool: ToolID) {
         recordUsage(of: tool)
+        // Picking the tool that started by itself keeps it, now as the user's
+        // choice -- it shouldn't toggle off.
+        if tool == autoStartedTool, activeTool == tool {
+            autoStartedTool = nil
+            return
+        }
+        autoStartedTool = nil
         if ToolRegistry.spec(tool).context == .sketch {
             invokeSketchTool(tool)
             return
@@ -121,7 +132,29 @@ extension AppModel {
     /// Ends the active modal tool (its panel's Done / Cancel).
     func endTool() {
         if measureToolActive { measureMessage = nil }
+        autoStartedTool = nil
         interaction.send(.endTool)
+    }
+
+    /// ROADMAP.md Phase U3 (UI design doc SS4: "a default tool can start on
+    /// its own"): when the selection has a modal default -- one body: Move --
+    /// and nothing is running, it starts. A tool started that way ends by
+    /// itself as soon as the selection stops fitting it, and doesn't change
+    /// what a tap does meanwhile (picking a face after a body still picks the
+    /// face); one the user picked stays until they put it down.
+    private func autoStartDefaultTool() {
+        guard !activeSketchIsPresent else { return }
+        if let auto = autoStartedTool {
+            guard activeTool == auto else { autoStartedTool = nil; return }
+            if ToolRegistry.spec(auto).accepts(selection) { return }
+            autoStartedTool = nil
+            interaction.send(.endTool)
+        }
+        guard activeTool == nil, !selection.isEmpty,
+              let tool = ToolRegistry.defaultTool(for: selection, context: .model),
+              Self.implementedTools.contains(tool), ToolRegistry.spec(tool).isModal else { return }
+        interaction.send(.invoke(tool))
+        autoStartedTool = tool
     }
 
     private func recordUsage(of tool: ToolID) {
@@ -183,7 +216,7 @@ extension AppModel {
 
     private func selectFromTap(_ item: SelectionItem) {
         switch activeTool {
-        case .move?:
+        case .move? where autoStartedTool != .move:
             // Move acts on whole bodies.
             if let body = item.body { selection.set([.body(body)]) }
         case .sketch?:
@@ -334,6 +367,7 @@ extension AppModel {
     /// Called by `selection`'s didSet.
     func selectionDidChange(from old: Selection) {
         interaction.send(.selectionChanged(isEmpty: selection.isEmpty))
+        autoStartDefaultTool()
         refreshSelectionHighlight()
         if selection.hasSketchItems || old.hasSketchItems {
             refreshSketchSelectionOutlines()

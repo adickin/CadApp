@@ -279,6 +279,10 @@ struct MetalView: UIViewRepresentable {
         var twistOrbits = false
         /// Pointer kind of the touch a tap recognizer last accepted.
         private var lastTapPointer: PointerKind = .finger
+        /// When the last double-tap fired. Its second single tap can arrive
+        /// just *after* it (the recognizers' order isn't fixed) and would undo
+        /// what the double-tap selected, so single taps right after are dropped.
+        private var lastDoubleTap: CFTimeInterval = 0
         var toolMode: ToolMode = .none
         var sketchDatum: Datum?
         var activeSketchPointPositions: [SketchPointID: Point2] = [:]
@@ -429,12 +433,13 @@ struct MetalView: UIViewRepresentable {
         }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view else { return }
+            guard let view = gesture.view, CACurrentMediaTime() - lastDoubleTap > 0.3 else { return }
             tap(at: gesture.location(in: view), pointer: lastTapPointer, double: false)
         }
 
         @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
+            lastDoubleTap = CACurrentMediaTime()
             tap(at: gesture.location(in: view), pointer: lastTapPointer, double: true)
         }
 

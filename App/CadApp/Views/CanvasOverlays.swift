@@ -182,9 +182,10 @@ struct ExtrudeHandleView: View {
             .buttonStyle(.plain)
             .offset(y: 28)
             .popover(isPresented: $editingDistance) {
-                DistancePopover(title: "Distance (mm)", initial: model.extrudeEditDistance) {
+                NumpadView(title: "Distance", initial: model.extrudeEditDistance) {
                     model.applyExtrudeDistance($0)
                 }
+                .presentationCompactAdaptation(.popover)
             }
         }
         .position(position)
@@ -226,11 +227,12 @@ final class MoveHandleOverlay: ObservableObject {
 struct MoveHandleLayer: View {
     @ObservedObject var overlay: MoveHandleOverlay
     let model: AppModel
+    let unprojector: SketchPlaneUnprojector
 
     var body: some View {
         if model.moveToolActive, model.moveTargetDescription != nil {
             ForEach(overlay.handles) { handle in
-                MoveHandleView(handle: handle, model: model)
+                MoveHandleView(handle: handle, model: model, unprojector: unprojector)
             }
         }
     }
@@ -242,6 +244,12 @@ struct MoveHandleLayer: View {
 struct MoveHandleView: View {
     let handle: Renderer.ProjectedMoveHandle
     let model: AppModel
+    let unprojector: SketchPlaneUnprojector
+    /// How far the finger must travel before this stops being a tap -- a tap
+    /// goes through to the canvas underneath (ROADMAP.md U3: since Move starts
+    /// on its own for a selected body, its arrows sit on faces the next tap
+    /// is often for -- the same fix Phase 6l made for the extrude arrow).
+    private static let dragThreshold: CGFloat = 4
 
     struct DragStart {
         let value: Double
@@ -288,7 +296,7 @@ struct MoveHandleView: View {
             .buttonStyle(.plain)
             .offset(y: 28)
             .popover(isPresented: $editing) {
-                DistancePopover(title: "\(Self.names[handle.axis]) offset (mm)", initial: value) {
+                NumpadView(title: "\(Self.names[handle.axis]) offset", initial: value) {
                     var o = model.moveOffset
                     switch handle.axis {
                     case 0: o.x = $0
@@ -297,6 +305,7 @@ struct MoveHandleView: View {
                     }
                     model.setMoveOffset(o)
                 }
+                .presentationCompactAdaptation(.popover)
             }
         }
         .position(position)
@@ -304,6 +313,7 @@ struct MoveHandleView: View {
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { drag in
                     if dragStart == nil {
+                        guard hypot(drag.translation.width, drag.translation.height) > Self.dragThreshold else { return }
                         dragStart = DragStart(value: value, direction: handle.screenDirection,
                                               pointsPerMM: max(handle.pointsPerMM, 0.2))
                         model.beginMoveDrag()
@@ -314,7 +324,10 @@ struct MoveHandleView: View {
                     model.updateMoveDrag(axis: handle.axis, value: ((start.value + mm) * 10).rounded() / 10)
                 }
                 .onEnded { _ in
-                    guard dragStart != nil else { return }
+                    guard dragStart != nil else {
+                        unprojector.tap?(position) // never moved: a tap on what's underneath
+                        return
+                    }
                     model.endMoveDrag()
                     dragStart = nil
                 }
@@ -361,9 +374,10 @@ struct MeasureLabelView: View {
         .buttonStyle(.plain)
         .position(label.screenPosition)
         .popover(isPresented: $editing) {
-            DistancePopover(title: "Distance (mm)", initial: Double(label.text) ?? 0) {
+            NumpadView(title: "Distance", initial: Double(label.text) ?? 0) {
                 model.setMeasurement(label.id, to: $0)
             }
+            .presentationCompactAdaptation(.popover)
         }
     }
 }

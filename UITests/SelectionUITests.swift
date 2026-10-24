@@ -10,10 +10,13 @@ final class SelectionUITests: XCTestCase {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         XCTAssertTrue(app.staticTexts["Body 1"].exists, "a new body is selected")
+        XCTAssertTrue(app.buttons["smart.move"].exists, "the Smart menu offers its tools")
+        XCTAssertTrue(app.staticTexts["Move"].exists, "and Move, its default, has started (UI doc SS4)")
         app.at(700, 330).tap(); sleep(1) // empty canvas, lower right of the model
         XCTAssertFalse(app.staticTexts["Body 1"].exists)
         app.centre.tap(); sleep(1)
         XCTAssertTrue(app.staticTexts["Face of Body 1"].exists)
+        XCTAssertFalse(app.staticTexts["Move"].exists, "an auto-started Move ends when a face is picked instead")
         app.centre.tap(); sleep(1)
         XCTAssertFalse(app.staticTexts["Face of Body 1"].exists, "tapping the selected face takes it out")
         app.centre.doubleTap(); sleep(1)
@@ -30,17 +33,26 @@ final class SelectionUITests: XCTestCase {
         app.buttons["Top (XY)"].tap(); sleep(1)
         app.useTool("rectangle", in: "sketch")
         app.at(c.x - 60, c.y - 40).press(forDuration: 0.3, thenDragTo: app.at(c.x + 60, c.y + 40)); sleep(1)
-        XCTAssertFalse(app.textFields["Length"].exists)
+        XCTAssertFalse(app.buttons["field.Length"].exists)
 
         let labels = app.dimensionLabels
         XCTAssertGreaterThanOrEqual(labels.count, 2, "a rectangle shows its two side lengths")
         labels.element(boundBy: 0).tap(); sleep(1)
-        XCTAssertTrue(app.textFields["Length"].exists, "a selected line shows its length")
-        XCTAssertTrue(app.buttons["Horizontal"].exists, "and suggests constraints for it")
+        XCTAssertTrue(app.buttons["field.Length"].exists, "a selected line shows its length")
+        XCTAssertTrue(app.buttons["smart.horizontal"].exists, "and the Smart menu suggests constraints for it")
+
+        // ROADMAP.md Phase U3: the numpad takes arithmetic and units.
+        app.buttons["field.Length"].tap(); sleep(1)
+        for key in ["2", "5", "+", "5"] { app.buttons["key.\(key)"].tap() }
+        XCTAssertEqual(app.staticTexts["numpad.result"].label, "= 30 mm")
+        app.buttons["key.cm"].tap()
+        XCTAssertEqual(app.staticTexts["numpad.result"].label, "= 75 mm", "25 + 5cm")
+        app.buttons["numpad.set"].tap(); sleep(2)
+        XCTAssertEqual(app.buttons["field.Length"].value as? String, "75")
 
         app.at(700, 330).tap(); sleep(1) // empty canvas clears the sketch selection
-        XCTAssertFalse(app.textFields["Length"].exists)
-        XCTAssertFalse(app.buttons["Horizontal"].exists)
+        XCTAssertFalse(app.buttons["field.Length"].exists)
+        XCTAssertFalse(app.buttons["smart.horizontal"].exists)
     }
 
     /// Touch + Pen: fingers navigate, so a one-finger drag with Line armed

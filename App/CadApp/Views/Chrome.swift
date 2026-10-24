@@ -209,12 +209,8 @@ struct RailFlyout: View {
     let group: RailGroup
     let close: () -> Void
 
-    /// Tools the app has built so far, in the registry's order (Push/Pull
-    /// arrives with U5).
-    static let implemented: Set<ToolID> = Set(ToolID.allCases).subtracting([.pushPull])
-
     static func tools(for group: RailGroup, model: AppModel) -> [ToolSpec] {
-        ToolRegistry.tools(in: group, context: model.toolContext).filter { implemented.contains($0.id) }
+        ToolRegistry.tools(in: group, context: model.toolContext).filter { AppModel.implementedTools.contains($0.id) }
     }
 
     var body: some View {
@@ -303,38 +299,6 @@ struct ViewControls: View {
         .chromeCapsule()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chrome.viewControls")
-    }
-}
-
-// MARK: - Selection actions (U3 turns this into the anchored Smart menu)
-
-/// The registry's suggestions for the model selection, along the bottom.
-struct SelectionActionsBar: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        let tools = (model.suggestedTools.shown + model.suggestedTools.more)
-            .filter { RailFlyout.implemented.contains($0.id) }
-        if !model.activeSketchIsPresent, !model.selection.isEmpty, !tools.isEmpty {
-            HStack(spacing: 4) {
-                Text(model.selectionLabel ?? "")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 8)
-                ForEach(tools) { tool in
-                    Button { model.invoke(tool.id) } label: {
-                        Label(tool.title, systemImage: tool.icon)
-                            .font(.caption)
-                            .padding(.horizontal, 8).frame(height: 32)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("action.\(tool.id.rawValue)")
-                }
-            }
-            .padding(.horizontal, 4)
-            .chromeCapsule()
-        }
     }
 }
 

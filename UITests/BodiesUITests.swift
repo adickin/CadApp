@@ -16,8 +16,8 @@ final class BodiesUITests: XCTestCase {
         app.buttons["Body 2"].tap(); sleep(1)
         app.buttons["Body 1"].tap(); sleep(1)
         app.buttons["Body 2"].tap(); sleep(1)
-        app.useTool("union", in: "modify")
-        sleep(1)
+        app.buttons["smart.union"].tap(); sleep(2) // ROADMAP.md U3: from the Smart menu
+
         return app
     }
 

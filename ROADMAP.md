@@ -1849,20 +1849,54 @@ sideways), hugging its content (~70-110pt) -- switchable in the menu
 - [ ] Rename uses an alert; no drag-to-reorder or folders in the Outliner.
 - [ ] Selection actions sit in a bar along the bottom until U3's Smart menu.
 
-## Phase U3 — Smart menu, floating tool panel, numpad — STATUS: planned
+## Phase U3 — Smart menu, floating tool panel, numpad — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
-1. [ ] **Smart menu** near the selection, from the U1 registry: face → Sketch,
-   Extrude; region → Extrude, Revolve; edges → Fillet, Chamfer; one body →
-   Move (default, auto-starts); two bodies → Union / Subtract / Intersect,
-   Measure; two faces/edges → Measure. "More" lists every valid tool.
-2. [ ] **Tool panel** for the active tool's parameters, floating near the work
-   (iPad) / bottom sheet (iPhone) -- deviation 2.
-3. [ ] **Numpad with calculator:** fields accept `25+3.5`, `40/2`, and a unit
-   suffix (`mm`, `cm`, `in`), parsed by a tested expression evaluator in
-   `CadKernel`. Replaces `NumberField` and `DistancePopover`.
-4. [ ] Port every existing tool onto menu + panel; the rail stays as the
-   second route to the same tools (doc §4 escape hatches). Command search and
-   iPad-keyboard hotkeys are a follow-up, not this phase.
+1. [x] **Smart menu** from the U1 registry, in both the model and a sketch:
+   the top 5 tools for the selection plus "More", and the selection's name.
+   Face -> Sketch, Plane, Select Body; body -> Move, Fillet, Chamfer, Hide,
+   Delete; two bodies -> Union / Subtract / Intersect, Measure; edges ->
+   Fillet, Chamfer; two faces/edges -> Measure; sketch line -> Dimension,
+   Horizontal, Vertical, Delete; two lines -> Parallel, Perpendicular, Equal;
+   region -> Extrude, Revolve. **Default tools start on their own** (one body
+   -> Move); an auto-started tool ends as soon as the selection stops
+   fitting it and doesn't change what a tap does meanwhile -- picking a face
+   after a body still picks the face; picking the tool explicitly keeps it.
+   **Deviation from the plan:** the menu sits on an edge of the canvas, not
+   next to the selection -- placed under the selection it covered the model
+   exactly where the next tap went (found by UI test: a second tap on a face
+   pressed its "Sketch"). Bottom centre (the doc's screen-anatomy sketch)
+   with the floating panel; top centre, under the top bar, with the iPhone
+   bottom sheet -- stacked above the sheet it landed across the middle of
+   the 381pt-tall safe area (found the same way: a tap on a face pressed
+   "Chamfer").
+   **Move's arrows pass a tap through** to the canvas (as Phase 6l did for
+   the extrude arrow): with Move starting by itself on a selected body, its
+   Z arrow sat on the top face the next tap was for.
+2. [x] **Tool panel** -- done in U2 (floating on iPad, one-row bottom sheet
+   on iPhone).
+3. [x] **Numpad with calculator:** every number field is a button that opens
+   a numpad: digits, + - x /, brackets, cm / in, backspace, a live "= value
+   mm" (or why it isn't a number), Set. `CadKernel.ExpressionEvaluator`
+   (4 tests): arithmetic with precedence, brackets, unary minus, mm/cm/m/
+   in/"/ft/' suffixes on any number or bracket, a decimal comma, × ÷ −.
+   Replaces `NumberField` and `DistancePopover` (the extrude arrow's,
+   Move arrows' and measurement labels' readouts open the same pad).
+4. [x] Every tool is on the Smart menu (when the selection fits) and the
+   rail. The sketch panel's constraint buttons moved to the Smart menu.
+   Command search and iPad-keyboard hotkeys are a follow-up, as planned.
+
+**Found while testing:** a double-tap also delivers two single taps, in no
+fixed order; when the second came after the double-tap it undid the
+promotion to body. Single taps right after a double-tap are now dropped.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device. The numpad is touch-only -- a hardware
+  keyboard can't type into it yet.
+- [ ] Auto-starting Move on every body selection may be too eager on a phone
+  (its sheet takes the bottom row); Adam to judge.
+- [ ] "More" uses a SwiftUI Menu, whose items XCUITest can't drive reliably,
+  so it has no UI test.
 
 ## Phase U4 — Sketching flow — STATUS: planned
 

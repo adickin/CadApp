@@ -147,6 +147,9 @@ final class AppModel: ObservableObject {
     var inputPreset: InputPreset { inputPresetSetting.resolved(pencilSeen: pencilSeen) }
     /// How often each tool has been used -- the registry's ranking input.
     var toolUsage: [ToolID: Int] = AppModel.storedToolUsage
+    /// The modal tool that started by itself for the selection (U3), if the
+    /// active tool is one -- see `autoStartDefaultTool`.
+    var autoStartedTool: ToolID?
     /// The body a datum-plane sketch's Join/Cut acts on: whatever body was
     /// selected when the sketch opened (the sketch itself clears the selection).
     var sketchTargetBody: NodeID?
@@ -831,8 +834,10 @@ final class AppModel: ObservableObject {
             operation = .cylinder(base: .zero, axis: Vector3(x: 0, y: 0, z: 1), radius: newCylinderRadius, height: newCylinderHeight)
         }
         let id = doc.addBody(operation)
-        selection.set([.body(id)])
+        // End Box/Cylinder first: the new body is then selected with nothing
+        // running, and its default (Move) starts (U3).
         interaction.send(.endTool)
+        selection.set([.body(id)])
         reevaluate()
     }
 

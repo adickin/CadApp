@@ -112,11 +112,11 @@ struct ToolPanelContent: View {
                 .foregroundStyle(.secondary)
                 .panelText()
             let offset = model.moveOffset
-            NumberField(title: "X", value: Binding(get: { offset.x }, set: {
+            NumericField(title: "X", value: Binding(get: { offset.x }, set: {
                 model.setMoveOffset(Vector3(x: $0, y: offset.y, z: offset.z)) }))
-            NumberField(title: "Y", value: Binding(get: { offset.y }, set: {
+            NumericField(title: "Y", value: Binding(get: { offset.y }, set: {
                 model.setMoveOffset(Vector3(x: offset.x, y: $0, z: offset.z)) }))
-            NumberField(title: "Z", value: Binding(get: { offset.z }, set: {
+            NumericField(title: "Z", value: Binding(get: { offset.z }, set: {
                 model.setMoveOffset(Vector3(x: offset.x, y: offset.y, z: $0)) }))
             Button("Reset position") { model.setMoveOffset(.zero) }
                 .buttonStyle(.bordered)
@@ -147,11 +147,8 @@ struct ToolPanelContent: View {
                     Button("Done") { model.selectExtrude(nil) }.font(.caption)
                 }
             }
-            HStack(alignment: .bottom) {
-                labeledField("Distance", value: $model.extrudeEditDistance) {
-                    model.applyExtrudeDistance(model.extrudeEditDistance)
-                }
-                Button("Set") { model.applyExtrudeDistance(model.extrudeEditDistance) }
+            labeledField("Distance", value: $model.extrudeEditDistance) {
+                model.applyExtrudeDistance(model.extrudeEditDistance)
             }
             SegmentedButtons(
                 selection: Binding(get: { direction }, set: { model.setSelectedExtrudeDirection($0) }),
@@ -250,23 +247,14 @@ struct ToolPanelContent: View {
         // ROADMAP.md Phase U1: the dimension follows the selection -- one
         // line, one circle, two points, or a tapped dimension label.
         if let target = model.dimensionTarget {
-            HStack(alignment: .bottom) {
-                labeledField(target.title, value: $model.dimensionValue) { model.commitDimension() }
-                Button("Set") { model.commitDimension() }
-            }
-            .id(target.title + "\(model.selection.items.count)")
+            labeledField(target.title, value: $model.dimensionValue) { model.commitDimension() }
+                .id(target.title + "\(model.selection.items.count)")
             if model.dimensionIsDriving {
                 Button(role: .destructive) { model.removeDimension() } label: {
                     Label("Remove dimension", systemImage: "minus.circle").font(.caption)
                 }
                 .buttonStyle(.bordered)
             }
-        }
-
-        let constraintTools = model.suggestedTools.shown.filter { !$0.isModal && $0.id != .deleteSketchItems }
-            + model.suggestedTools.more.filter { !$0.isModal && $0.id != .deleteSketchItems }
-        if !constraintTools.isEmpty {
-            FlowButtons(tools: constraintTools) { model.invoke($0) }
         }
 
         extrudeRevolveTool
@@ -417,7 +405,7 @@ struct ToolPanelContent: View {
 
     /// `onCommit` runs when the user confirms (check button, or tapping away).
     private func labeledField(_ title: String, value: Binding<Double>, onCommit: (() -> Void)? = nil) -> some View {
-        NumberField(title: title, value: value, onCommit: onCommit)
+        NumericField(title: title, value: value, onCommit: onCommit)
     }
 
 }

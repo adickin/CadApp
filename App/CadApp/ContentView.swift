@@ -140,7 +140,7 @@ struct ContentView: View {
             }
 
             ExtrudeHandleLayer(overlay: handleOverlay, model: model, unprojector: unprojector)
-            MoveHandleLayer(overlay: moveOverlay, model: model)
+            MoveHandleLayer(overlay: moveOverlay, model: model, unprojector: unprojector)
             MeasureLabelLayer(overlay: measureOverlay, model: model)
         }
         // ROADMAP.md Phase 5i -- **must stay below `.overlay`**, not
@@ -218,14 +218,13 @@ struct ContentView: View {
             ViewControls(model: model, camera: model.camera)
                 .frame(width: size.width - sidebarSpace - m, height: size.height - m, alignment: .bottomTrailing)
 
-            // Selection actions along the bottom (U3: the anchored Smart menu).
-            if !ToolPanelContent.isShowing(model) {
-                SelectionActionsBar(model: model)
-                    .frame(width: free.width, height: size.height - m, alignment: .bottom)
-                    .offset(x: free.minX)
-            }
-
             ToolPanelContainer(model: model, style: style, anchor: panelAnchor, free: panelArea)
+
+            // ROADMAP.md Phase U3: the Smart menu, on an edge of the canvas
+            // (see `SmartMenu.atTop`), clear of the view controls.
+            SmartMenu(model: model,
+                      free: CGRect(x: free.minX, y: free.minY, width: max(0, free.width - Self.viewControlsWidth - m), height: free.height),
+                      atTop: style == .bottomSheet)
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
