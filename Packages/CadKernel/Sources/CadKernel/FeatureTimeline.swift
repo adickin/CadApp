@@ -64,7 +64,7 @@ public enum FeatureTimeline {
             case .between(let a, _): return a
             case .selection(let node, _): return node
             }
-        case .transform(let node, _):
+        case .transform(let node, _), .pushPull(let node, _, _, _):
             return node
         }
     }

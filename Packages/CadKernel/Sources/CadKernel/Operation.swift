@@ -38,6 +38,12 @@ public enum Operation: Codable, Hashable, Sendable {
     case fillet(junction: JunctionRef, radius: Double)
     case chamfer(junction: JunctionRef, distance: Double, angle: Double?)
     case transform(node: NodeID, matrix: Matrix4)
+    /// ROADMAP.md Phase U5 (UI design doc SS6/SS9: "Direct edits: users can
+    /// move or offset any face of any body ... without a history"): the flat
+    /// face of `node` nearest `point` facing `normal` -- re-found that way at
+    /// every evaluation, like `FaceRef` -- pushed out (`distance` > 0, adding
+    /// material) or pulled in (< 0, removing it) along its own normal.
+    case pushPull(node: NodeID, point: Point3, normal: Vector3, distance: Double)
 
     /// Every upstream `NodeID` this operation's evaluation depends on.
     /// `Node.inputs` is derived from this -- see the comment there for why
@@ -50,7 +56,7 @@ public enum Operation: Codable, Hashable, Sendable {
     /// never need it.
     var canInflateTolerance: Bool {
         switch self {
-        case .boolean, .fillet, .chamfer:
+        case .boolean, .fillet, .chamfer, .pushPull:
             return true
         case .box, .cylinder, .extrude, .revolve, .transform:
             return false
@@ -65,7 +71,7 @@ public enum Operation: Codable, Hashable, Sendable {
         switch self {
         case .extrude(let sketch, _, _, _), .revolve(let sketch, _, _, _):
             return sketch
-        case .box, .cylinder, .boolean, .fillet, .chamfer, .transform:
+        case .box, .cylinder, .boolean, .fillet, .chamfer, .transform, .pushPull:
             return nil
         }
     }
@@ -83,7 +89,7 @@ public enum Operation: Codable, Hashable, Sendable {
             case .selection(let node, _):
                 return [node]
             }
-        case .transform(let node, _):
+        case .transform(let node, _), .pushPull(let node, _, _, _):
             return [node]
         }
     }

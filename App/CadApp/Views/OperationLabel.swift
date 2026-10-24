@@ -20,6 +20,8 @@ enum OperationLabel {
             return "Chamfer d=\(distance)"
         case .transform:
             return "Transform"
+        case .pushPull(_, _, _, let distance):
+            return distance >= 0 ? "Push face \(distance)" : "Pull face \(-distance)"
         }
     }
 

@@ -1941,7 +1941,18 @@ A still grab now counts as a tap on the line.
   aren't shown -- those aren't constraints.
 - [ ] Typing a length mid-stroke (doc ⚠) isn't built.
 
-## Phase U5 — Drag-glyph extrude, push/pull — STATUS: planned
+## Phase U5 — Drag-glyph extrude, push/pull — STATUS: in progress -- kernel push/pull done (item 2's kernel half), UI not started
+
+Progress (2026-10-24): `Operation.pushPull(node, point, normal, distance)`
+evaluates (face re-found by point + normal, extracted, swept along its
+normal, unioned out / subtracted in), with 7 kernel tests (volumes, side
+face, upstream resize, history removal, JSON). The app only labels it in
+History; nothing creates one yet. Planned next: one generic drag glyph for
+push/pull (face selected), region extrude (outward join / inward cut / new
+body on a plane, Auto mode in the panel) and extrusion editing; each drag
+re-applies from a document snapshot inside one undo step; the glyph is
+placed outside the projected outline of the face it drives.
+
 
 1. [ ] **Select a region → drag glyph** (doc §6): outward joins, inward cuts,
    on an empty plane makes a new body; mode overridable in the tool panel. Live

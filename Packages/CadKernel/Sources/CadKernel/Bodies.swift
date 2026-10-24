@@ -200,7 +200,7 @@ extension Document {
     public mutating func removeStep(_ node: NodeID) {
         guard let operation = nodes[node]?.operation else { return }
         switch operation {
-        case .fillet, .chamfer, .transform:
+        case .fillet, .chamfer, .transform, .pushPull:
             guard let input = FeatureTimeline.primaryInput(of: operation) else { return }
             splice(node, onto: input)
         case .boolean(_, let target, let tool):
@@ -360,6 +360,8 @@ extension Operation {
             return .chamfer(junction: junction(j), distance: distance, angle: angle)
         case .transform(let node, let matrix):
             return .transform(node: r(node), matrix: matrix)
+        case .pushPull(let node, let point, let normal, let distance):
+            return .pushPull(node: r(node), point: point, normal: normal, distance: distance)
         }
     }
 }

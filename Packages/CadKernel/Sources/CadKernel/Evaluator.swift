@@ -281,6 +281,19 @@ private func evaluateOperation(
     case .transform(let node, let matrix):
         let inputShape = try shape(for: node)
         return (try inputShape.transformed(by: matrix), nil)
+
+    case .pushPull(let node, let point, let normal, let distance):
+        let base = try shape(for: node)
+        guard abs(distance) > 1e-9 else { return (base, nil) }
+        let plane = try base.planarFace(nearestTo: point, facing: normal)
+        // The face swept along its own outward normal: outward it's added,
+        // inward (a negative distance sweeps into the material) it's cut away.
+        let n = plane.normal
+        let prism = try base.extractFace(at: plane.faceIndex)
+            .extruded(by: Vector3(x: n.x * distance, y: n.y * distance, z: n.z * distance))
+        let (result, _, fuzzy) = try Shape.boolean(distance > 0 ? .union : .subtract, target: base, tool: prism)
+        let diagnostic = fuzzy > 0 ? "push/pull succeeded only after loosening tolerance to \(fuzzy)mm" : nil
+        return (result, diagnostic)
     }
 }
 
