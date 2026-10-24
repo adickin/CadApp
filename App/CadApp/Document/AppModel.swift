@@ -153,6 +153,13 @@ final class AppModel: ObservableObject {
     /// Bodies, faces and edges drawn as selected: face-id ranges and edge ids
     /// in the merged mesh (`Renderer.selectionHighlight`).
     @Published var selectionHighlight = SelectionHighlight()
+    /// The camera's handle (ROADMAP.md Phase U2): view controls, framing,
+    /// and U4's "look at this face".
+    let camera = CameraControl()
+    /// Whether the last evaluation had anything visible -- `frameFirstModelIfNeeded`.
+    var hadVisibleModel = false
+    /// The Plane tool's offset from the face or plane it starts from.
+    @Published var newPlaneOffset: Double = 10
 
     @Published var mesh: Mesh?
     @Published var edges: EdgePolylines?
@@ -369,16 +376,20 @@ final class AppModel: ObservableObject {
             updateSketchRenderGeometry()
         }
     }
-    /// Snap / hit radius in sketch-plane mm: ~14pt on screen, never tighter
-    /// than the old fixed radii.
-    var snapRadius: Double { max(SketchInference.defaultSnapRadius, 14 * sketchPlaneUnitsPerPoint) }
-    private var selectionRadius: Double { max(Self.entitySelectionRadius, 10 * sketchPlaneUnitsPerPoint) }
-    /// Movement below which a touch is a tap, not a stroke: ~8pt on screen,
-    /// never tighter than the old fixed 1mm (ROADMAP.md Phase 6l). The fixed
-    /// 1mm alone was a couple of points when zoomed out, so a slightly
-    /// unsteady tap with a draw tool armed committed a near-invisible
-    /// line or circle instead of selecting.
-    private var tapVsDragDistance: Double { max(Self.tapVsDragThreshold, 8 * sketchPlaneUnitsPerPoint) }
+    /// Snap / hit radii in sketch-plane mm, all a fixed size *on screen*: a
+    /// finger is the same size at any zoom. (Until U2 each also had a floor in
+    /// millimetres -- 2mm snap, 3mm hit, 1mm tap -- which, zoomed out on a
+    /// small feature, made a 4mm circle's inside all "centre point" so its
+    /// region couldn't be picked, and zoomed in, made short strokes taps.)
+    var snapRadius: Double { 14 * sketchPlaneUnitsPerPoint }
+    private var selectionRadius: Double { 10 * sketchPlaneUnitsPerPoint }
+    /// Movement below which a touch is a tap, not a stroke: ~8pt on screen
+    /// (ROADMAP.md Phase 6l: a fixed 1mm was a couple of points when zoomed
+    /// out, so an unsteady tap with a draw tool armed drew a tiny entity).
+    private var tapVsDragDistance: Double { 8 * sketchPlaneUnitsPerPoint }
+    /// How far a dragged point must move from its grab position before its
+    /// snap constraints come off (Phase 5e): ~10pt on screen.
+    private var unsnapDragDistance: Double { 10 * sketchPlaneUnitsPerPoint }
 
     /// Each selected region resolved against the current solve: its loop
     /// (what a drag-from-inside hit-tests against) and the entities bounding
@@ -404,7 +415,7 @@ final class AppModel: ObservableObject {
     private var draggedPointID: SketchPointID?
     /// The dragged point's solved position at grab time -- distance from
     /// this, not from the touch's own start, is what triggers unsnap
-    /// (`unsnapDragThreshold`), since a grab can land slightly off the
+    /// (`unsnapDragDistance`), since a grab can land slightly off the
     /// point itself.
     private var dragStartPosition: Point2?
     /// Where the finger went down on a grabbed point or dimension -- a grab
@@ -433,7 +444,7 @@ final class AppModel: ObservableObject {
 
     /// Every finished sketch, used or not -- `doc.sketches`, in the order
     /// they were made (`Document.sketchOrder`).
-    private var sketches: [SketchID: Sketch] { doc.sketches }
+    var sketches: [SketchID: Sketch] { doc.sketches }
 
     /// Set by `editSketchFeature`/`editProfile`: which existing extrude/
     /// revolve node (and its `SketchID`) `finishSketch()` should update
@@ -448,6 +459,9 @@ final class AppModel: ObservableObject {
     /// also changes `toolMode` (`beginSketch`/`cancelSketch`), which is,
     /// so SwiftUI still re-renders views reading this at the right times.
     var activeSketchIsPresent: Bool { activeSketch != nil }
+
+    /// Whether the open sketch has anything in it -- discarding it then asks first.
+    var activeSketchHasContent: Bool { !(activeSketch?.entities.isEmpty ?? true) }
 
     /// Whether the current sketch session is editing an already-committed
     /// feature (Phase 5) rather than building a brand-new one -- lets
@@ -535,16 +549,6 @@ final class AppModel: ObservableObject {
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Autosave.icad")
 
-    private static let tapVsDragThreshold: Double = 1.0 // mm, sketch-plane
-    /// Not `private` -- `MetalView.Coordinator`'s grab-a-point hit-test
-    /// (ROADMAP.md Phase 5e) reuses this same radius, for consistency with
-    /// how precise a tap already needs to be to select an entity.
-    static let entitySelectionRadius: Double = 3.0 // mm, sketch-plane
-    /// ROADMAP.md Phase 5e: how far a dragged point must move from its grab
-    /// position before an existing `.coincident` snap constraint on it gets
-    /// removed -- "if I pull after the snap, we unsnap." A bit more than
-    /// touch-jitter noise so an accidental micro-movement doesn't unsnap.
-    private static let unsnapDragThreshold: Double = 1.5 // mm, sketch-plane
 
     init() {
         let restored = Self.loadAutosaveDocument() ?? Document()
@@ -688,6 +692,7 @@ final class AppModel: ObservableObject {
             // and export, read this.
             self.evaluatedShapes = result.shapes.compactMapValues { try? $0.get() }
             self.refreshModelSelection()
+            self.frameFirstModelIfNeeded()
 
             let drawn = displayNodeIDs.compactMap { id -> (NodeID, Shape)? in
                 if case .success(let shape) = result.shapes[id] { return (id, shape) }
@@ -1672,14 +1677,14 @@ final class AppModel: ObservableObject {
             if let dragTouchStart, !didUnsnapCurrentDrag,
                dragTouchStart.distance(to: point) <= tapVsDragDistance { return } // not a drag yet -- may still be a tap
             if !didUnsnapCurrentDrag, let dragStartPosition,
-               dragStartPosition.distance(to: point) > Self.unsnapDragThreshold {
+               dragStartPosition.distance(to: point) > unsnapDragDistance {
                 didUnsnapCurrentDrag = true
                 if var sketch = activeSketch {
                     removeCoincidentConstraints(for: draggedPointID, in: &sketch)
                     activeSketch = sketch
                 }
             }
-            snapCandidatePointID = nearestOtherSolvedPoint(to: point, excluding: draggedPointID, within: SketchInference.defaultSnapRadius)
+            snapCandidatePointID = nearestOtherSolvedPoint(to: point, excluding: draggedPointID, within: snapRadius)
             updateDragPreviewGeometry(draggedPointID: draggedPointID, previewPosition: point)
             return
         }
@@ -1890,7 +1895,7 @@ final class AppModel: ObservableObject {
     private func commitPointDrag(draggedPointID: SketchPointID, finalPosition: Point2) {
         guard var sketch = activeSketch else { return }
         sketch.points[draggedPointID] = finalPosition
-        if let targetID = nearestOtherSolvedPoint(to: finalPosition, excluding: draggedPointID, within: SketchInference.defaultSnapRadius) {
+        if let targetID = nearestOtherSolvedPoint(to: finalPosition, excluding: draggedPointID, within: snapRadius) {
             sketch.addConstraint(.coincident(.point(draggedPointID), .point(targetID)))
         }
         activeSketch = sketch

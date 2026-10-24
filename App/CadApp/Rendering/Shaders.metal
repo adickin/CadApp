@@ -248,6 +248,15 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
         return out;
     }
 
+    // Construction planes (ROADMAP.md Phase U2): a muted violet outline,
+    // the selection blue when selected (`in.edgeId` 1).
+    if (uniforms.lineKind == 8) {
+        EdgeFragmentOut out;
+        out.color = float4(in.edgeId == 1 ? kSelectionColor : float3(0.6, 0.5, 0.85), 1.0);
+        out.id = 0;
+        return out;
+    }
+
     // Snap-candidate highlight while dragging an existing sketch point
     // (ROADMAP.md Phase 5e) -- bright cyan, distinct from every other kind.
     if (uniforms.lineKind == 4) {

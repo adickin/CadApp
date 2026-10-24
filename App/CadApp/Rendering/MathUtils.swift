@@ -15,6 +15,17 @@ enum MathUtils {
         )
     }
 
+    /// Orthographic projection (ROADMAP.md Phase U2) with Metal's [0, 1]
+    /// depth range, looking down view-space -Z like `perspective`.
+    static func orthographic(halfWidth: Float, halfHeight: Float, near: Float, far: Float) -> float4x4 {
+        float4x4(
+            SIMD4<Float>(1 / halfWidth, 0, 0, 0),
+            SIMD4<Float>(0, 1 / halfHeight, 0, 0),
+            SIMD4<Float>(0, 0, -1 / (far - near), 0),
+            SIMD4<Float>(0, 0, -near / (far - near), 1)
+        )
+    }
+
     static func lookAt(eye: SIMD3<Float>, center: SIMD3<Float>, up: SIMD3<Float>) -> float4x4 {
         let z = normalize(eye - center)
         let x = normalize(cross(up, z))

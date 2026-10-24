@@ -81,12 +81,21 @@ struct MetalView: UIViewRepresentable {
     var onMeasureLabelsProjected: (([Renderer.ProjectedMeasureLabel]) -> Void)?
     var moveHandles: [AppModel.MoveHandleGeometry] = []
     var onMoveHandlesProjected: (([Renderer.ProjectedMoveHandle]) -> Void)?
+    /// Construction planes to draw (ROADMAP.md Phase U2).
+    var constructionPlanes: [(outline: [SIMD3<Float>], selected: Bool)] = []
+    /// A world point to keep projected to the screen -- what the Smart menu
+    /// and floating tool panel sit next to.
+    var selectionAnchor: SIMD3<Float>?
+    var onSelectionAnchorProjected: ((CGPoint?) -> Void)?
     /// Written by `updateUIView` with a screen-to-sketch-plane unprojection
     /// query (ROADMAP.md Phase 5h) -- lets `ContentView`'s dimension-label
     /// drag gesture (a plain SwiftUI overlay, never a raw touch) reuse the
     /// exact same unprojection raw touches already get, rather than a
     /// second, approximate implementation.
     var unprojector: SketchPlaneUnprojector
+    /// View controls and "look at" (ROADMAP.md Phase U2/U4) reach the camera
+    /// through this box, filled in by `updateUIView`.
+    var cameraControl: CameraControl
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -182,11 +191,18 @@ struct MetalView: UIViewRepresentable {
         unprojector.tap = { [weak coordinator = context.coordinator] location in
             coordinator?.tap(at: location, pointer: .finger, double: false)
         }
+        cameraControl.perform = { [weak coordinator = context.coordinator, weak cameraControl] command in
+            guard let coordinator, let cameraControl else { return }
+            coordinator.perform(command, control: cameraControl)
+        }
         context.coordinator.onTap = onTap
         context.coordinator.onPencilSeen = onPencilSeen
         context.coordinator.inputPreset = inputPreset
         context.coordinator.twistOrbits = twistOrbits
         context.coordinator.renderer?.selectionHighlight = selectionHighlight
+        context.coordinator.renderer?.update(constructionPlanes: constructionPlanes)
+        context.coordinator.renderer?.selectionAnchor = selectionAnchor
+        context.coordinator.renderer?.onSelectionAnchorProjected = onSelectionAnchorProjected
         context.coordinator.renderer?.onDistanceChanged = onCameraDistanceChanged
         context.coordinator.toolMode = toolMode
         if context.coordinator.sketchDatum != sketchDatum, sketchDatum != nil {
@@ -333,8 +349,45 @@ struct MetalView: UIViewRepresentable {
             true
         }
 
+        // MARK: View controls (ROADMAP.md Phase U2)
+
+        func perform(_ command: CameraCommand, control: CameraControl) {
+            guard let view, let renderer else { return }
+            let aspect = Float(view.bounds.width / max(view.bounds.height, 1))
+            let current = renderer.camera
+            func framed(_ bounds: SceneBounds?, azimuth: Float, elevation: Float) -> Camera {
+                let sphere = bounds.map { ViewMath.boundingSphere(min: $0.min, max: $0.max) }
+                let center = sphere.map { SIMD3<Float>(Float($0.center.x), Float($0.center.y), Float($0.center.z)) } ?? current.target
+                let radius = sphere.map { Float($0.radius) } ?? Float(ViewMath.boundingSphere(min: .zero, max: Point3(x: 40, y: 30, z: 20)).radius)
+                return Camera.framing(center: center, radius: radius, azimuth: azimuth, elevation: elevation,
+                                      aspect: aspect, orthographic: current.isOrthographic)
+            }
+            switch command {
+            case .standard(let standard, let bounds):
+                let a = standard.angles
+                renderer.animateCamera(to: framed(bounds, azimuth: Float(a.azimuth), elevation: Float(a.elevation)))
+            case .fit(let bounds):
+                renderer.animateCamera(to: framed(bounds, azimuth: current.azimuth, elevation: current.elevation),
+                                       duration: 0.25)
+            case .setOrthographic(let orthographic):
+                renderer.cancelCameraAnimation()
+                renderer.camera.isOrthographic = orthographic
+                control.isOrthographic = orthographic
+            case .lookAt(let point, let normal, let radius):
+                let a = ViewMath.anglesLooking(along: normal, currentAzimuth: Double(current.azimuth))
+                var destination = Camera.framing(
+                    center: SIMD3<Float>(Float(point.x), Float(point.y), Float(point.z)), radius: Float(radius),
+                    azimuth: Float(a.azimuth), elevation: Float(a.elevation), aspect: aspect, orthographic: current.isOrthographic)
+                // Never zoom *out* just to look at a face: keep the closer view.
+                destination.distance = min(destination.distance, current.distance)
+                renderer.animateCamera(to: destination)
+            }
+            view.setNeedsDisplay()
+        }
+
         @objc func handleOrbit(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
+            renderer?.cancelCameraAnimation()
             let translation = gesture.translation(in: view)
             renderer?.camera.orbit(
                 deltaAzimuth: Float(translation.x) * 0.01,
@@ -346,6 +399,7 @@ struct MetalView: UIViewRepresentable {
 
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view else { return }
+            renderer?.cancelCameraAnimation()
             let translation = gesture.translation(in: view)
             let scale = (renderer?.camera.distance ?? 150) * 0.002
             renderer?.camera.pan(deltaX: Float(-translation.x) * scale, deltaY: Float(translation.y) * scale)
@@ -354,12 +408,14 @@ struct MetalView: UIViewRepresentable {
         }
 
         @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+            renderer?.cancelCameraAnimation()
             renderer?.camera.zoom(factor: Float(gesture.scale))
             gesture.scale = 1
             if let view = gesture.view { cameraMoved(view) }
         }
 
         @objc func handleRotation(_ gesture: UIRotationGestureRecognizer) {
+            renderer?.cancelCameraAnimation()
             renderer?.camera.orbit(deltaAzimuth: Float(gesture.rotation), deltaElevation: 0)
             gesture.rotation = 0
             if let view = gesture.view { cameraMoved(view) }
@@ -398,7 +454,8 @@ struct MetalView: UIViewRepresentable {
             let gesture: RawGesture = double ? .doubleTap(pointer) : .tap(pointer)
             let intent = IntentMapper.intent(for: gesture, context: intentContext(overHandle: false), preset: inputPreset)
             let pick = renderer.pick(at: location, viewSize: view.bounds.size)
-            onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent))
+            let ray = renderer.unprojectRay(at: location, viewSize: view.bounds.size)
+            onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent, ray: ray))
             view.setNeedsDisplay()
         }
 
@@ -482,9 +539,8 @@ struct MetalView: UIViewRepresentable {
         /// grab the dimension instead.
         func grabbableTarget(at location: CGPoint, in view: MTKView) -> SketchGrabTarget? {
             guard toolMode == .none, let local = sketchPoint(at: location, in: view) else { return nil }
-            // Finger-sized on screen (~12pt) at any zoom, never tighter than
-            // the old fixed radius.
-            let radius = max(AppModel.entitySelectionRadius, 12 * (planeUnitsPerPoint(in: view) ?? 0))
+            // Finger-sized on screen (~12pt) at any zoom.
+            let radius = 12 * (planeUnitsPerPoint(in: view) ?? 0)
 
             var bestPoint: (id: SketchPointID, distance: Double)?
             for (id, position) in activeSketchPointPositions {
@@ -634,3 +690,29 @@ final class SketchPlaneUnprojector {
     var tap: ((CGPoint) -> Void)?
 }
 
+/// An axis-aligned box in world space -- what the view controls frame.
+struct SceneBounds: Equatable {
+    var min: Point3
+    var max: Point3
+}
+
+/// What the view controls (and Phase U4's "look at this face") ask of the
+/// camera.
+enum CameraCommand {
+    /// A standard view, framing `bounds` (the model, or nothing to frame).
+    case standard(StandardView, bounds: SceneBounds?)
+    /// Frame `bounds` from where the camera already looks.
+    case fit(SceneBounds?)
+    case setOrthographic(Bool)
+    /// Look straight at a plane through `point` with outward `normal`.
+    case lookAt(point: Point3, normal: Vector3, radius: Double)
+}
+
+/// The camera's handle for SwiftUI and `AppModel` -- same plain-reference-box
+/// reasoning as `SketchPlaneUnprojector` for `perform` (written during view
+/// update, read later). `isOrthographic` is published for the toggle's label.
+@MainActor
+final class CameraControl: ObservableObject {
+    @Published var isOrthographic = false
+    var perform: ((CameraCommand) -> Void)?
+}

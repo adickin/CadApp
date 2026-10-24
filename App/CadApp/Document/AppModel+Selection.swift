@@ -17,6 +17,9 @@ struct CanvasTap {
     let pick: PickResult?
     let sketchPoint: Point2?
     let intent: InputIntent
+    /// The world-space ray under the tap -- construction planes aren't in the
+    /// pick buffer, so a tap that misses the model is tested against them.
+    var ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)? = nil
 }
 
 /// ROADMAP.md Phase U1: selection, tools and input intents.
@@ -107,6 +110,9 @@ extension AppModel {
         case .measure:
             interaction.send(.invoke(.measure))
             if measureToolActive { measureSelectionIfComplete() }
+        case .fillet, .chamfer:
+            filletChamferKind = tool == .fillet ? .fillet : .chamfer
+            interaction.send(.invoke(tool))
         default:
             interaction.send(.invoke(tool))
         }
@@ -154,6 +160,12 @@ extension AppModel {
         // want to tap next.
         if selectedExtrudeID != nil { selectExtrude(nil) }
         guard let pick = tap.pick, let item = selectionItem(for: pick) else {
+            if let ray = tap.ray, let plane = plane(hitBy: ray.origin, direction: ray.direction) {
+                if tap.intent == .select {
+                    if activeTool == .sketch { selection.set([.plane(plane)]) } else { selection.tap(.plane(plane)) }
+                }
+                return
+            }
             if tap.intent == .select { selection.clear() }
             return
         }
@@ -368,6 +380,29 @@ extension AppModel {
             guard let box = try? evaluatedShapes[body.head]?.boundingBox() else { return nil }
             return MeasureRef(node: body.head, kind: .point, point: Point3(
                 x: (box.min.x + box.max.x) / 2, y: (box.min.y + box.max.y) / 2, z: (box.min.z + box.max.z) / 2))
+        default:
+            return nil
+        }
+    }
+
+    /// Where on the model the selection is, in world space -- what the Smart
+    /// menu and the floating tool panel sit next to (ROADMAP.md Phase U2/U3).
+    var selectionAnchor: SIMD3<Float>? {
+        func f(_ p: Point3) -> SIMD3<Float> { SIMD3<Float>(Float(p.x), Float(p.y), Float(p.z)) }
+        if activeSketchIsPresent {
+            let points = sketchSelectionOutlines.flatMap { $0 }
+            guard !points.isEmpty else { return nil }
+            return points.reduce(SIMD3<Float>.zero, +) / Float(points.count)
+        }
+        if let handle = extrudeHandleGeometry, selection.isEmpty { return handle.anchor }
+        guard let item = selection.items.last else { return nil }
+        switch item {
+        case .face(_, let p, _), .edge(_, let p): return f(p)
+        case .body(let base):
+            guard let body = bodies.first(where: { $0.base == base }), let b = bounds(of: body) else { return nil }
+            return f(Point3(x: (b.min.x + b.max.x) / 2, y: (b.min.y + b.max.y) / 2, z: (b.min.z + b.max.z) / 2))
+        case .plane(let id):
+            return doc.datums[id].map { f($0.origin) }
         default:
             return nil
         }

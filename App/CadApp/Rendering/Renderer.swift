@@ -1,4 +1,5 @@
 import MetalKit
+import QuartzCore
 import simd
 import CadKernel
 
@@ -144,6 +145,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var selectedRegionVertexBuffer: MTLBuffer?
     private var selectedRegionIndexBuffer: MTLBuffer?
     private var selectedRegionIndexCount = 0
+    /// Construction planes (ROADMAP.md Phase U2), as outlines; `edgeId` is
+    /// 1 for a selected plane, 0 otherwise.
+    private var planeVertexBuffer: MTLBuffer?
+    private var planeIndexBuffer: MTLBuffer?
+    private var planeIndexCount = 0
+    private var lastPlaneSignature: [Float] = []
 
     private var datumVertexBuffer: MTLBuffer?
     private var datumIndexBuffer: MTLBuffer?
@@ -242,6 +249,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     var measureLabels: [AppModel.MeasureLabelGeometry] = []
     var onMeasureLabelsProjected: (([ProjectedMeasureLabel]) -> Void)?
     private var lastProjectedMeasureLabels: [ProjectedMeasureLabel] = []
+
+    /// The selection's world anchor and where it lands on screen, reported
+    /// when it moves (ROADMAP.md Phase U2/U3: the panel and Smart menu).
+    var selectionAnchor: SIMD3<Float>?
+    var onSelectionAnchorProjected: ((CGPoint?) -> Void)?
+    private var lastProjectedAnchor: CGPoint?
+    private var anchorReported = false
 
     struct ProjectedLabel: Identifiable {
         let id: SketchEntityID
@@ -563,6 +577,39 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// no `CadKernel` support needed. Clearing the buffers when
     /// `sketchDatum` is nil means the grid is only ever drawn while a
     /// sketch is actually active.
+    func update(constructionPlanes: [(outline: [SIMD3<Float>], selected: Bool)]) {
+        let signature: [Float] = constructionPlanes.flatMap { plane -> [Float] in
+            plane.outline.flatMap { [$0.x, $0.y, $0.z] } + [plane.selected ? 1 : 0]
+        }
+        guard signature != lastPlaneSignature else { return }
+        lastPlaneSignature = signature
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        for plane in constructionPlanes where plane.outline.count >= 2 {
+            let tag: UInt32 = plane.selected ? 1 : 0
+            for i in 0..<(plane.outline.count - 1) {
+                let p0 = plane.outline[i], p1 = plane.outline[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: tag))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: tag))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: tag))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: tag))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            planeVertexBuffer = nil
+            planeIndexBuffer = nil
+            planeIndexCount = 0
+            return
+        }
+        planeVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        planeIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        planeIndexCount = indices.count
+    }
+
     func update(sketchDatum: Datum?) {
         guard let datum = sketchDatum else {
             datumVertexBuffer = nil
@@ -669,8 +716,33 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// rather than cached from the last frame, so they're correct even
     /// before the first `draw(in:)` call.
     private func projectionMatrix(viewSize: CGSize) -> float4x4 {
-        let aspect = Float(viewSize.width / max(viewSize.height, 1))
-        return MathUtils.perspective(fovYRadians: .pi / 4, aspect: aspect, near: 1, far: 10000)
+        camera.projection(aspect: Float(viewSize.width / max(viewSize.height, 1)))
+    }
+
+    // MARK: Camera moves (ROADMAP.md Phase U2)
+
+    private struct CameraAnimation {
+        let from: Camera
+        let to: Camera
+        let start: CFTimeInterval
+        let duration: CFTimeInterval
+    }
+    private var cameraAnimation: CameraAnimation?
+
+    /// Moves the camera to `destination` over `duration` seconds, eased --
+    /// view controls and "look at this face" shouldn't jump-cut.
+    func animateCamera(to destination: Camera, duration: CFTimeInterval = 0.35) {
+        cameraAnimation = CameraAnimation(from: camera, to: destination, start: CACurrentMediaTime(), duration: duration)
+    }
+
+    /// A gesture takes the camera back from any move in flight.
+    func cancelCameraAnimation() { cameraAnimation = nil }
+
+    private func stepCameraAnimation() {
+        guard let a = cameraAnimation else { return }
+        let t = min(1, (CACurrentMediaTime() - a.start) / a.duration)
+        camera = a.from.interpolated(to: a.to, t: Float(ViewMath.smoothstep(t)))
+        if t >= 1 { cameraAnimation = nil }
     }
 
     /// World-space ray through a view-coordinate screen point (SS7.2's raw
@@ -744,6 +816,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         descriptor.colorAttachments[1].storeAction = .store
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
+        stepCameraAnimation()
 
         let projection = projectionMatrix(viewSize: view.bounds.size)
         let mvp = projection * camera.viewMatrix
@@ -849,6 +922,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             uniforms.lineWidthPx = 2.0 * screenScale
         }
 
+        if let planeVertexBuffer, let planeIndexBuffer, planeIndexCount > 0 {
+            uniforms.lineKind = 8
+            encoder.setRenderPipelineState(overlayPipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(planeVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: planeIndexCount, indexType: .uint32,
+                indexBuffer: planeIndexBuffer, indexBufferOffset: 0)
+        }
+
         if let snapHighlightVertexBuffer, let snapHighlightIndexBuffer, snapHighlightIndexCount > 0 {
             uniforms.lineKind = 4
             encoder.setRenderPipelineState(overlayPipelineState)
@@ -931,6 +1016,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             if projected != lastProjectedHandle {
                 lastProjectedHandle = projected
                 onHandleProjected?(projected)
+            }
+        }
+        if let onSelectionAnchorProjected {
+            var projected = selectionAnchor.flatMap { project($0, viewSize: view.bounds.size) }
+            // Rounded to whole points: sub-point jitter shouldn't re-render SwiftUI.
+            projected = projected.map { CGPoint(x: $0.x.rounded(), y: $0.y.rounded()) }
+            if projected != lastProjectedAnchor || !anchorReported {
+                lastProjectedAnchor = projected
+                anchorReported = true
+                onSelectionAnchorProjected(projected)
             }
         }
         if onMeasureLabelsProjected != nil {

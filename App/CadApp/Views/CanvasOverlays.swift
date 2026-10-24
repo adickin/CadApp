@@ -1,0 +1,369 @@
+import SwiftUI
+import CadKernel
+
+/// Holds the latest screen-projected sketch dimension labels
+/// (`Renderer.onLabelsProjected`, forwarded through `MetalView`) for the
+/// SwiftUI `.overlay` in `ContentView.body` -- a separate `ObservableObject`
+/// rather than `AppModel` state, since it's re-published every rendered
+/// frame while sketching (camera tracking) and has no business being part
+/// of `AppModel`'s own document/undo state.
+final class SketchLabelOverlay: ObservableObject {
+    @Published var labels: [Renderer.ProjectedLabel] = []
+}
+
+/// A single dimension label -- tap to select it for numeric editing
+/// (unchanged Phase 5b behavior), or drag it to reposition (ROADMAP.md
+/// Phase 5h, fixed 5i). `@State private var dragAnchor` needs its own view
+/// instance per label (SwiftUI gives each `ForEach` row one), which is why
+/// this is a dedicated `View` rather than inlined in `ContentView.body`.
+struct SketchDimensionLabelButton: View {
+    let label: Renderer.ProjectedLabel
+    let model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    /// Where this label sat when the current drag started -- `nil` when no
+    /// drag is in flight, which is also how a tap is told from a drag.
+    /// Load-bearing, see `currentSketchPoint`.
+    @State private var dragAnchor: CGPoint?
+
+    /// How far the finger must travel before this stops being a tap.
+    private static let dragThreshold: CGFloat = 4
+
+    var body: some View {
+        Text(label.text)
+            .font(.caption2)
+            .foregroundStyle(.tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            // Opaque, not `.thinMaterial`: the pill has to *break* the
+            // dimension line it sits on for `|<---28.8--->|` to read as one
+            // annotation rather than a number scribbled over a line
+            // (ROADMAP.md Phase 5i). A translucent pill let the line show
+            // straight through the digits.
+            .background(.background, in: Capsule())
+            .overlay(Capsule().strokeBorder(.tint.opacity(dragAnchor == nil ? 0.5 : 1),
+                                            lineWidth: dragAnchor == nil ? 1 : 2))
+            .contentShape(Capsule())
+            .accessibilityAddTraits(.isButton)
+            .position(label.screenPosition)
+            // ROADMAP.md Phase 5j: one gesture doing both tap and drag,
+            // rather than Phase 5h's `Button` + `simultaneousGesture` pair.
+            // A `Button`'s own gesture and a simultaneous drag competing for
+            // the same touch is exactly the kind of thing that works or
+            // doesn't depending on SwiftUI version and enclosing style, and
+            // this label is small enough that losing the race is invisible;
+            // discriminating tap-from-drag by distance here is boring and
+            // deterministic instead. `.global`, *not* the default `.local`:
+            // this view moves during its own drag (the label follows the
+            // dimension it's repositioning), and a `.local` translation is
+            // measured in the moving view's own space, so it cancels itself
+            // out as fast as the label tracks the finger. A global
+            // translation is immune to that -- and since global and view
+            // space differ only by a fixed offset, a delta in one is the
+            // same delta in the other.
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { value in
+                        if dragAnchor == nil {
+                            let travelled = hypot(value.translation.width, value.translation.height)
+                            guard travelled > Self.dragThreshold else { return } // still a tap
+                            dragAnchor = label.screenPosition
+                            model.beginDimensionDrag(for: label.id)
+                        }
+                        guard let local = currentSketchPoint(for: value) else { return }
+                        model.sketchTouchMoved(local)
+                    }
+                    .onEnded { value in
+                        guard dragAnchor != nil else {
+                            model.selectDimensionLabel(label.id) // never moved: a tap
+                            return
+                        }
+                        if let local = currentSketchPoint(for: value) {
+                            model.sketchTouchEnded(local)
+                        } else {
+                            model.sketchTouchCancelled()
+                        }
+                        dragAnchor = nil
+                    }
+            )
+    }
+
+    /// The drag's current screen position, in the same view-coordinate space
+    /// `label.screenPosition` (and so the unprojection) expects -- the *anchor*
+    /// (this label's position when the drag began) plus the gesture's
+    /// translation. Anchoring is what stops the drag running away: adding
+    /// the cumulative translation to `label.screenPosition` instead, as
+    /// Phase 5h did, fed the label's own live movement back in every frame,
+    /// so each frame re-applied the whole translation from a position that
+    /// had already moved by it and the dimension shot off the screen.
+    private func currentSketchPoint(for value: DragGesture.Value) -> Point2? {
+        guard let dragAnchor else { return nil }
+        let current = CGPoint(
+            x: dragAnchor.x + value.translation.width,
+            y: dragAnchor.y + value.translation.height)
+        return unprojector.unproject?(current)
+    }
+}
+
+/// Holds the latest projected extrude arrow -- like `SketchLabelOverlay`,
+/// kept out of `AppModel` since it republishes as the camera moves.
+final class ExtrudeHandleOverlay: ObservableObject {
+    @Published var handle: Renderer.ProjectedHandle?
+}
+
+struct ExtrudeHandleLayer: View {
+    @ObservedObject var overlay: ExtrudeHandleOverlay
+    let model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    var body: some View {
+        if let handle = overlay.handle, model.selectedExtrude != nil {
+            ExtrudeHandleView(handle: handle, model: model, unprojector: unprojector)
+        }
+    }
+}
+
+/// The arrow at the far end of the selected extrusion. Drag along the arrow
+/// to lengthen or shorten it. Finger travel is converted to millimetres with
+/// the arrow's own on-screen scale, frozen at the start of the drag so the
+/// arrow moving under the finger can't feed back into the conversion (the
+/// bug that made the dimension-label drag run away in Phase 5h).
+///
+/// A tap that doesn't drag goes through to the canvas under the arrow
+/// (ROADMAP.md Phase 6l). The arrow sits on or beside the end face it
+/// drives -- looking down the extrusion axis, squarely on top of it -- and
+/// that's the face you'd tap next to sketch on it.
+struct ExtrudeHandleView: View {
+    let handle: Renderer.ProjectedHandle
+    let model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    struct DragStart {
+        let distance: Double
+        let direction: CGVector
+        let pointsPerMM: CGFloat
+        let symmetric: Bool
+    }
+    @State private var dragStart: DragStart?
+    @State private var editingDistance = false
+
+    /// How far past the end face's centre the arrow sits -- far enough that
+    /// the 44pt circle clears the centre itself (it used to start 8pt from it).
+    private static let standoff: CGFloat = 50
+    /// How far the finger must travel before this stops being a tap.
+    private static let dragThreshold: CGFloat = 4
+
+    var body: some View {
+        let angle = Angle(radians: Double(atan2(handle.screenDirection.dy, handle.screenDirection.dx)) + .pi / 2)
+        let position = CGPoint(
+            x: handle.screenPosition.x + handle.screenDirection.dx * Self.standoff,
+            y: handle.screenPosition.y + handle.screenDirection.dy * Self.standoff)
+
+        ZStack {
+            Circle().fill(Color.accentColor)
+            Image(systemName: "arrow.up")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.white)
+                .rotationEffect(angle)
+        }
+        .frame(width: 44, height: 44)
+        .accessibilityIdentifier("extrudeArrow")
+        .overlay(Circle().strokeBorder(.white.opacity(dragStart == nil ? 0.6 : 1), lineWidth: dragStart == nil ? 1 : 3))
+        .shadow(radius: 3)
+        .overlay(alignment: .bottom) {
+            // Tap the number to type an exact distance (Phase 6h).
+            Button { editingDistance = true } label: {
+                Text(String(format: "%.1f", model.extrudeEditDistance))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.background, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.tint.opacity(0.6)))
+            }
+            .buttonStyle(.plain)
+            .offset(y: 28)
+            .popover(isPresented: $editingDistance) {
+                DistancePopover(title: "Distance (mm)", initial: model.extrudeEditDistance) {
+                    model.applyExtrudeDistance($0)
+                }
+            }
+        }
+        .position(position)
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStart == nil {
+                        guard hypot(value.translation.width, value.translation.height) > Self.dragThreshold,
+                              let step = model.selectedExtrude, case .extrude(_, _, let distance, let direction) = step.operation else { return }
+                        dragStart = DragStart(
+                            distance: distance, direction: handle.screenDirection,
+                            pointsPerMM: max(handle.pointsPerMM, 0.2), symmetric: direction == .symmetric)
+                        model.beginExtrudeHandleDrag()
+                    }
+                    guard let start = dragStart else { return }
+                    let along = value.translation.width * start.direction.dx + value.translation.height * start.direction.dy
+                    // A symmetric extrusion's far end only travels half the change.
+                    let mm = Double(along / start.pointsPerMM) * (start.symmetric ? 2 : 1)
+                    model.updateExtrudeHandleDrag(distance: ((start.distance + mm) * 10).rounded() / 10)
+                }
+                .onEnded { _ in
+                    guard dragStart != nil else {
+                        unprojector.tap?(position) // never moved: a tap on what's underneath
+                        return
+                    }
+                    model.endExtrudeHandleDrag()
+                    dragStart = nil
+                }
+        )
+    }
+}
+
+/// Holds the Move tool's projected axis arrows (kept out of `AppModel` for the
+/// same reason as `ExtrudeHandleOverlay`).
+final class MoveHandleOverlay: ObservableObject {
+    @Published var handles: [Renderer.ProjectedMoveHandle] = []
+}
+
+struct MoveHandleLayer: View {
+    @ObservedObject var overlay: MoveHandleOverlay
+    let model: AppModel
+
+    var body: some View {
+        if model.moveToolActive, model.moveTargetDescription != nil {
+            ForEach(overlay.handles) { handle in
+                MoveHandleView(handle: handle, model: model)
+            }
+        }
+    }
+}
+
+/// One axis arrow of the Move tool: drag along it to slide the body; tap the
+/// readout to type an exact offset. Same frozen-scale drag as
+/// `ExtrudeHandleView`.
+struct MoveHandleView: View {
+    let handle: Renderer.ProjectedMoveHandle
+    let model: AppModel
+
+    struct DragStart {
+        let value: Double
+        let direction: CGVector
+        let pointsPerMM: CGFloat
+    }
+    @State private var dragStart: DragStart?
+    @State private var editing = false
+
+    private static let standoff: CGFloat = 30
+    private static let names = ["X", "Y", "Z"]
+    private static let colors: [Color] = [.red, .green, .blue]
+
+    private var value: Double {
+        let o = model.moveOffset
+        return [o.x, o.y, o.z][handle.axis]
+    }
+
+    var body: some View {
+        let color = Self.colors[handle.axis]
+        let angle = Angle(radians: Double(atan2(handle.screenDirection.dy, handle.screenDirection.dx)) + .pi / 2)
+        let position = CGPoint(
+            x: handle.screenPosition.x + handle.screenDirection.dx * Self.standoff,
+            y: handle.screenPosition.y + handle.screenDirection.dy * Self.standoff)
+
+        ZStack {
+            Circle().fill(color)
+            Image(systemName: "arrow.up")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .rotationEffect(angle)
+        }
+        .frame(width: 40, height: 40)
+        .overlay(Circle().strokeBorder(.white.opacity(dragStart == nil ? 0.6 : 1), lineWidth: dragStart == nil ? 1 : 3))
+        .shadow(radius: 3)
+        .overlay(alignment: .bottom) {
+            Button { editing = true } label: {
+                Text("\(Self.names[handle.axis]) \(String(format: "%.1f", value))")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.background, in: Capsule())
+                    .overlay(Capsule().strokeBorder(color.opacity(0.7)))
+            }
+            .buttonStyle(.plain)
+            .offset(y: 28)
+            .popover(isPresented: $editing) {
+                DistancePopover(title: "\(Self.names[handle.axis]) offset (mm)", initial: value) {
+                    var o = model.moveOffset
+                    switch handle.axis {
+                    case 0: o.x = $0
+                    case 1: o.y = $0
+                    default: o.z = $0
+                    }
+                    model.setMoveOffset(o)
+                }
+            }
+        }
+        .position(position)
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { drag in
+                    if dragStart == nil {
+                        dragStart = DragStart(value: value, direction: handle.screenDirection,
+                                              pointsPerMM: max(handle.pointsPerMM, 0.2))
+                        model.beginMoveDrag()
+                    }
+                    guard let start = dragStart else { return }
+                    let along = drag.translation.width * start.direction.dx + drag.translation.height * start.direction.dy
+                    let mm = Double(along / start.pointsPerMM)
+                    model.updateMoveDrag(axis: handle.axis, value: ((start.value + mm) * 10).rounded() / 10)
+                }
+                .onEnded { _ in
+                    guard dragStart != nil else { return }
+                    model.endMoveDrag()
+                    dragStart = nil
+                }
+        )
+    }
+}
+
+final class MeasureLabelOverlay: ObservableObject {
+    @Published var labels: [Renderer.ProjectedMeasureLabel] = []
+}
+
+struct MeasureLabelLayer: View {
+    @ObservedObject var overlay: MeasureLabelOverlay
+    let model: AppModel
+
+    var body: some View {
+        ForEach(overlay.labels) { label in
+            MeasureLabelView(label: label, model: model)
+        }
+    }
+}
+
+/// A 3D measurement's value. Orange (between bodies): tap to type a new
+/// distance, which moves the second body. Teal with a lock (same body): fixed.
+struct MeasureLabelView: View {
+    let label: Renderer.ProjectedMeasureLabel
+    let model: AppModel
+    @State private var editing = false
+
+    var body: some View {
+        let color: Color = label.editable ? .orange : .teal
+        Button {
+            if label.editable { editing = true }
+        } label: {
+            HStack(spacing: 3) {
+                if !label.editable { Image(systemName: "lock.fill").font(.system(size: 8)) }
+                Text(label.text).font(.caption.monospacedDigit().weight(.semibold))
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(.background, in: Capsule())
+            .overlay(Capsule().strokeBorder(color, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+        .position(label.screenPosition)
+        .popover(isPresented: $editing) {
+            DistancePopover(title: "Distance (mm)", initial: Double(label.text) ?? 0) {
+                model.setMeasurement(label.id, to: $0)
+            }
+        }
+    }
+}

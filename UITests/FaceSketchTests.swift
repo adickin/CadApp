@@ -1,56 +1,52 @@
 import XCTest
 
 /// ROADMAP.md Phase 6l: "if I extrude a face I can't select an extruded face
-/// and then draw on top of it". Coordinates are in landscape points on the
-/// iPhone 17 Pro simulator (874x402); the canvas centre lands on the default
-/// box's top face at the default camera.
+/// and then draw on top of it". The first body is framed on screen (U2), and
+/// from the iso view the canvas centre lands on its top face; the cylinder
+/// extruded from there has its top face about 55pt higher on screen (its side
+/// is what's at the centre).
 final class FaceSketchTests: XCTestCase {
-    private let cx: CGFloat = 367, cy: CGFloat = 201
     private var app: XCUIApplication!
 
-    private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    private var cylinderTop: XCUICoordinate {
+        app.at(XCUIApplication.centre.x, XCUIApplication.centre.y - 55)
     }
 
     /// Box, then a circle sketched on its top face and extruded as a New Body
     /// (the default) -- a second body, "Body 2" (ROADMAP.md Phase U6).
     @MainActor
     private func buildBoxWithCylinderBodyOnTop() {
-        app = XCUIApplication()
-        app.launchArguments = ["-freshDocument"]
-        app.launch()
-        XCUIDevice.shared.orientation = .landscapeLeft
-        sleep(2)
-        app.buttons["Box"].tap(); sleep(1)
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add'")).firstMatch.tap(); sleep(2)
-        app.buttons["Sketch"].tap(); sleep(1)
-        at(cx, cy).tap(); sleep(1)
-        app.buttons["Draw on Selected Face"].tap(); sleep(1)
-        app.buttons["Circle"].tap(); sleep(1)
-        at(cx, cy).press(forDuration: 0.3, thenDragTo: at(cx + 45, cy)); sleep(1)
-        at(cx - 15, cy + 10).tap(); sleep(1) // inside the circle: select its region
+        app = XCUIApplication.launchFresh()
+        let c = XCUIApplication.centre
+        app.addBox()
+        app.centre.tap(); sleep(1) // the box was selected whole; this picks its top face
+        app.useTool("sketch", in: "sketch")
+        XCTAssertTrue(app.buttons["Finish Sketch"].exists, "a selected flat face is sketched on straight away")
+        app.useTool("circle", in: "sketch")
+        app.centre.press(forDuration: 0.3, thenDragTo: app.at(c.x + 45, c.y)); sleep(1)
+        app.at(c.x - 15, c.y + 10).tap(); sleep(1) // inside the circle: select its region
         app.buttons["Extrude Selected Face"].tap(); sleep(2)
-        XCTAssertTrue(app.staticTexts["Body 2"].exists, "the extrusion should be a body of its own")
+        app.showSidebar("Outliner")
+        XCTAssertTrue(app.buttons["Body 2"].exists, "the extrusion should be a body of its own")
+        app.buttons["Hide sidebar"].tap(); sleep(1)
     }
 
     @MainActor
     func testCanSketchOnTopOfAnExtrudedBody() throws {
         buildBoxWithCylinderBodyOnTop()
-        app.buttons["Sketch"].tap(); sleep(1)
-        at(cx, cy).tap(); sleep(1)
-        XCTAssertFalse(app.staticTexts["That face belongs to a staged body -- combine it in first."].exists)
-        XCTAssertTrue(app.staticTexts["Face selected"].exists, "the extruded body's top face should be selectable")
-        app.buttons["Draw on Selected Face"].tap(); sleep(1)
+        cylinderTop.tap(); sleep(1)
+        XCTAssertTrue(app.staticTexts["Face of Body 2"].exists, "the extruded body's top face should be selectable")
+        app.useTool("sketch", in: "sketch")
         XCTAssertTrue(app.buttons["Finish Sketch"].exists, "a sketch should be open on the new face")
     }
 
     /// Tapping the extrude arrow without dragging goes through to the canvas.
-    /// Only a canvas tap puts the arrow away (`AppModel.handlePick`), so the
-    /// arrow vanishing is the proof; before 6l the arrow swallowed the tap
-    /// (a zero-length drag) and stayed up.
+    /// Only a canvas tap puts the arrow away, so the arrow vanishing is the
+    /// proof; before 6l the arrow swallowed the tap and stayed up.
     @MainActor
     func testTappingTheExtrudeArrowReachesTheCanvas() throws {
         buildBoxWithCylinderBodyOnTop()
+        // Opening the sidebar and closing it again doesn't touch the arrow.
         let arrow = app.descendants(matching: .any)["extrudeArrow"]
         XCTAssertTrue(arrow.exists, "extruding should select the extrusion and show its arrow")
         arrow.tap(); sleep(1)
@@ -61,11 +57,10 @@ final class FaceSketchTests: XCTestCase {
     @MainActor
     func testNewTopFaceIsSelectableWhileArrowIsShown() throws {
         buildBoxWithCylinderBodyOnTop()
-        at(cx, cy).tap(); sleep(1)
+        cylinderTop.tap(); sleep(1)
         XCTAssertFalse(app.descendants(matching: .any)["extrudeArrow"].exists)
-        app.buttons["Tool"].tap(); sleep(1)
-        XCTAssertTrue(app.staticTexts["Face selected -- tap Sketch to draw on it."].exists)
-        app.buttons["Sketch"].tap(); sleep(1)
+        XCTAssertTrue(app.staticTexts["Face of Body 2"].exists)
+        app.useTool("sketch", in: "sketch")
         XCTAssertTrue(app.buttons["Finish Sketch"].exists, "Sketch should open straight onto the selected face")
     }
 
@@ -74,20 +69,23 @@ final class FaceSketchTests: XCTestCase {
     @MainActor
     func testJoinOnTheSecondBodyJoinsThatBody() throws {
         buildBoxWithCylinderBodyOnTop()
-        at(cx, cy).tap(); sleep(1)
-        app.buttons["Tool"].tap(); sleep(1)
-        app.buttons["Sketch"].tap(); sleep(1)
-        app.buttons["Circle"].tap(); sleep(1)
-        at(cx, cy).press(forDuration: 0.3, thenDragTo: at(cx + 32, cy)); sleep(1)
-        at(cx - 15, cy).tap(); sleep(1) // between the centre point and the (foreshortened) outline
+        let c = XCUIApplication.centre
+        cylinderTop.tap(); sleep(1)
+        app.useTool("sketch", in: "sketch")
+        app.useTool("circle", in: "sketch")
+        let top = CGPoint(x: c.x, y: c.y - 55)
+        app.at(top.x, top.y).press(forDuration: 0.3, thenDragTo: app.at(top.x + 35, top.y)); sleep(1)
+        // Inside the circle, clear of its centre point (12pt grab radius) and
+        // its outline (10pt hit radius).
+        app.at(top.x - 20, top.y).tap(); sleep(1)
         app.buttons["Join"].tap(); sleep(1)
         app.buttons["Extrude and Join"].tap(); sleep(2)
-        app.buttons["Extrusions"].tap(); sleep(1)
-        XCTAssertTrue(app.staticTexts["Join / Cut in Body 2"].exists, "the new extrusion should be joined to Body 2")
-        XCTAssertFalse(app.staticTexts["Body 3"].exists, "nothing should be left as a body of its own")
-        app.buttons["Features"].tap(); sleep(1)
-        XCTAssertEqual(app.staticTexts.matching(identifier: "Boolean union").count, 1)
+        app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["Body 1"].exists)
+        XCTAssertTrue(app.buttons["Body 2"].exists)
+        XCTAssertFalse(app.buttons["Body 3"].exists, "nothing should be left as a body of its own")
+        app.buttons["History"].tap(); sleep(1)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Boolean union").count, 1)
     }
 
     /// Undo with a sketch open on a body that the undo removes closes the
@@ -95,13 +93,10 @@ final class FaceSketchTests: XCTestCase {
     @MainActor
     func testUndoRemovingTheSketchedBodyClosesTheSketch() throws {
         buildBoxWithCylinderBodyOnTop()
-        at(cx, cy).tap(); sleep(1)
-        app.buttons["Tool"].tap(); sleep(1)
-        app.buttons["Sketch"].tap(); sleep(1)
+        cylinderTop.tap(); sleep(1)
+        app.useTool("sketch", in: "sketch")
         XCTAssertTrue(app.buttons["Finish Sketch"].exists)
-        // Undo is at the bottom of the scrolling rail -- off screen on a phone
-        // until U2's top bar.
-        app.scrollViews.containing(.button, identifier: "Box").firstMatch.swipeUp(); sleep(1)
+        // Undo is always on the top bar since U2 (it used to scroll off a phone's rail).
         app.buttons["Undo"].tap(); sleep(2)
         XCTAssertFalse(app.buttons["Finish Sketch"].exists, "the sketch should have closed")
         XCTAssertTrue(app.staticTexts["Undo removed the body this sketch was drawn on, so the sketch was closed."].exists)

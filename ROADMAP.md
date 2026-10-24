@@ -1784,20 +1784,70 @@ one-finger drag with Line armed where Finger-only draws.
   texts beginning with "R" and matched the rail's "Revolve", never the radius
   label; fixed (labels are buttons) and it passes against the real label.
 
-## Phase U2 — Screen layout — STATUS: planned
+## Phase U2 — Screen layout — STATUS: implemented, simulator-UI-tested (iPhone + iPad), on-device confirmation pending
 
-1. [ ] **Top bar:** undo/redo (always visible, doc §12), one Export menu
-   (STEP/STL), units badge, overflow menu (Clear, acknowledgements later).
-2. [ ] **Slim icon rail** with four flyout groups: Sketch (Line, Rect,
-   Circle…), Create (Box, Cylinder, construction planes), Modify (Extrude,
-   Revolve, Fillet, Chamfer, Union/Subtract/Intersect), Arrange (Move,
-   Measure).
-3. [ ] **Right sidebar:** Outliner + History, collapsed by default; replaces
-   the Tool / Features / Extrusions / Info tabs.
-4. [ ] **View controls** (doc §8): Home, standard views (top/front/right/iso),
-   perspective/ortho toggle.
-5. [ ] Measure canvas share on iPhone 14 Pro and an iPad simulator against
-   the ≥85% target; record actual numbers here.
+The canvas fills the screen; everything else floats over it in small
+clusters (top-left menu, top-right actions, left rail, bottom-right view
+controls) instead of full-width bars or side panels.
+
+1. [x] **Top bar:** menu (Clear All, input preset, twist-orbits, panel
+   style), units badge, undo/redo always visible, Export menu (STEP/STL),
+   sidebar toggle. While sketching the centre shows the sketch's Cancel (asks
+   first if it has anything in it) and Finish/Update -- pulled forward from
+   U4 item 5. A status toast under it carries messages that used to live in
+   the inspector (e.g. "Undo removed the body this sketch was drawn on").
+2. [x] **Slim icon rail** (48pt) with four flyouts listing `ToolRegistry`
+   tools: Sketch (Sketch; in a sketch: Select/Line/Rect/Circle), Create (Box,
+   Cylinder, Plane), Modify (Fillet, Chamfer, Union/Subtract/Intersect; in a
+   sketch: Extrude/Revolve), Arrange (Move, Measure). A tool that can't act
+   on the selection is ghosted. Push/Pull arrives in U5.
+3. [x] **Right sidebar:** Outliner (bodies: select, show/hide, rename, zoom
+   to, delete; sketches: edit, delete unused; planes: select, rename,
+   delete) + History (every step in order, remove, edit sketch, open an
+   extrusion) -- U6 item 2's Outliner. Collapsed by default; slides over the
+   canvas. Replaces the Tool / Features / Extrusions / Info tabs.
+   **Construction planes** (Create > Plane): parallel to the selected flat
+   face or plane (else XY) at an offset; drawn as an outline, tappable,
+   sketchable; can't be deleted while a sketch sits on one.
+4. [x] **View controls:** Home (iso, framing the model), Views
+   (Top/Front/Right/Iso), Perspective/Orthographic; animated. The camera is
+   now **Z-up** -- before, it orbited around Y, so the "Top (XY)" plane faced
+   the viewer like a wall. The first body (or a loaded document) is framed
+   on screen automatically. Camera maths in `CadKernel.ViewMath` (tested).
+5. [x] **Canvas share** (screen minus chrome, nothing selected, measured by
+   `LayoutUITests`): **93.9%** on the iPhone 17 Pro simulator (874x402),
+   **97.9%** on the iPad Pro 11" (M4) simulator (1210x834). The iPhone 14 Pro is
+   852x393 with the same chrome, so ~93.7%. With a tool's panel open the
+   bottom-sheet row covers roughly another 15-20% of the iPhone screen.
+
+**Tool panel (U3 item 2, done here since the inspector it replaces went):**
+floating 300pt column beside the selection on iPad; on iPhone a bottom
+sheet laid out as **one short row** (sections side by side, scrolling
+sideways), hugging its content (~70-110pt) -- switchable in the menu
+(deviation 2 says prototype both).
+
+**Found while testing:**
+- Plain-style buttons hit-test only the glyph's drawn pixels, so an outline
+  icon (the sidebar toggle) ignored a tap on its hollow middle -- seen on the
+  iPad simulator. Every chrome button now takes the whole cell.
+- Sketch hit radii had millimetre floors (2mm snap, 3mm grab/hit, 1mm tap):
+  zoomed out on a 4mm circle its whole inside was "the centre point", so its
+  region couldn't be picked; zoomed in, short strokes counted as taps. All
+  are screen-sized now.
+- A fixed-height bottom sheet either cut content off or covered the middle
+  of the model; the sheet is now one short row that hugs its content.
+- Settings persist in UserDefaults across launches, so one failed test
+  changed the next test's preset. `-freshSettings` / `-inputPreset` for UI
+  tests; picking from a SwiftUI Menu times out under XCUITest, so tests set
+  the preset by launch argument.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device; the bottom sheet vs floating panel choice
+  for iPhone needs Adam's eyes.
+- [ ] A construction plane made from a face stays where the face was.
+- [ ] Rename uses an alert; no drag-to-reorder or folders in the Outliner.
+- [ ] Selection actions sit in a bar along the bottom until U3's Smart menu.
 
 ## Phase U3 — Smart menu, floating tool panel, numpad — STATUS: planned
 

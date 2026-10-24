@@ -98,6 +98,10 @@ public struct Document: Codable, Equatable, Sendable {
     public var bodyInfo: [NodeID: BodyInfo]
     public var stepOrder: [NodeID]
     public var sketchOrder: [SketchID]
+    /// ROADMAP.md Phase U2: user construction planes (in `datums`), in the
+    /// order made, and their names.
+    public var planeOrder: [DatumID]
+    public var planeNames: [DatumID: String]
 
     public init(
         formatVersion: Int = Document.currentFormatVersion,
@@ -109,7 +113,9 @@ public struct Document: Codable, Equatable, Sendable {
         measurements: [MeasurementID: ModelMeasurement] = [:],
         bodyInfo: [NodeID: BodyInfo] = [:],
         stepOrder: [NodeID] = [],
-        sketchOrder: [SketchID] = []
+        sketchOrder: [SketchID] = [],
+        planeOrder: [DatumID] = [],
+        planeNames: [DatumID: String] = [:]
     ) {
         self.formatVersion = formatVersion
         self.units = units
@@ -121,6 +127,8 @@ public struct Document: Codable, Equatable, Sendable {
         self.bodyInfo = bodyInfo
         self.stepOrder = stepOrder
         self.sketchOrder = sketchOrder
+        self.planeOrder = planeOrder
+        self.planeNames = planeNames
     }
 
     public init(from decoder: Decoder) throws {
@@ -135,6 +143,8 @@ public struct Document: Codable, Equatable, Sendable {
         bodyInfo = try c.decodeIfPresent([NodeID: BodyInfo].self, forKey: .bodyInfo) ?? [:]
         stepOrder = try c.decodeIfPresent([NodeID].self, forKey: .stepOrder) ?? []
         sketchOrder = try c.decodeIfPresent([SketchID].self, forKey: .sketchOrder) ?? []
+        planeOrder = try c.decodeIfPresent([DatumID].self, forKey: .planeOrder) ?? []
+        planeNames = try c.decodeIfPresent([DatumID: String].self, forKey: .planeNames) ?? [:]
         if formatVersion < 2 { migrateFromSingleTip() }
     }
 

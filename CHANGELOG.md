@@ -5,6 +5,38 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U2: Screen layout
+
+### Changed
+- The canvas fills the screen; chrome floats in small clusters: menu
+  (top-left), undo/redo/export/sidebar (top-right), a 48pt rail with four
+  flyouts (left), view controls (bottom-right). Canvas share 93.9% on the
+  iPhone 17 Pro simulator, 97.9% on the iPad Pro 11" (was ~57% with the 112pt rail + 250pt inspector).
+- The Tool/Features/Extrusions/Info inspector is gone: tool parameters are
+  in a tool panel (floating card on iPad, bottom sheet on iPhone, selectable
+  in the menu), bodies/sketches/planes in the Outliner, steps in History.
+- Camera is Z-up (it orbited around Y); first body / loaded document framed.
+- Sketch Finish/Cancel on the top bar; Cancel asks before discarding.
+
+### Added
+- View controls: Home, Top/Front/Right/Iso, Perspective/Orthographic, animated.
+- Construction planes (Create > Plane), drawn, selectable, sketchable.
+- Outliner: show/hide, rename, zoom to, delete; History list.
+- `CadKernel.ViewMath`, `Document` construction planes (`Planes.swift`),
+  bridge-free; 8 kernel tests. Status toast for messages with nowhere else to go.
+- `-freshSettings` launch argument (UI tests).
+
+### Fixed
+- Chrome buttons only took taps on the icon's drawn pixels (hollow icons
+  missed); the whole cell is the target now.
+- Sketch hit/snap/tap radii were floored in millimetres, so small features
+  became unselectable zoomed out; now screen-sized.
+
+### Tests
+- Kernel 178. UI 15: `LayoutUITests` (canvas share, flyouts/sidebar/view
+  controls, construction plane, fillet edge mode) replaces `PanelTests`;
+  every other UI test moved to the new layout (`Helpers.swift`).
+
 ## [Unreleased] — Phase U1: Selection, tool registry, input presets
 
 ### Added
