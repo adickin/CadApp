@@ -86,6 +86,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let commandQueue: MTLCommandQueue
     private let facePipelineState: MTLRenderPipelineState
     private let edgePipelineState: MTLRenderPipelineState
+    /// `edgePipelineState` with the ID attachment masked off (ROADMAP.md
+    /// Phase 6l), for every line that isn't a pickable B-Rep edge -- grids,
+    /// axes, sketch strokes, dimensions, measurements, highlights. They used
+    /// to write id 0 ("background"), so wherever one crossed in front of a
+    /// face, a tap on it picked nothing and cleared the selection.
+    private let overlayPipelineState: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
     /// `.lessEqual` variant, for overlays drawn deliberately coincident with
     /// geometry already in the depth buffer -- see its creation in `init`.
@@ -282,6 +288,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         do {
             facePipelineState = try device.makeRenderPipelineState(descriptor: facePipelineDescriptor)
             edgePipelineState = try device.makeRenderPipelineState(descriptor: edgePipelineDescriptor)
+            edgePipelineDescriptor.colorAttachments[1].writeMask = []
+            overlayPipelineState = try device.makeRenderPipelineState(descriptor: edgePipelineDescriptor)
         } catch {
             fatalError("Renderer: failed to build pipeline state: \(error)")
         }
@@ -755,7 +763,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if referenceVertexBuffer == nil { buildReferencePlanes() }
         if let referenceVertexBuffer, let referenceIndexBuffer, referenceIndexCount > 0 {
             uniforms.lineKind = 6
-            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setRenderPipelineState(overlayPipelineState)
             encoder.setCullMode(.none)
             encoder.setVertexBuffer(referenceVertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -767,7 +775,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         if let datumVertexBuffer, let datumIndexBuffer, datumIndexCount > 0 {
             uniforms.lineKind = 2
-            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setRenderPipelineState(overlayPipelineState)
             encoder.setCullMode(.none)
             encoder.setVertexBuffer(datumVertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -779,7 +787,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         if let sketchVertexBuffer, let sketchIndexBuffer, sketchIndexCount > 0 {
             uniforms.lineKind = 1
-            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setRenderPipelineState(overlayPipelineState)
             encoder.setCullMode(.none)
             encoder.setVertexBuffer(sketchVertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -791,7 +799,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         if let dimensionVertexBuffer, let dimensionIndexBuffer, dimensionIndexCount > 0 {
             uniforms.lineKind = 3
-            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setRenderPipelineState(overlayPipelineState)
             encoder.setCullMode(.none)
             encoder.setVertexBuffer(dimensionVertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -804,7 +812,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let measureVertexBuffer, let measureIndexBuffer, measureIndexCount > 0 {
             uniforms.lineKind = 7
             uniforms.lineWidthPx = 3.0 * screenScale
-            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setRenderPipelineState(overlayPipelineState)
             encoder.setCullMode(.none)
             encoder.setVertexBuffer(measureVertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -817,7 +825,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         if let snapHighlightVertexBuffer, let snapHighlightIndexBuffer, snapHighlightIndexCount > 0 {
             uniforms.lineKind = 4
-            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setRenderPipelineState(overlayPipelineState)
             encoder.setCullMode(.none)
             encoder.setVertexBuffer(snapHighlightVertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -834,7 +842,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             // than a recolor of a line that's already there.
             uniforms.lineWidthPx = 5.0 * screenScale
             encoder.setDepthStencilState(coincidentDepthState)
-            encoder.setRenderPipelineState(edgePipelineState)
+            encoder.setRenderPipelineState(overlayPipelineState)
             encoder.setCullMode(.none)
             encoder.setVertexBuffer(selectedRegionVertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)

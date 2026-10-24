@@ -5,6 +5,85 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase 6l: Bug pass
+
+Adam: "if I extrude a face I can't select an extruded face and then draw on
+top of it", and "if I draw a small circle the UI radius overlaps the entire
+thing". Plus a bug pass.
+
+### Found
+- **Sketching on an extruded face -- two causes, the first reproduced by UI
+  test.** (1) New Body is the extrude default, so with a body already present
+  every extrude is *staged*, and face picks only accepted the tip's faces:
+  tapping the new body's top said "That face belongs to a staged body --
+  combine it in first". (2) Every extrude selects itself and its 44pt arrow
+  sat 30pt from the end face's centre, on top of the face, swallowing taps
+  (a zero-length drag); it stayed up until "Done".
+- **Small circle radius label:** centred on the circle's edge, with arrows and
+  ticks in fixed millimetres (2.5 / 2.0), so a small circle was buried and a
+  big part's arrows were invisible.
+- **Strokes cancelled by the tap recognizer.** Writing the UI tests: a
+  press-then-drag began a stroke, then got `touchesCancelled` with the canvas
+  `UITapGestureRecognizer` in `.ended`. Seen under XCUITest's synthetic drag;
+  not confirmed with a real finger, but the recognizer had no job while a
+  draw tool is armed (the raw-touch path already reads short touches as taps).
+- **Picks resolved against the wrong shape:** `bodyRanges` paired the mesh
+  with `displayedBodyIDs` as of when tessellation *finished*, and picks read
+  `evaluatedShapes`, which updates a frame or more before the mesh does. A
+  tessellation failure also shifted every later body onto the wrong node.
+- **Overlay lines blanked picks:** grid, axes, sketch strokes, dimensions and
+  measurement lines wrote id 0 into the pick buffer, so a tap on any of them
+  where they crossed in front of a face picked nothing and cleared the
+  selection.
+- **Undo with a sketch open** could remove the body the sketch sat on (the
+  sketch then extruded into a `.missingNode` failure) or the feature being
+  re-edited.
+- **Tiny entities:** tap-vs-stroke was a fixed 1mm -- a couple of points when
+  zoomed out -- so an unsteady tap with a draw tool armed committed a
+  near-invisible line or circle.
+- Checked, not a bug: B-Rep edges are 2pt in the pick buffer, so they don't
+  crowd small faces (if anything they're hard to hit -- a U-phase concern).
+
+### Changed
+- Face picks resolve to whichever drawn body owns the face (tip or staged),
+  against the exact shape that was tessellated (`BodyRange.shape`).
+  `pickableEdgeIndexLimit`/`pickableFaceIndexLimit` are gone; the tip's edge
+  range comes from `bodyRanges`.
+- Join/Cut on a staged body's face combine with *that* body: the boolean takes
+  its place in the staged list, the body and the new extrusion move to
+  `consumedBodies` (the same split `nodesOffTheChain` reproduces on reload).
+- Extrude arrow: any other canvas tap or starting a sketch deselects it; a tap
+  on the arrow that doesn't drag goes through to the canvas under it (new
+  `SketchPlaneUnprojector.tap`); standoff 30 -> 50pt; drag starts after 4pt.
+- `CadKernel.DimensionLayout` (new, 7 tests): dimensions sized in screen
+  points via the sketch-plane scale. Fits -> inline as before (a radius label
+  now sits mid-radius); doesn't fit -> arrows outside pointing in, label beside
+  a short line (away from the sketch's centroid) or past a small circle on a
+  leader. Replaces `dimensionLabels`/`dimensionLines`/`appendPointDimensions`
+  in `AppModel` with one `dimensionAnnotations`. The scale is now reported on
+  camera gestures and when a sketch opens, and a >10% change re-lays out.
+- Dimension labels don't take touches while a draw tool is armed.
+- Canvas tap recognizer disabled while a draw tool is armed.
+- Overlay lines draw through a pipeline with the pick attachment masked off.
+- Undo/redo with a sketch open: closes it (with a message) if its body is gone;
+  a re-edit whose feature is gone carries on as a plain profile.
+- Tap-vs-stroke is ~8pt on screen (never under 1mm).
+- `Mesh`/`EdgePolylines` are `Sendable` (value types; needed to hand body
+  ranges across the tessellation task boundary under Swift 6).
+- `-freshDocument` launch argument skips the autosave (used by UI tests).
+
+### Verified / not
+- `UITests/FaceSketchTests` (5) and `DimensionLabelTests` (1) on the iPhone 17
+  Pro simulator (iOS 26.5), plus the existing `PanelTests` -- 8/8: sketch on a
+  staged extrusion's top; arrow tap reaches the canvas; new top selectable
+  with the arrow up; Join on a staged body joins that body; undo removing the
+  sketched-on body closes the sketch; small-circle label clear of the circle.
+  `swift test`: 125/125.
+- Not covered by a test: the overlay pick-buffer fix (hard to aim a synthetic
+  tap at a grid line), re-layout on pinch. Not yet confirmed on device.
+- The undo test has to scroll the rail to reach Undo -- it's off screen on a
+  phone, which U2's top bar fixes.
+
 ## [Unreleased] — Phase 6k: Segmented controls that work
 
 Adam, after deploying 6h-6j: "I can drag the bubble but it always snaps back to

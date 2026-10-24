@@ -105,9 +105,13 @@ struct ContentView: View {
                 // `MetalView` and never receives a raw touch at all).
                 ForEach(labelOverlay.labels) { label in
                     SketchDimensionLabelButton(label: label, model: model, unprojector: unprojector)
+                        // ROADMAP.md Phase 6l: with a draw tool armed, a
+                        // stroke that starts on a label must draw, not
+                        // select the label's entity.
+                        .allowsHitTesting(model.toolMode == .none)
                 }
 
-                ExtrudeHandleLayer(overlay: handleOverlay, model: model)
+                ExtrudeHandleLayer(overlay: handleOverlay, model: model, unprojector: unprojector)
                 MoveHandleLayer(overlay: moveOverlay, model: model)
                 MeasureLabelLayer(overlay: measureOverlay, model: model)
             }
@@ -1077,10 +1081,11 @@ private final class ExtrudeHandleOverlay: ObservableObject {
 private struct ExtrudeHandleLayer: View {
     @ObservedObject var overlay: ExtrudeHandleOverlay
     let model: AppModel
+    let unprojector: SketchPlaneUnprojector
 
     var body: some View {
         if let handle = overlay.handle, model.selectedExtrude != nil {
-            ExtrudeHandleView(handle: handle, model: model)
+            ExtrudeHandleView(handle: handle, model: model, unprojector: unprojector)
         }
     }
 }
@@ -1090,9 +1095,15 @@ private struct ExtrudeHandleLayer: View {
 /// the arrow's own on-screen scale, frozen at the start of the drag so the
 /// arrow moving under the finger can't feed back into the conversion (the
 /// bug that made the dimension-label drag run away in Phase 5h).
+///
+/// A tap that doesn't drag goes through to the canvas under the arrow
+/// (ROADMAP.md Phase 6l). The arrow sits on or beside the end face it
+/// drives -- looking down the extrusion axis, squarely on top of it -- and
+/// that's the face you'd tap next to sketch on it.
 private struct ExtrudeHandleView: View {
     let handle: Renderer.ProjectedHandle
     let model: AppModel
+    let unprojector: SketchPlaneUnprojector
 
     private struct DragStart {
         let distance: Double
@@ -1103,8 +1114,11 @@ private struct ExtrudeHandleView: View {
     @State private var dragStart: DragStart?
     @State private var editingDistance = false
 
-    /// How far past the end face the arrow sits, so it isn't on the geometry.
-    private static let standoff: CGFloat = 30
+    /// How far past the end face's centre the arrow sits -- far enough that
+    /// the 44pt circle clears the centre itself (it used to start 8pt from it).
+    private static let standoff: CGFloat = 50
+    /// How far the finger must travel before this stops being a tap.
+    private static let dragThreshold: CGFloat = 4
 
     var body: some View {
         let angle = Angle(radians: Double(atan2(handle.screenDirection.dy, handle.screenDirection.dx)) + .pi / 2)
@@ -1120,6 +1134,7 @@ private struct ExtrudeHandleView: View {
                 .rotationEffect(angle)
         }
         .frame(width: 44, height: 44)
+        .accessibilityIdentifier("extrudeArrow")
         .overlay(Circle().strokeBorder(.white.opacity(dragStart == nil ? 0.6 : 1), lineWidth: dragStart == nil ? 1 : 3))
         .shadow(radius: 3)
         .overlay(alignment: .bottom) {
@@ -1144,7 +1159,8 @@ private struct ExtrudeHandleView: View {
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { value in
                     if dragStart == nil {
-                        guard let step = model.selectedExtrude, case .extrude(_, _, let distance, let direction) = step.operation else { return }
+                        guard hypot(value.translation.width, value.translation.height) > Self.dragThreshold,
+                              let step = model.selectedExtrude, case .extrude(_, _, let distance, let direction) = step.operation else { return }
                         dragStart = DragStart(
                             distance: distance, direction: handle.screenDirection,
                             pointsPerMM: max(handle.pointsPerMM, 0.2), symmetric: direction == .symmetric)
@@ -1157,7 +1173,10 @@ private struct ExtrudeHandleView: View {
                     model.updateExtrudeHandleDrag(distance: ((start.distance + mm) * 10).rounded() / 10)
                 }
                 .onEnded { _ in
-                    guard dragStart != nil else { return }
+                    guard dragStart != nil else {
+                        unprojector.tap?(position) // never moved: a tap on what's underneath
+                        return
+                    }
                     model.endExtrudeHandleDrag()
                     dragStart = nil
                 }

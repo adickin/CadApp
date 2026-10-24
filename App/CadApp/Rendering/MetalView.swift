@@ -128,6 +128,7 @@ struct MetalView: UIViewRepresentable {
             target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tap.numberOfTapsRequired = 1
         view.addGestureRecognizer(tap)
+        context.coordinator.tapRecognizer = tap
 
         // Pencil (and pointer) hover -- iPadOS only, silently does nothing
         // on hardware/OS combinations without it. Renderer.setHighlight
@@ -152,9 +153,22 @@ struct MetalView: UIViewRepresentable {
         unprojector.unproject = { [weak coordinator = context.coordinator] location in
             coordinator?.unprojectToSketchPlane(at: location)
         }
+        unprojector.tap = { [weak coordinator = context.coordinator] location in
+            coordinator?.tap(at: location)
+        }
         context.coordinator.onPick = onPick
         context.coordinator.renderer?.onDistanceChanged = onCameraDistanceChanged
         context.coordinator.toolMode = toolMode
+        if context.coordinator.sketchDatum != sketchDatum, sketchDatum != nil {
+            let view = uiView
+            // A newly opened sketch needs its scale before the first touch --
+            // its dimensions are laid out from it (ROADMAP.md Phase 6l).
+            // Deferred: reporting publishes model changes, not allowed
+            // mid-view-update.
+            DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+                coordinator?.reportScale(in: view)
+            }
+        }
         context.coordinator.sketchDatum = sketchDatum
         context.coordinator.activeSketchPointPositions = activeSketchPointPositions
         context.coordinator.activeDimensionLinePositions = activeDimensionLinePositions
@@ -181,6 +195,13 @@ struct MetalView: UIViewRepresentable {
         let toolActive = toolMode != .none
         context.coordinator.orbitRecognizer?.isEnabled = !toolActive
         context.coordinator.rotationRecognizer?.isEnabled = toolActive
+        // ROADMAP.md Phase 6l: with a draw tool armed the raw-touch stream
+        // already reads a short touch as a tap (`sketchTouchEnded`'s
+        // tap-vs-drag threshold), and a recognized tap cancels touches in the
+        // view -- it was cancelling strokes outright (seen under XCUITest's
+        // press-then-drag: the stroke began, then `touchesCancelled` with
+        // this recognizer in state `.ended`).
+        context.coordinator.tapRecognizer?.isEnabled = !toolActive
 
         // Always push an update, even when `mesh`/`edges` is nil -- ROADMAP.md
         // Phase 5 bug: `Renderer.update(mesh:)`/`update(edges:)` already
@@ -207,6 +228,7 @@ struct MetalView: UIViewRepresentable {
         weak var view: MTKView?
         var orbitRecognizer: UIPanGestureRecognizer?
         var rotationRecognizer: UIRotationGestureRecognizer?
+        var tapRecognizer: UITapGestureRecognizer?
 
         var onPick: ((PickResult?) -> Void)?
         var toolMode: ToolMode = .none
@@ -262,7 +284,7 @@ struct MetalView: UIViewRepresentable {
                 deltaElevation: Float(translation.y) * 0.01
             )
             gesture.setTranslation(.zero, in: view)
-            view.setNeedsDisplay()
+            cameraMoved(view)
         }
 
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -271,23 +293,39 @@ struct MetalView: UIViewRepresentable {
             let scale = (renderer?.camera.distance ?? 150) * 0.002
             renderer?.camera.pan(deltaX: Float(-translation.x) * scale, deltaY: Float(translation.y) * scale)
             gesture.setTranslation(.zero, in: view)
-            view.setNeedsDisplay()
+            cameraMoved(view)
         }
 
         @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
             renderer?.camera.zoom(factor: Float(gesture.scale))
             gesture.scale = 1
-            gesture.view?.setNeedsDisplay()
+            if let view = gesture.view { cameraMoved(view) }
         }
 
         @objc func handleRotation(_ gesture: UIRotationGestureRecognizer) {
             renderer?.camera.orbit(deltaAzimuth: Float(gesture.rotation), deltaElevation: 0)
             gesture.rotation = 0
-            gesture.view?.setNeedsDisplay()
+            if let view = gesture.view { cameraMoved(view) }
+        }
+
+        /// While sketching, the sketch-plane scale changes with the camera,
+        /// and dimension annotations are sized from it (ROADMAP.md Phase 6l).
+        private func cameraMoved(_ view: UIView) {
+            if sketchDatum != nil, let view = view as? MTKView { reportScale(in: view) }
+            view.setNeedsDisplay()
         }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view, let renderer else { return }
+            guard let view = gesture.view else { return }
+            tap(at: gesture.location(in: view))
+        }
+
+        /// Everything a tap on the canvas does, at a view-coordinate point --
+        /// also reached via `SketchPlaneUnprojector.tap` from SwiftUI overlays
+        /// that sit on top of the canvas and would otherwise swallow it
+        /// (ROADMAP.md Phase 6l: the extrude arrow).
+        func tap(at location: CGPoint) {
+            guard let view, let renderer else { return }
 
             // ROADMAP.md Phase 6a: while a sketch is open in Select mode,
             // a tap also means "select the region I tapped inside" (or
@@ -295,13 +333,12 @@ struct MetalView: UIViewRepresentable {
             // reaches the App layer in Select mode -- the raw-touch stream
             // claims a touch there only when it lands on a grabbable point
             // or dimension -- so region selection has to hang off it.
-            if toolMode == .none, sketchDatum != nil, let metalView = self.view,
-               let local = sketchPoint(at: gesture.location(in: metalView), in: metalView) {
-                reportScale(in: metalView)
+            if toolMode == .none, sketchDatum != nil, let local = sketchPoint(at: location, in: view) {
+                reportScale(in: view)
                 onSketchTapped?(local)
             }
 
-            let pick = renderer.pick(at: gesture.location(in: view), viewSize: view.bounds.size)
+            let pick = renderer.pick(at: location, viewSize: view.bounds.size)
             selected = pick
             renderer.highlight = pick
             onPick?(pick)
@@ -362,7 +399,7 @@ struct MetalView: UIViewRepresentable {
             return scale > 0 ? scale : nil
         }
 
-        private func reportScale(in view: MTKView) {
+        fileprivate func reportScale(in view: MTKView) {
             if let scale = planeUnitsPerPoint(in: view) { onSketchScaleChanged?(scale) }
         }
 
@@ -543,4 +580,7 @@ final class SketchPlaneUnprojector {
     /// `nil` only before the first `updateUIView` -- i.e. before the Metal
     /// view exists at all, when there's nothing on screen to drag anyway.
     var unproject: ((CGPoint) -> Point2?)?
+    /// A tap on the canvas at a view-coordinate point, as if it had landed
+    /// on the canvas itself (ROADMAP.md Phase 6l).
+    var tap: ((CGPoint) -> Void)?
 }

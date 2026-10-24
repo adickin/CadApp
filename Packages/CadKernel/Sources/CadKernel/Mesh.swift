@@ -3,7 +3,7 @@ import COCCTBridge
 /// Flat triangle mesh for the Metal renderer. `faceIds[i]` is the face
 /// index (cad-app-design.md SS6.2's ID-buffer picking) that vertex `i`
 /// belongs to -- one entry per vertex, parallel to `vertices`.
-public struct Mesh {
+public struct Mesh: Sendable {
     public let vertices: [Float]   // xyz, 3 floats per vertex
     public let indices: [UInt32]   // 3 indices per triangle
     public let faceIds: [UInt32]   // one per vertex, parallel to `vertices`
@@ -48,8 +48,8 @@ public struct Mesh {
 /// shape; `edgeIndex` is the same enumeration every other edge-indexed
 /// `Shape` API uses (`classifyEdgeConvexity`, `filleted(edges:)`, etc.), so
 /// an edge picked off screen is already a valid `EdgeFilter`/fillet input.
-public struct EdgePolylines {
-    public struct Polyline {
+public struct EdgePolylines: Sendable {
+    public struct Polyline: Sendable {
         public let points: [Float]   // xyz, tightly packed
         public let edgeIndex: Int
 

@@ -1653,47 +1653,40 @@ From Adam's first real-use notes.
   haven't been checked and none are used yet.
 - [ ] Extrude-arrow drag and the Move arrows aren't UI-tested.
 
-## Phase 6l — Bug pass — STATUS: planned
+## Phase 6l — Bug pass — STATUS: fixed and UI-tested on simulator, on-device confirmation pending
 
 From Adam (2026-10-24): "if I extrude a face I can't select an extruded face
 and then draw on top of it", and "if I draw a small circle the UI radius
-overlaps the entire thing". Causes below are from reading the code, not yet
-reproduced -- each fix starts with a failing test (`CadKernel` or
-`CadAppUITests`) that proves the cause.
+overlaps the entire thing". Details in CHANGELOG.md.
 
-1. [ ] **Can't sketch on an extruded face -- two suspected causes.**
-   - Extrude Result defaults to New Body, so with a body already present every
-     extrude is *staged*; `selectFace` (`AppModel.swift`) refuses any face above
-     `pickableFaceIndexLimit` ("belongs to a staged body"). Fix: resolve a
-     picked face to whichever drawn body owns it (`bodyRanges` already maps
-     merged face IDs to nodes), offset to that body's local face index, and
-     seat the `FaceRef` on that node. `refreshFaceSelection` gets the same
-     treatment (it also only handles the tip).
-   - Every extrude auto-selects itself, and the 44pt arrow + distance pill sits
-     30pt off the new end face -- looking down the axis it lands on the face's
-     centre and eats the tap. Fix: deselect the extrusion on any viewport tap
-     elsewhere or on starting a sketch, and keep the arrow outside the face's
-     projected outline when the axis is near-parallel to the view.
-   - UI test: box → sketch on its top → extrude → tap the new top → sketch
-     starts there.
-2. [ ] **Dimension annotations sized in screen space.** Radius label is
-   centred on the circle's edge and arrows/ticks are fixed mm
-   (`arrowLength` 2.5, `dimensionTickHalfLength` 2.0), so a small circle is
-   buried. Use `sketchPlaneUnitsPerPoint` to size arrows/ticks in points (capped
-   to a fraction of the entity); when the circle's projected radius is too
-   small for the label, place it outside on a 45° leader with the arrow
-   pointing in. Same for short lines. Circle labels become draggable like line
-   labels.
-3. [ ] **Labels swallow touches while a draw tool is armed** (`DragGesture
-   (minimumDistance: 0)` on the label pill) -- a stroke starting on a label
-   selects instead of drawing. Labels pass touches through unless in Select.
-4. [ ] **Degenerate entities from taps:** line/circle/rect accept anything
-   over 1e-6 mm. Minimum size in screen points (via the same plane scale).
-5. [ ] Verify, fix if reproduced: a face tap between `runEvaluation` landing
-   and `retessellate` landing resolves an old-mesh face index against the new
-   shape; undo/redo while a sketch is open can remove that sketch's own
-   extrude under `editingSketchID`; edges in the ID pass crowding out small
-   faces.
+1. [x] **Sketch on an extruded face.** Reproduced by UI test: the extrusion
+   was staged (New Body default) and face picks only took the tip's faces.
+   Picks now resolve to whichever drawn body owns the face, against the exact
+   shape tessellated; Join/Cut on a staged body's face combine with that body.
+   The extrude arrow no longer blocks the face: any canvas tap or starting a
+   sketch puts it away, and a non-drag tap on it goes through to the canvas.
+2. [x] **Dimensions sized in screen space** (`CadKernel.DimensionLayout`):
+   small circles/short lines get arrows outside and the label moved clear;
+   re-laid out on zoom.
+3. [x] Labels pass touches through while a draw tool is armed.
+4. [x] Tap-vs-stroke ~8pt on screen, so taps don't commit tiny entities.
+5. [x] Picks used the newer shape against the older mesh -- fixed with (1).
+   Undo/redo with a sketch open now closes it if its body is gone. Edges do
+   *not* crowd small faces (2pt in the pick buffer). **Found on the way:**
+   grid/axis/sketch/dimension lines blanked the pick buffer where they crossed
+   a face (now masked off), and the canvas tap recognizer cancelled strokes
+   that paused before moving (now off while drawing).
+
+**Still genuinely open:**
+
+- [ ] Nothing here confirmed on device. The tap-recognizer stroke cancel was
+  only seen with XCUITest's synthetic drag.
+- [ ] Not test-covered: the pick-buffer overlay fix, re-layout on pinch.
+- [ ] Undo is off screen at the bottom of the rail on a phone (the UI test has
+  to scroll to it) -- U2's top bar.
+- [ ] The tap-through sends the arrow's *centre* to the canvas, not the exact
+  touch point (within 22pt) -- fine for picking a face, imprecise for an edge.
+- [ ] The label-fits check uses an estimated pill width (6.5pt/char + 14).
 
 ---
 
