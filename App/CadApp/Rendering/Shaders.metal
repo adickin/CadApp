@@ -23,6 +23,31 @@ struct Uniforms {
 // "picking is a single texel read") -- must match Renderer.edgeIdFlag.
 constant uint kEdgeIdFlag = 0x80000000u;
 
+// ROADMAP.md Phase U1: what's selected, packed by Renderer.selectionWords --
+// [0] face-range count, [1] edge-range count, then kMaxSelectionRanges
+// (lo, hi) face-id pairs, then as many edge-index pairs. Half-open ranges,
+// unencoded ids (a whole body is its face range, one face a range of one).
+constant uint kMaxSelectionRanges = 32;
+
+static bool inRanges(constant uint* sel, uint count, uint offset, uint id) {
+    for (uint i = 0; i < count && i < kMaxSelectionRanges; ++i) {
+        uint lo = sel[offset + 2 * i];
+        uint hi = sel[offset + 2 * i + 1];
+        if (id >= lo && id < hi) return true;
+    }
+    return false;
+}
+
+static bool faceSelected(constant uint* sel, uint faceId) {
+    return inRanges(sel, sel[0], 2, faceId);
+}
+
+static bool edgeSelected(constant uint* sel, uint edgeIndex) {
+    return inRanges(sel, sel[1], 2 + 2 * kMaxSelectionRanges, edgeIndex);
+}
+
+constant float3 kSelectionColor = float3(0.25, 0.6, 1.0);
+
 // ---- Faces -----------------------------------------------------------
 
 struct FaceVertexIn {
@@ -68,7 +93,8 @@ vertex FaceVertexOut vertex_main(FaceVertexIn in [[stage_in]],
 // same readability win, far less machinery. Worth revisiting only if manual
 // testing shows the rim reads as "shading," not "outline."
 fragment FaceFragmentOut fragment_main(FaceVertexOut in [[stage_in]],
-                                        constant Uniforms& uniforms [[buffer(1)]]) {
+                                        constant Uniforms& uniforms [[buffer(1)]],
+                                        constant uint* selection [[buffer(2)]]) {
     float3 dx = dfdx(in.worldPosition);
     float3 dy = dfdy(in.worldPosition);
     float3 normal = normalize(cross(dx, dy));
@@ -80,8 +106,11 @@ fragment FaceFragmentOut fragment_main(FaceVertexOut in [[stage_in]],
     float3 baseColor = float3(0.72, 0.74, 0.78);
 
     uint encodedId = in.faceId + 1;
+    if (faceSelected(selection, in.faceId)) {
+        baseColor = mix(baseColor, kSelectionColor, 0.55);
+    }
     if (uniforms.highlightId == encodedId) {
-        baseColor = mix(baseColor, float3(1.0, 0.65, 0.15), 0.55);
+        baseColor = mix(baseColor, float3(1.0, 0.65, 0.15), 0.45);
     }
 
     float3 viewDir = normalize(uniforms.eye.xyz - in.worldPosition);
@@ -155,7 +184,8 @@ vertex EdgeVertexOut vertex_edge(EdgeVertexIn in [[stage_in]],
 }
 
 fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
-                                        constant Uniforms& uniforms [[buffer(1)]]) {
+                                        constant Uniforms& uniforms [[buffer(1)]],
+                                        constant uint* selection [[buffer(2)]]) {
     // Sketch strokes (ROADMAP.md Phase 4): a distinct blue tint, and never
     // written to the ID-buffer picking space (id 0 = background) -- sketch
     // entities aren't pickable through the B-Rep face/edge picking path in
@@ -240,7 +270,9 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
 
     uint encodedId = kEdgeIdFlag | (in.edgeId + 1);
     bool highlighted = (uniforms.highlightId == encodedId);
-    float3 color = highlighted ? float3(1.0, 0.65, 0.15) : float3(0.05, 0.05, 0.06);
+    float3 color = highlighted ? float3(1.0, 0.65, 0.15)
+                 : edgeSelected(selection, in.edgeId) ? kSelectionColor
+                                                      : float3(0.05, 0.05, 0.06);
 
     EdgeFragmentOut out;
     out.color = float4(color, 1.0);

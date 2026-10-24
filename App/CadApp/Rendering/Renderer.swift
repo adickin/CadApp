@@ -166,7 +166,30 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var idTextureReady = false
 
     var camera = Camera()
+    /// Hover preview (SS7.3), drawn over the selection.
     var highlight: PickResult?
+    /// What's selected (ROADMAP.md Phase U1), drawn in the selection colour.
+    var selectionHighlight = SelectionHighlight()
+
+    /// `selectionHighlight` packed the way `Shaders.metal` reads it: two
+    /// counts, then `maxSelectionRanges` face-id pairs, then as many
+    /// edge-index pairs. Past the cap a selection simply stops showing more.
+    private static let maxSelectionRanges = 32
+    private var selectionWords: [UInt32] {
+        var words = [UInt32](repeating: 0, count: 2 + 4 * Self.maxSelectionRanges)
+        let faces = selectionHighlight.faceRanges.prefix(Self.maxSelectionRanges)
+        let edges = selectionHighlight.edgeRanges.prefix(Self.maxSelectionRanges)
+        words[0] = UInt32(faces.count)
+        words[1] = UInt32(edges.count)
+        for (i, r) in faces.enumerated() {
+            words[2 + 2 * i] = UInt32(r.lowerBound); words[3 + 2 * i] = UInt32(r.upperBound)
+        }
+        let edgeBase = 2 + 2 * Self.maxSelectionRanges
+        for (i, r) in edges.enumerated() {
+            words[edgeBase + 2 * i] = UInt32(r.lowerBound); words[edgeBase + 1 + 2 * i] = UInt32(r.upperBound)
+        }
+        return words
+    }
 
     /// Screen position for every currently-visible sketch dimension label
     /// (ROADMAP.md Phase 5b) -- set by `MetalView` from `AppModel`'s
@@ -503,17 +526,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         snapHighlightIndexCount = indices.count
     }
 
-    /// The boundary of the sketch region currently selected for extrude
-    /// (ROADMAP.md Phase 6a) -- one closed world-space polyline (or empty),
-    /// so this is the exact same wide-line quad-expansion as
-    /// `update(sketchSnapHighlight:)`, just drawn in its own color.
-    func update(sketchSelectedRegion: [SIMD3<Float>]) {
+    /// Everything selected in the sketch (ROADMAP.md Phase 6a's one region,
+    /// a list since U1): world-space polylines drawn with the same wide-line
+    /// quad-expansion as `update(sketchSnapHighlight:)`, in their own colour.
+    func update(sketchSelection: [[SIMD3<Float>]]) {
         var verts = [EdgeVertex]()
         var indices = [UInt32]()
-        if sketchSelectedRegion.count >= 2 {
-            for i in 0..<(sketchSelectedRegion.count - 1) {
-                let p0 = sketchSelectedRegion[i]
-                let p1 = sketchSelectedRegion[i + 1]
+        for polyline in sketchSelection where polyline.count >= 2 {
+            for i in 0..<(polyline.count - 1) {
+                let p0 = polyline[i]
+                let p1 = polyline[i + 1]
                 let base = UInt32(verts.count)
                 verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: 0))
                 verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: 0))
@@ -736,6 +758,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         )
 
         encoder.setDepthStencilState(depthState)
+        // Read by every fragment shader that colours B-Rep faces and edges;
+        // bound once, since bindings outlive draws within an encoder.
+        var selection = selectionWords
+        encoder.setFragmentBytes(&selection, length: selection.count * MemoryLayout<UInt32>.stride, index: 2)
 
         if let vertexBuffer, let indexBuffer, indexCount > 0 {
             encoder.setRenderPipelineState(facePipelineState)

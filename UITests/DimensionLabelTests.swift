@@ -21,7 +21,10 @@ final class DimensionLabelTests: XCTestCase {
         let radius: CGFloat = 14
         at(cx, cy).press(forDuration: 0.3, thenDragTo: at(cx + radius, cy)); sleep(1)
 
-        let label = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'R'")).firstMatch
+        // Labels are buttons (tap to select). Until U1 this queried static
+        // texts beginning with "R" -- which matched the rail's "Revolve"
+        // label, so the assertions below never looked at the radius label.
+        let label = app.buttons.matching(NSPredicate(format: "label MATCHES 'R[0-9.]+'")).firstMatch
         XCTAssertTrue(label.exists, "the circle should have a radius label")
         // The drawn circle spans at most `radius` from the centre in any
         // screen direction (foreshortening only shrinks it).

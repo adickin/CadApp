@@ -1,0 +1,381 @@
+import Foundation
+import simd
+import CadKernel
+
+/// What to draw as selected, in the merged mesh's numbering: face-id ranges
+/// (a whole body is its face range, a face a range of one) and edge-index
+/// ranges. `Renderer.selectionHighlight` packs it for the shaders.
+struct SelectionHighlight: Equatable {
+    var faceRanges: [Range<Int>] = []
+    var edgeRanges: [Range<Int>] = []
+}
+
+/// A tap on the canvas, as `MetalView` reports it: what the pick buffer had
+/// under it, where it lands on the open sketch's plane (if one is open), and
+/// what the input preset says the tap means.
+struct CanvasTap {
+    let pick: PickResult?
+    let sketchPoint: Point2?
+    let intent: InputIntent
+}
+
+/// ROADMAP.md Phase U1: selection, tools and input intents.
+extension AppModel {
+    static var storedPresetSetting: InputPresetSetting {
+        UserDefaults.standard.string(forKey: "inputPreset").flatMap(InputPresetSetting.init(rawValue:)) ?? .automatic
+    }
+
+    static var storedToolUsage: [ToolID: Int] {
+        let raw = UserDefaults.standard.dictionary(forKey: "toolUsage") as? [String: Int] ?? [:]
+        var usage: [ToolID: Int] = [:]
+        for (key, count) in raw { if let id = ToolID(rawValue: key) { usage[id] = count } }
+        return usage
+    }
+
+    /// The first Pencil touch flips the automatic preset to Touch + Pen.
+    func notePencilSeen() {
+        guard !pencilSeen else { return }
+        pencilSeen = true
+        UserDefaults.standard.set(true, forKey: "pencilSeen")
+    }
+
+    // MARK: - Tools
+
+    var activeTool: ToolID? { interaction.activeTool }
+    var moveToolActive: Bool { activeTool == .move }
+    var measureToolActive: Bool { activeTool == .measure }
+    /// Sketch tool with nothing chosen to draw on yet: the surface chooser.
+    var isChoosingSurface: Bool { activeTool == .sketch }
+    var toolContext: ToolContext { activeSketchIsPresent ? .sketch : .model }
+
+    /// Whether `tool` can act on the current selection -- what ghosts a rail
+    /// button. Modal model tools that start from nothing (Box, Measure,
+    /// Sketch) are always available outside a sketch.
+    func canInvoke(_ tool: ToolID) -> Bool {
+        let spec = ToolRegistry.spec(tool)
+        guard spec.context == toolContext else { return false }
+        if spec.accepts(selection) { return true }
+        if spec.accepts.contains(.nothing) { return spec.isModal || selection.isEmpty }
+        // A modal tool can also be started first and fed a selection after.
+        switch tool {
+        case .move, .fillet, .chamfer: return !bodies.isEmpty
+        default: return false
+        }
+    }
+
+    /// Ranked tools for the current selection (U3's Smart menu reads this).
+    var suggestedTools: (shown: [ToolSpec], more: [ToolSpec]) {
+        ToolRegistry.smartMenu(for: selection, context: toolContext, usage: toolUsage)
+    }
+
+    /// Runs a tool: a modal one becomes the active tool (its panel shows,
+    /// taps feed it); an immediate one acts on the selection now.
+    func invoke(_ tool: ToolID) {
+        recordUsage(of: tool)
+        if ToolRegistry.spec(tool).context == .sketch {
+            invokeSketchTool(tool)
+            return
+        }
+        guard !activeSketchIsPresent else { return }
+        if selectedExtrudeID != nil { selectExtrude(nil) }
+        switch tool {
+        case .union: combineSelectedBodies(.union)
+        case .subtract: combineSelectedBodies(.subtract)
+        case .intersect: combineSelectedBodies(.intersect)
+        case .selectBody:
+            for item in selection.items where item.kind == .face || item.kind == .edge { selection.promote(item) }
+        case .hide:
+            for body in selectedWholeBodies { doc.setHidden(true, ofBody: body.base) }
+            selection.clear()
+            reevaluate()
+        case .delete:
+            for body in selectedWholeBodies { doc.deleteBody(head: body.head) }
+            selection.clear()
+            reevaluate()
+        case .sketch:
+            if activeTool == .sketch {
+                cancelChoosingSurface()
+            } else {
+                startSketchFlow()
+            }
+        case .move:
+            interaction.send(.invoke(.move))
+            // Move acts on a body: a face or edge stands for the body it's on.
+            if moveToolActive, selection.bodies.count == 1, selection.wholeBodies.isEmpty {
+                selection.set([.body(selection.bodies[0])])
+            }
+        case .measure:
+            interaction.send(.invoke(.measure))
+            if measureToolActive { measureSelectionIfComplete() }
+        default:
+            interaction.send(.invoke(tool))
+        }
+    }
+
+    /// Ends the active modal tool (its panel's Done / Cancel).
+    func endTool() {
+        if measureToolActive { measureMessage = nil }
+        interaction.send(.endTool)
+    }
+
+    private func recordUsage(of tool: ToolID) {
+        toolUsage[tool, default: 0] += 1
+        UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: toolUsage.map { ($0.key.rawValue, $0.value) }),
+                                  forKey: "toolUsage")
+    }
+
+    private var selectedWholeBodies: [BodySummary] {
+        selection.wholeBodies.compactMap { base in bodies.first { $0.base == base } }
+    }
+
+    /// The first selected body is the target; each further one is merged in
+    /// (or cut away) in selection order.
+    private func combineSelectedBodies(_ op: BooleanOp) {
+        let chosen = selectedWholeBodies
+        guard let target = chosen.first, chosen.count >= 2 else { return }
+        var head = target.head
+        for tool in chosen.dropFirst() {
+            if let combined = doc.combine(op, target: head, tool: tool.head) { head = combined }
+        }
+        selection.set([.body(target.base)])
+        reevaluate()
+    }
+
+    // MARK: - Taps
+
+    /// A tap on the canvas (or a tap passed through a handle, Phase 6l).
+    func handleTap(_ tap: CanvasTap) {
+        if activeSketchIsPresent {
+            if tap.intent == .select, let point = tap.sketchPoint { sketchTapped(point) }
+            return
+        }
+        // ROADMAP.md Phase 6l: tapping anywhere else puts the extrude arrow
+        // away -- it used to stay up until "Done", sitting on the face you'd
+        // want to tap next.
+        if selectedExtrudeID != nil { selectExtrude(nil) }
+        guard let pick = tap.pick, let item = selectionItem(for: pick) else {
+            if tap.intent == .select { selection.clear() }
+            return
+        }
+        switch tap.intent {
+        case .selectUpward, .lookAt:
+            // U1: a finger double-tap selects upward too. U4 turns a finger
+            // double-tap on a *flat* face into "look at it and sketch".
+            selection.promote(item)
+        case .select:
+            selectFromTap(item)
+        default:
+            break
+        }
+    }
+
+    private func selectFromTap(_ item: SelectionItem) {
+        switch activeTool {
+        case .move?:
+            // Move acts on whole bodies.
+            if let body = item.body { selection.set([.body(body)]) }
+        case .sketch?:
+            // Choosing where to draw: one face at a time.
+            selection.set([item])
+        case .measure?:
+            measureTap(item)
+        case .fillet?, .chamfer?:
+            // A fillet is one step on one body: an edge of another body
+            // starts over there.
+            if let body = item.body, selection.bodies.contains(where: { $0 != body }) {
+                selection.set([item])
+            } else {
+                selection.tap(item)
+            }
+        default:
+            selection.tap(item)
+        }
+    }
+
+    /// The selection item a pick names: a face by its centroid (and normal,
+    /// when flat), an edge by its midpoint, both on the body that owns them.
+    func selectionItem(for pick: PickResult) -> SelectionItem? {
+        switch pick {
+        case .face(let index):
+            guard let range = bodyRanges.first(where: { $0.faces.contains(index) }),
+                  let body = bodies.first(where: { $0.head == range.nodeID }) else { return nil }
+            let local = index - range.faces.lowerBound
+            if let plane = try? range.shape.planarFace(at: local) {
+                return .face(body: body.base, point: plane.origin, normal: plane.normal)
+            }
+            guard let centroid = try? range.shape.faceCentroid(at: local) else { return nil }
+            return .face(body: body.base, point: centroid, normal: nil)
+        case .edge(let index):
+            guard let range = bodyRanges.first(where: { $0.edges.contains(index) }),
+                  let body = bodies.first(where: { $0.head == range.nodeID }),
+                  let polyline = edges?.polylines.first(where: { $0.edgeIndex == index }) else { return nil }
+            return .edge(body: body.base, point: Self.midpoint(of: polyline))
+        }
+    }
+
+    /// Selects a body from a list (Features tab now, U2's Outliner later).
+    func toggleBodySelection(_ body: BodySummary) {
+        guard !activeSketchIsPresent else { return }
+        selection.tap(.body(body.base))
+    }
+
+    func isSelected(_ body: BodySummary) -> Bool { selection.wholeBodies.contains(body.base) }
+
+    // MARK: - Reading the selection
+
+    /// The one body the selection is about (selected whole, or through its
+    /// faces/edges); with nothing selected and a single body, that one.
+    var activeBody: BodySummary? {
+        let touched = selection.bodies
+        if touched.count == 1 { return bodies.first { $0.base == touched[0] } }
+        return touched.isEmpty && bodies.count == 1 ? bodies.first : nil
+    }
+
+    /// One line describing the selection, for the Info page.
+    var selectionLabel: String? {
+        guard !selection.isEmpty else { return nil }
+        if selection.hasSketchItems { return sketchSelectionDescription }
+        func name(_ base: NodeID) -> String { bodies.first { $0.base == base }?.name ?? "body" }
+        if selection.count == 1 {
+            switch selection.items[0] {
+            case .body(let b): return name(b)
+            case .face(let b, _, let n): return (n == nil ? "Curved face of " : "Face of ") + name(b)
+            case .edge(let b, _): return "Edge of \(name(b))"
+            case .plane: return "Plane"
+            default: return nil
+            }
+        }
+        let sig = selection.signature
+        return [(sig[.body], "body", "bodies"), (sig[.face], "face", "faces"), (sig[.edge], "edge", "edges")]
+            .filter { $0.0 > 0 }
+            .map { $0.0 == 1 ? "1 \($0.1)" : "\($0.0) \($0.2)" }
+            .joined(separator: ", ")
+    }
+
+    // MARK: - Keeping the selection current
+
+    /// After an evaluation: drop items whose body is gone, and re-find each
+    /// flat face on its body as it is now -- an edit elsewhere can move it,
+    /// and a stale centroid would seat the next sketch where the user never
+    /// pointed (the job `refreshFaceSelection` did for the single face slot).
+    func refreshModelSelection() {
+        guard selection.hasModelItems else { return }
+        var updated = selection
+        for item in selection.items {
+            guard let base = item.body else { continue }
+            guard let body = bodies.first(where: { $0.base == base }), !body.isHidden else {
+                updated.remove { $0.matches(item) }
+                continue
+            }
+            if case .face(_, let point, let normal?) = item {
+                guard let shape = evaluatedShapes[body.head],
+                      let plane = try? shape.planarFace(nearestTo: point, facing: normal) else {
+                    updated.remove { $0.matches(item) }
+                    continue
+                }
+                updated.replace(item, with: .face(body: base, point: plane.origin, normal: plane.normal))
+            }
+        }
+        if updated != selection { selection = updated }
+    }
+
+    /// Resolves the selection to merged-mesh face and edge numbers.
+    func refreshSelectionHighlight() {
+        var highlight = SelectionHighlight()
+        for item in selection.items {
+            guard let base = item.body, let body = bodies.first(where: { $0.base == base }),
+                  let range = bodyRanges.first(where: { $0.nodeID == body.head }) else { continue }
+            switch item {
+            case .body:
+                highlight.faceRanges.append(range.faces)
+                highlight.edgeRanges.append(range.edges)
+            case .face(_, let point, let normal):
+                if let local = Self.faceIndex(in: range.shape, point: point, normal: normal) {
+                    let index = range.faces.lowerBound + local
+                    highlight.faceRanges.append(index..<(index + 1))
+                }
+            case .edge(_, let point):
+                if let local = try? range.shape.nearestEdge(to: point) {
+                    let index = range.edges.lowerBound + local
+                    highlight.edgeRanges.append(index..<(index + 1))
+                }
+            default:
+                break
+            }
+        }
+        if highlight != selectionHighlight { selectionHighlight = highlight }
+    }
+
+    /// Which face of `shape` a face item names: a flat one by plane, a curved
+    /// one by nearest centroid.
+    private static func faceIndex(in shape: Shape, point: Point3, normal: Vector3?) -> Int? {
+        if let normal { return try? shape.planarFace(nearestTo: point, facing: normal).faceIndex }
+        var best: (index: Int, distance: Double)?
+        for i in 0..<shape.faceCount {
+            guard (try? shape.planarFace(at: i)) == nil, let c = try? shape.faceCentroid(at: i) else { continue }
+            let d = (c.x - point.x) * (c.x - point.x) + (c.y - point.y) * (c.y - point.y) + (c.z - point.z) * (c.z - point.z)
+            if best == nil || d < best!.distance { best = (i, d) }
+        }
+        return best?.index
+    }
+
+    /// Called by `selection`'s didSet.
+    func selectionDidChange(from old: Selection) {
+        interaction.send(.selectionChanged(isEmpty: selection.isEmpty))
+        refreshSelectionHighlight()
+        if selection.hasSketchItems || old.hasSketchItems {
+            refreshSketchSelectionOutlines()
+            if selection != old { seedDimensionValue() }
+        }
+    }
+
+    // MARK: - Measure from the selection (ROADMAP.md Phase 6j, on the U1 selection)
+
+    private func measureTap(_ item: SelectionItem) {
+        if case .face(_, _, nil) = item {
+            measureMessage = "That face is curved -- pick a flat face or an edge."
+            return
+        }
+        selection.tap(item)
+        measureSelectionIfComplete()
+        if measureMessage == nil || selection.count == 1 {
+            measureMessage = selection.isEmpty ? "Tap a flat face or an edge." : "Now tap the second face or edge."
+        }
+    }
+
+    /// Two measurable items selected: record the measurement between them.
+    func measureSelectionIfComplete() {
+        let refs = selection.items.compactMap(measureRef(for:))
+        guard refs.count == 2, selection.count == 2 else {
+            measureMessage = selection.isEmpty ? "Tap a flat face or an edge." : measureMessage
+            return
+        }
+        let m = ModelMeasurement(a: refs[0], b: refs[1])
+        doc.measurements[m.id] = m
+        selection.clear()
+        measureMessage = "Measurement added. Tap another face or edge to start the next."
+        reevaluate()
+    }
+
+    private func measureRef(for item: SelectionItem) -> MeasureRef? {
+        guard let base = item.body, let body = bodies.first(where: { $0.base == base }) else { return nil }
+        switch item {
+        case .face(_, let point, let normal?):
+            return MeasureRef(node: body.head, kind: .face, point: point, normal: normal)
+        case .edge(_, let point):
+            return MeasureRef(node: body.head, kind: .point, point: point)
+        case .body:
+            guard let box = try? evaluatedShapes[body.head]?.boundingBox() else { return nil }
+            return MeasureRef(node: body.head, kind: .point, point: Point3(
+                x: (box.min.x + box.max.x) / 2, y: (box.min.y + box.max.y) / 2, z: (box.min.z + box.max.z) / 2))
+        default:
+            return nil
+        }
+    }
+
+    /// The first pick of a measurement in progress, drawn as a small cross.
+    var measureFirst: MeasureRef? {
+        guard measureToolActive, selection.count == 1 else { return nil }
+        return measureRef(for: selection.items[0])
+    }
+}

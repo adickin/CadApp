@@ -2,15 +2,10 @@ import Foundation
 import simd
 import CadKernel
 
-/// ROADMAP.md Phase 4: which sketch/select tool (if any) is active. Drives
-/// the SS7.6 mode switch -- no active tool -> one finger orbits (unchanged
-/// Phase 1 behavior); an active tool -> one finger (or a Pencil touch,
-/// always, per SS7.1) draws, camera navigation moves to two-finger
-/// gestures. `.select` isn't its own case: tapping to pick already works
-/// whenever `toolMode == .none` (Phase 3); tapping an *entity within an
-/// active sketch* (Phase 5's dimensioning, see `selectNearestEntity`) works
-/// whenever a draw tool is active, distinguished from drawing by whether the
-/// touch moved (a tap) or dragged (a stroke).
+/// Which sketch pen (if any) is armed -- `.none` is Select. Since ROADMAP.md
+/// Phase U1 this is a view of `InteractionMachine.drawTool`, not state of its
+/// own; what a touch *does* with it is `IntentMapper`'s call (per input
+/// preset), not this enum's.
 enum ToolMode: Equatable {
     case none
     case line
@@ -130,27 +125,39 @@ final class AppModel: ObservableObject {
     /// The working document. Every structural edit mutates this and then
     /// calls `reevaluate()`, which commits it as one undo step; a drag
     /// mutates it repeatedly inside one coalescing run.
-    @Published private(set) var doc: Document
+    @Published var doc: Document
 
     /// Every live body, in display order.
     var bodies: [BodySummary] { doc.bodies }
 
-    /// The body the user last pointed at (a face, edge or Outliner row) --
-    /// what a body-wide tool (Fillet "all edges", Move) acts on until U1's
-    /// selection model makes this a proper selection. Keyed by base node, the
-    /// body's stable identity.
-    @Published var activeBodyID: NodeID?
-
-    var activeBody: BodySummary? {
-        if let activeBodyID, let body = bodies.first(where: { $0.base == activeBodyID }) { return body }
-        return bodies.count == 1 ? bodies.first : nil
+    /// ROADMAP.md Phase U1: the one selection every tool reads, and what the
+    /// user is in the middle of. See `AppModel+Selection.swift`.
+    @Published var selection = Selection() {
+        didSet { if selection != oldValue { selectionDidChange(from: oldValue) } }
     }
+    @Published var interaction = InteractionMachine()
+    /// Input preset (UI design doc SS2; ROADMAP.md deviation 1), persisted.
+    @Published var inputPresetSetting: InputPresetSetting = AppModel.storedPresetSetting {
+        didSet { UserDefaults.standard.set(inputPresetSetting.rawValue, forKey: "inputPreset") }
+    }
+    @Published var pencilSeen = UserDefaults.standard.bool(forKey: "pencilSeen")
+    @Published var twistOrbits = UserDefaults.standard.bool(forKey: "twistOrbits") {
+        didSet { UserDefaults.standard.set(twistOrbits, forKey: "twistOrbits") }
+    }
+    var inputPreset: InputPreset { inputPresetSetting.resolved(pencilSeen: pencilSeen) }
+    /// How often each tool has been used -- the registry's ranking input.
+    var toolUsage: [ToolID: Int] = AppModel.storedToolUsage
+    /// The body a datum-plane sketch's Join/Cut acts on: whatever body was
+    /// selected when the sketch opened (the sketch itself clears the selection).
+    var sketchTargetBody: NodeID?
+    /// Bodies, faces and edges drawn as selected: face-id ranges and edge ids
+    /// in the merged mesh (`Renderer.selectionHighlight`).
+    @Published var selectionHighlight = SelectionHighlight()
 
     @Published var mesh: Mesh?
     @Published var edges: EdgePolylines?
     @Published var canUndo = false
     @Published var canRedo = false
-    @Published var selectionLabel: String?
 
     /// Per-node failure messages/warnings from the last evaluation, keyed by
     /// `FeatureStep.nodeID` -- since evaluating the tip transitively
@@ -202,18 +209,36 @@ final class AppModel: ObservableObject {
     @Published var filletChamferKind: FilletChamferKind = .fillet
     @Published var filletChamferValue: Double = 3
     @Published var edgeSelectionMode: EdgeSelectionMode = .all
-    /// The 3D points (edge polyline midpoints, see `handlePick`) behind the
-    /// edges tapped while `edgeSelectionMode == .tapToSelect` -- become a
+    /// The selected edges' midpoints (see `handleTap`) -- become a
     /// `JunctionRef.selection(_:filter: .nearPoint(s)(...))` on
     /// `applyFilletOrChamfer()`, exactly the mechanism `EdgeFilter.nearPoint`'s
-    /// own doc comment describes (cad-app-design.md SS3.4). Tapping a picked
-    /// edge again drops it; every edge must be on one body (`pickedEdgeBody`).
-    @Published var pickedEdgePoints: [Point3] = []
-    @Published var pickedEdgeBody: NodeID?
+    /// own doc comment describes (cad-app-design.md SS3.4).
+    var pickedEdgePoints: [Point3] { selection.edges.map(\.point) }
 
     // MARK: - Phase 4: sketching (+ Phase 5 dimensioning/re-edit)
 
-    @Published var toolMode: ToolMode = .none
+    /// The armed sketch pen, as `ToolMode` -- see that enum.
+    var toolMode: ToolMode {
+        get {
+            switch interaction.drawTool {
+            case .line: return .line
+            case .rectangle: return .rectangle
+            case .circle: return .circle
+            case nil: return .none
+            }
+        }
+        set {
+            let tool: SketchDrawTool?
+            switch newValue {
+            case .none: tool = nil
+            case .line: tool = .line
+            case .rectangle: tool = .rectangle
+            case .circle: tool = .circle
+            }
+            guard tool != interaction.drawTool else { return }
+            interaction.send(.armSketchTool(tool))
+        }
+    }
     @Published var sketchErrorMessage: String?
     @Published var sketchPolylines: [[SIMD3<Float>]] = []
     @Published var sketchDimensionLabels: [SketchDimensionLabel] = []
@@ -221,42 +246,42 @@ final class AppModel: ObservableObject {
     /// inline with each entity itself, alongside the plain strokes in
     /// `sketchPolylines` -- see `dimensionAnnotations`.
     @Published var sketchDimensionLines: [[SIMD3<Float>]] = []
-    /// The active sketch's currently *selected* region, world-space, drawn
-    /// as a highlight so it's obvious which face an extrude would consume
-    /// (ROADMAP.md Phase 6a) -- `nil` when nothing is selected. Phase 5c's
-    /// `sketchProfileOutline` was the sketch's one and only region; this is
-    /// whichever of possibly several the user tapped inside.
-    @Published var selectedRegionOutline: [SIMD3<Float>]?
-    /// Which region an extrude/revolve would build its face from -- set by
-    /// tapping inside a closed region (`selectRegion(containing:)`), cleared
-    /// whenever the sketch stops having a region there. This, being non-nil,
-    /// is what un-ghosts the sidebar's Extrude/Revolve tool.
-    @Published private(set) var selectedRegion: SketchRegionRef?
+    /// Every selected sketch region, line, circle and point, world-space,
+    /// drawn as a highlight (ROADMAP.md Phase 6a, widened to a multi-
+    /// selection in U1) -- so it's obvious what an extrude, Delete or drag
+    /// would act on.
+    @Published var sketchSelectionOutlines: [[SIMD3<Float>]] = []
+    /// The one selected region an extrude/revolve would build its face from.
+    /// Exactly one -- an extrude is one region -- is what un-ghosts the
+    /// Extrude/Revolve tool.
+    var selectedRegion: SketchRegionRef? {
+        let regions = selection.regions
+        return regions.count == 1 ? regions[0] : nil
+    }
     /// How many closed regions the active sketch currently has -- drives the
     /// sidebar's "tap a region to select it" hint, so the user can tell
     /// "nothing selected yet" from "this sketch has no closed region at all."
     @Published private(set) var regionCount = 0
-    @Published var selectedSketchEntity: SketchEntityID? {
-        didSet { if selectedSketchEntity != oldValue { refreshSelectedEntityOutline() } }
+    /// The one selected line/circle/arc, when exactly one sketch entity (and
+    /// nothing else) is selected.
+    var selectedSketchEntity: SketchEntityID? {
+        let entities = selection.entities
+        return entities.count == 1 && selection.count == 1 ? entities[0] : nil
     }
-    /// The selected line/circle/arc drawn as a highlight, same renderer
-    /// path as `selectedRegionOutline` (only one of the two is ever set).
-    @Published var selectedEntityOutline: [SIMD3<Float>]?
     /// Whether anything in the sketch is selected -- what Delete and Move act on.
-    var hasSketchSelection: Bool { selectedSketchEntity != nil || selectedRegion != nil }
+    var hasSketchSelection: Bool { selection.hasSketchItems }
     /// What is selected, for the inspector's one-line description.
     var sketchSelectionDescription: String? {
-        if let id = selectedSketchEntity, let entity = activeSketch?.entities[id] {
-            switch entity {
-            case .line: return "Line"
-            case .circle: return "Circle"
-            case .arc: return "Arc"
-            }
-        }
-        if selectedRegion != nil {
-            return selectedRegionEntityIDs.count == 1 ? "Shape (1 edge)" : "Shape (\(selectedRegionEntityIDs.count) edges)"
-        }
-        return nil
+        guard selection.hasSketchItems else { return nil }
+        let sig = selection.signature
+        var parts: [String] = []
+        func add(_ n: Int, _ one: String, _ many: String) { if n > 0 { parts.append(n == 1 ? "1 \(one)" : "\(n) \(many)") } }
+        add(sig[.region], "shape", "shapes")
+        add(sig[.line], "line", "lines")
+        add(sig[.circle], "circle", "circles")
+        add(sig[.point], "point", "points")
+        add(sig[.constraint], "dimension", "dimensions")
+        return parts.joined(separator: ", ")
     }
     @Published var dimensionValue: Double = 0
     /// A small highlight ring at whatever existing point a drag-in-progress
@@ -277,16 +302,24 @@ final class AppModel: ObservableObject {
         let normal: Vector3
     }
 
-    @Published private(set) var selectedFace: FaceSelection?
-    /// Why the last face tap didn't produce a usable sketch plane, if it
-    /// didn't -- so the sidebar can say "that face is curved" rather than
-    /// leaving the button mysteriously greyed out.
-    @Published private(set) var faceSelectionProblem: String?
+    /// The one selected face, if it's flat -- what Sketch seats a sketch on.
+    var selectedFace: FaceSelection? {
+        guard selection.count == 1, case .face(let base, let point, let normal?) = selection.items[0],
+              let body = bodies.first(where: { $0.base == base }) else { return nil }
+        return FaceSelection(node: body.head, point: point, normal: normal)
+    }
+    /// Why the selected face can't be sketched on, if it can't -- so the
+    /// sidebar can say "that face is curved" rather than leaving the button
+    /// mysteriously greyed out.
+    var faceSelectionProblem: String? {
+        guard selection.count == 1, case .face(_, _, nil) = selection.items[0] else { return nil }
+        return "That face is curved -- a sketch needs a flat one."
+    }
 
     /// Every node's shape from the last evaluation (ROADMAP.md Phase 6b) --
     /// what a face pick queries for its plane, what re-seats a face-sketched
     /// plane when its sketch is re-opened, and what export writes out.
-    private var evaluatedShapes: [NodeID: Shape] = [:]
+    var evaluatedShapes: [NodeID: Shape] = [:]
     /// Every shape currently *drawn* -- each visible body's head (ROADMAP.md
     /// Phase U6) -- what an adaptive-deflection camera change re-tessellates.
     /// Node and shape travel together (ROADMAP.md Phase 6l) so a
@@ -300,13 +333,13 @@ final class AppModel: ObservableObject {
     /// on as soon as an evaluation lands, a frame or more before its mesh
     /// does, and a face index read against the newer shape names a
     /// different face.
-    private struct BodyRange: Sendable {
+    struct BodyRange: Sendable {
         let nodeID: NodeID
         let shape: Shape
         let faces: Range<Int>
         let edges: Range<Int>
     }
-    private var bodyRanges: [BodyRange] = []
+    private(set) var bodyRanges: [BodyRange] = []
     private let evaluator = Evaluator()
     private let history: DocumentHistory
 
@@ -347,17 +380,21 @@ final class AppModel: ObservableObject {
     /// line or circle instead of selecting.
     private var tapVsDragDistance: Double { max(Self.tapVsDragThreshold, 8 * sketchPlaneUnitsPerPoint) }
 
-    /// Entities bounding the selected region, and its segments -- what
-    /// Delete removes and what a drag-from-inside hit-tests against.
-    private var selectedRegionEntityIDs: Set<SketchEntityID> = []
-    private var selectedRegionSegments: [ProfileSegment]?
+    /// Each selected region resolved against the current solve: its loop
+    /// (what a drag-from-inside hit-tests against) and the entities bounding
+    /// it (what Delete removes). Rebuilt by `refreshSketchSelectionOutlines`.
+    private struct ResolvedRegion {
+        let ref: SketchRegionRef
+        let segments: [ProfileSegment]
+        let entities: Set<SketchEntityID>
+    }
+    private var resolvedSelectedRegions: [ResolvedRegion] = []
 
     /// A move of the current selection in flight (drag from its body).
     private struct SelectionMove {
         let start: Point2
         let originals: [SketchPointID: Point2]
-        let regionOutline: [SIMD3<Float>]?
-        let entityOutline: [SIMD3<Float>]?
+        let outlines: [[SIMD3<Float>]]
         var delta = Point2.zero
     }
     private var selectionMove: SelectionMove?
@@ -370,6 +407,9 @@ final class AppModel: ObservableObject {
     /// (`unsnapDragThreshold`), since a grab can land slightly off the
     /// point itself.
     private var dragStartPosition: Point2?
+    /// Where the finger went down on a grabbed point or dimension -- a grab
+    /// that ends within `tapVsDragDistance` of it was a tap.
+    private var dragTouchStart: Point2?
     private var didUnsnapCurrentDrag = false
     /// Which existing point a drag-in-progress is close enough to that
     /// releasing right now would snap to it -- drives `sketchSnapHighlight`
@@ -387,6 +427,9 @@ final class AppModel: ObservableObject {
     /// are stable and this is never explicitly cleared between sessions.
     private var dimensionPlacements: [SketchEntityID: DimensionPlacement] = [:]
     private var draggedDimensionEntityID: SketchEntityID?
+    /// Whether the grabbed dimension has actually moved -- a grab that never
+    /// moves is a tap, and selects the dimension instead (ROADMAP.md Phase U1).
+    private var dimensionDragMoved = false
 
     /// Every finished sketch, used or not -- `doc.sketches`, in the order
     /// they were made (`Document.sketchOrder`).
@@ -400,13 +443,6 @@ final class AppModel: ObservableObject {
     /// profile has no feature node to preserve).
     private var editingNodeID: NodeID?
     private var editingSketchID: SketchID?
-
-    /// Which existing dimension constraint (if any) currently represents a
-    /// given entity's typed length/radius -- so re-typing a dimension
-    /// updates that one constraint instead of accumulating a new one every
-    /// time (SS7.5's "typed number," applied to sketches for the first time
-    /// in Phase 5). Reset whenever a sketch session starts/ends.
-    private var dimensionConstraints: [SketchEntityID: SketchConstraintID] = [:]
 
     /// Not `@Published` itself -- every path that changes `activeSketch`
     /// also changes `toolMode` (`beginSketch`/`cancelSketch`), which is,
@@ -535,13 +571,9 @@ final class AppModel: ObservableObject {
     func clearDocument() {
         resetSketchSession()
         doc = Document()
-        measureFirst = nil
         dimensionPlacements = [:]
         selectedExtrudeID = nil
-        pickedEdgePoints = []
-        selectionLabel = nil
-        activeBodyID = nil
-        clearFaceSelection()
+        selection.clear()
         reevaluate()
     }
 
@@ -559,9 +591,6 @@ final class AppModel: ObservableObject {
 
     private func syncFromHistory() {
         doc = history.current
-        selectedSketchEntity = nil
-        clearFaceSelection()
-        if let activeBodyID, !bodies.contains(where: { $0.base == activeBodyID }) { self.activeBodyID = nil }
         if let selectedExtrudeID, doc.nodes[selectedExtrudeID] == nil { selectExtrude(nil) }
         reconcileOpenSketchWithHistory()
         canUndo = history.canUndo
@@ -658,7 +687,7 @@ final class AppModel: ObservableObject {
             // face-seated sketch needs the shape its plane refers to. Both,
             // and export, read this.
             self.evaluatedShapes = result.shapes.compactMapValues { try? $0.get() }
-            self.refreshFaceSelection()
+            self.refreshModelSelection()
 
             let drawn = displayNodeIDs.compactMap { id -> (NodeID, Shape)? in
                 if case .success(let shape) = result.shapes[id] { return (id, shape) }
@@ -717,6 +746,7 @@ final class AppModel: ObservableObject {
                 self.mesh = mesh
                 self.edges = edges
                 self.bodyRanges = ranges
+                self.refreshSelectionHighlight()
             }
         }
     }
@@ -795,20 +825,22 @@ final class AppModel: ObservableObject {
         case .cylinder:
             operation = .cylinder(base: .zero, axis: Vector3(x: 0, y: 0, z: 1), radius: newCylinderRadius, height: newCylinderHeight)
         }
-        activeBodyID = doc.addBody(operation)
+        let id = doc.addBody(operation)
+        selection.set([.body(id)])
+        interaction.send(.endTool)
         reevaluate()
     }
 
     /// Merges `tool` into `target` (both live bodies, by base or head).
     func combine(_ op: BooleanOp, target: BodySummary, tool: BodySummary) {
         guard target.base != tool.base, doc.combine(op, target: target.head, tool: tool.head) != nil else { return }
-        activeBodyID = target.base
+        selection.set([.body(target.base)])
         reevaluate()
     }
 
     func deleteBody(_ body: BodySummary) {
         doc.deleteBody(head: body.head)
-        if activeBodyID == body.base { activeBodyID = nil }
+        selection.remove { $0.body == body.base }
         if let selectedExtrudeID, doc.nodes[selectedExtrudeID] == nil { selectExtrude(nil) }
         reevaluate()
     }
@@ -830,7 +862,6 @@ final class AppModel: ObservableObject {
     func removeStep(_ node: NodeID) {
         doc.removeStep(node)
         if let selectedExtrudeID, doc.nodes[selectedExtrudeID] == nil { selectExtrude(nil) }
-        if let activeBodyID, !bodies.contains(where: { $0.base == activeBodyID }) { self.activeBodyID = nil }
         reevaluate()
     }
 
@@ -853,14 +884,9 @@ final class AppModel: ObservableObject {
 
     // MARK: - Phase 5: fillet/chamfer
 
-    /// The body a fillet/chamfer applies to: the one whose edges were
-    /// tapped, else the active body.
-    var filletTarget: BodySummary? {
-        if edgeSelectionMode == .tapToSelect, let pickedEdgeBody {
-            return bodies.first { $0.base == pickedEdgeBody }
-        }
-        return activeBody
-    }
+    /// The body a fillet/chamfer applies to: the one the selection is about
+    /// (selected whole, or through its edges).
+    var filletTarget: BodySummary? { activeBody }
 
     /// Appends a fillet/chamfer to the target body, over all its edges or the
     /// edges tapped in `.tapToSelect` mode (`handlePick`/`pickedEdgePoints`).
@@ -887,8 +913,7 @@ final class AppModel: ObservableObject {
         }
 
         guard doc.appendStep(operation) != nil else { return }
-        pickedEdgePoints = []
-        pickedEdgeBody = nil
+        selection.set([.body(body.base)])
         reevaluate()
     }
 
@@ -910,43 +935,40 @@ final class AppModel: ObservableObject {
         beginSketch(on: .datum(BuiltInDatum.worldXY))
     }
 
-    /// True while the user is picking *where* to draw -- no sketch exists
-    /// yet. The inspector offers the three world planes, and a tap on a flat
-    /// face of the model selects that face instead.
-    @Published var isChoosingSurface = false
-
-    /// The Sketch tool. Drawing always starts from an explicit surface: a face
-    /// that is already selected is used straight away (selecting it *was*
-    /// the choice), otherwise the surface chooser opens. Before this, the
-    /// only way to a new sketch was the world-XY button, and a sketch left
-    /// open after an extrude swallowed every face tap, so drawing on top of an
-    /// extrusion kept landing back on the original plane.
+    /// The Sketch tool. Drawing always starts from an explicit surface: a flat
+    /// face or a plane that is already selected is used straight away
+    /// (selecting it *was* the choice), otherwise the surface chooser opens
+    /// (`isChoosingSurface`: the Sketch tool active with nothing to draw on).
     func startSketchFlow() {
         guard activeSketch == nil else { return }
         selectExtrude(nil)
         if selectedFace != nil {
             beginSketchOnSelectedFace()
+        } else if selection.count == 1, let datum = selection.planes.first {
+            beginSketchOnPlane(datum)
         } else {
             sketchErrorMessage = nil
-            isChoosingSurface = true
+            interaction.send(.invoke(.sketch))
+            // The chooser picks one face; a multi-selection would only confuse it.
+            if selection.count > 1 { selection.clear() }
         }
     }
 
     func cancelChoosingSurface() {
-        isChoosingSurface = false
-        clearFaceSelection()
+        if isChoosingSurface { interaction.send(.endTool) }
+        selection.clear()
     }
 
     func beginSketchOnPlane(_ datum: DatumID) {
         beginSketch(on: .datum(datum))
     }
 
-    /// Starts a new sketch on the face last picked in the viewport
-    /// (ROADMAP.md Phase 6b). The sketch stores a `FaceRef` -- the face's
-    /// centroid and outward normal, not a face *index* -- so the plane is
-    /// re-resolved against the body as it exists at each evaluation, and
-    /// resizing the base body carries the sketch (and anything extruded from
-    /// it) along with the face it was drawn on.
+    /// Starts a new sketch on the selected flat face (ROADMAP.md Phase 6b).
+    /// The sketch stores a `FaceRef` -- the face's centroid and outward
+    /// normal, not a face *index* -- so the plane is re-resolved against the
+    /// body as it exists at each evaluation, and resizing the base body
+    /// carries the sketch (and anything extruded from it) along with the
+    /// face it was drawn on.
     func beginSketchOnSelectedFace() {
         guard let face = selectedFace else { return }
         beginSketch(on: .face(FaceRef(node: face.node, point: face.point, normal: face.normal)))
@@ -957,16 +979,25 @@ final class AppModel: ObservableObject {
             sketchErrorMessage = "Couldn't place a sketch on that face -- try picking it again."
             return
         }
+        let target = selection.bodies.first
         resetSketchSession()
-        isChoosingSurface = false
-        activeSketch = Sketch(plane: plane)
-        activeSketchDatum = datum
-        clearFaceSelection()
+        openSketchSession(Sketch(plane: plane), datum: datum)
+        sketchTargetBody = target
         sketchOpMode = .extrude
-        // ROADMAP.md Phase 5c: land in Select, not an armed draw tool --
-        // see the grid/axes and orbit freely before committing to drawing.
-        toolMode = .none
         updateSketchRenderGeometry()
+    }
+
+    /// Everything opening a sketch -- new or re-opened -- shares: the model
+    /// selection goes (a sketch is edited on its own), and the interaction
+    /// state becomes sketching, in Select (ROADMAP.md Phase 5c: see the
+    /// grid/axes and orbit freely before committing to drawing).
+    private func openSketchSession(_ sketch: Sketch, datum: Datum) {
+        if isChoosingSurface { interaction.send(.endTool) }
+        selection.clear()
+        activeSketch = sketch
+        activeSketchDatum = datum
+        sketchErrorMessage = nil
+        interaction.send(.openSketch(drawTool: nil))
     }
 
     /// Re-opens an already-committed extrude/revolve feature's sketch for
@@ -994,16 +1025,9 @@ final class AppModel: ObservableObject {
               let datum = resolveSketchDatum(for: sketch.plane) else { return }
 
         resetSketchSession()
-        activeSketch = sketch
-        activeSketchDatum = datum
-        clearFaceSelection()
+        openSketchSession(sketch, datum: datum)
         editingNodeID = step.nodeID
         editingSketchID = sketchID
-        selectedSketchEntity = nil
-        dimensionConstraints = [:]
-        sketchErrorMessage = nil
-        clearRegionSelection()
-        toolMode = .none
         resolveActiveSketch()
     }
 
@@ -1016,16 +1040,9 @@ final class AppModel: ObservableObject {
         guard let sketch = sketches[sketchID],
               let datum = resolveSketchDatum(for: sketch.plane) else { return }
         resetSketchSession()
-        activeSketch = sketch
-        activeSketchDatum = datum
-        clearFaceSelection()
+        openSketchSession(sketch, datum: datum)
         editingNodeID = nil
         editingSketchID = sketchID
-        selectedSketchEntity = nil
-        dimensionConstraints = [:]
-        sketchErrorMessage = nil
-        clearRegionSelection()
-        toolMode = .none
         resolveActiveSketch()
     }
 
@@ -1061,40 +1078,37 @@ final class AppModel: ObservableObject {
         sketchErrorMessage = nil
         editingNodeID = nil
         editingSketchID = nil
-        selectedSketchEntity = nil
-        selectedEntityOutline = nil
+        sketchTargetBody = nil
         dimensionValue = 0
-        dimensionConstraints = [:]
         draggedPointID = nil
         dragStartPosition = nil
         didUnsnapCurrentDrag = false
         snapCandidatePointID = nil
         sketchSnapHighlight = nil
         draggedDimensionEntityID = nil
-        toolMode = .none
-        pointDimensionMode = false
-        dimensionFirstPoint = nil
-        selectedPointDimension = nil
+        dimensionDragMoved = false
+        if selection.hasSketchItems { selection.clear() }
+        resolvedSelectedRegions = []
+        sketchSelectionOutlines = []
+        if interaction.isSketching {
+            if interaction.isDraggingHandle { interaction.send(.endHandleDrag) }
+            interaction.send(.closeSketch)
+        }
         sketchPolylines = []
         sketchDimensionLabels = []
         sketchDimensionLines = []
-        clearRegionSelection()
         regionCount = 0
     }
 
-    /// ROADMAP.md Phase 5c: tapping the already-active tool deselects it
-    /// back to `.none` (Select) -- the fix for "I can't unselect a tool so
-    /// I can't rotate it." Arming any real tool also dismisses the
-    /// extrude/revolve region selection, since drawing more and
-    /// deciding to extrude are two separate, non-overlapping steps now.
+    /// ROADMAP.md Phase 5c: tapping the already-armed pen puts it down
+    /// (`InteractionMachine` toggles) -- the fix for "I can't unselect a tool
+    /// so I can't rotate it." Arming a pen clears the sketch selection:
+    /// drawing more and acting on what's selected are separate steps.
     func selectTool(_ mode: ToolMode) {
         guard activeSketch != nil else { return }
-        toolMode = (toolMode == mode) ? .none : mode
-        if toolMode != .none {
-            pointDimensionMode = false
-            dimensionFirstPoint = nil
-            clearRegionSelection()
-        }
+        let target: ToolMode = (toolMode == mode) ? .none : mode
+        toolMode = target
+        if target != .none { selection.clear() }
     }
 
     /// Ends the active sketch session, saving it as a finished profile --
@@ -1188,7 +1202,7 @@ final class AppModel: ObservableObject {
 
         // Deselect: the next extrude should be a deliberate "pick that face,
         // now this depth", not a second body from a still-armed selection.
-        clearRegionSelection()
+        selection.clear()
 
         let operation = makeOperation(sketchID, region)
         let tool = commitSketchSolid(operation, on: sketch.plane, result: extrudeResult)
@@ -1201,25 +1215,22 @@ final class AppModel: ObservableObject {
     /// a body of its own, or joined to / cut from the body it was drawn on.
     /// Returns the solid's own node. Join/cut need a target: the body whose
     /// face the sketch sits on (Phase 6l: the one the user pointed at), else
-    /// the active body, else the most recently edited one; with no body at
-    /// all there's nothing to join *to*, so it falls back to a new body
-    /// rather than failing silently.
+    /// the body that was selected when the sketch opened, else the most
+    /// recently edited one; with no body at all there's nothing to join *to*,
+    /// so it falls back to a new body rather than failing silently.
     @discardableResult
     private func commitSketchSolid(_ operation: CadKernel.Operation, on plane: SketchPlaneRef, result: ExtrudeResult) -> NodeID {
         let target: BodySummary?
         if case .face(let face) = plane {
             target = doc.body(containing: face.node)
         } else {
-            target = activeBody ?? doc.mostRecentBody
+            target = sketchTargetBody.flatMap { base in bodies.first { $0.base == base } } ?? doc.mostRecentBody
         }
         guard let booleanOp = result.booleanOp, let target else {
-            let id = doc.addBody(operation)
-            activeBodyID = id
-            return id
+            return doc.addBody(operation)
         }
         let tool = doc.addBody(operation, name: result == .cut ? "Cut" : "Join")
         doc.combine(booleanOp, target: target.head, tool: tool)
-        activeBodyID = target.base
         return tool
     }
 
@@ -1252,15 +1263,9 @@ final class AppModel: ObservableObject {
     // MARK: - Measurements (ROADMAP.md Phase 6j)
 
     private var measurements: [MeasurementID: ModelMeasurement] { doc.measurements }
-    @Published var measureToolActive = false {
-        didSet {
-            if !measureToolActive { measureFirst = nil; measureMessage = nil }
-            else { measureMessage = "Tap a flat face or an edge." }
-        }
-    }
-    /// The first reference of a measurement in progress.
-    @Published private(set) var measureFirst: MeasureRef?
-    @Published private(set) var measureMessage: String?
+    /// The Measure tool's prompt; the picks themselves are the selection
+    /// (`AppModel+Selection.swift`).
+    @Published var measureMessage: String?
 
     struct MeasureLine {
         let points: [SIMD3<Float>]
@@ -1346,34 +1351,6 @@ final class AppModel: ObservableObject {
         return lines
     }
 
-    private func measurePick(_ pick: PickResult?) {
-        guard let pick else { return }
-        let ref: MeasureRef
-        switch pick {
-        case .face(let index):
-            guard let range = bodyRanges.first(where: { $0.faces.contains(index) }) else { return }
-            guard let plane = try? range.shape.planarFace(at: index - range.faces.lowerBound) else {
-                measureMessage = "That face is curved -- pick a flat face or an edge."
-                return
-            }
-            ref = MeasureRef(node: range.nodeID, kind: .face, point: plane.origin, normal: plane.normal)
-        case .edge(let index):
-            guard let range = bodyRanges.first(where: { $0.edges.contains(index) }),
-                  let polyline = edges?.polylines.first(where: { $0.edgeIndex == index }) else { return }
-            ref = MeasureRef(node: range.nodeID, kind: .point, point: Self.midpoint(of: polyline))
-        }
-        guard let first = measureFirst else {
-            measureFirst = ref
-            measureMessage = "Now tap the second face or edge."
-            return
-        }
-        let m = ModelMeasurement(a: first, b: ref)
-        doc.measurements[m.id] = m
-        measureFirst = nil
-        measureMessage = "Measurement added. Tap another face or edge to start the next."
-        reevaluate()
-    }
-
     func deleteMeasurement(_ id: MeasurementID) {
         guard doc.measurements.removeValue(forKey: id) != nil else { return }
         reevaluate()
@@ -1393,12 +1370,6 @@ final class AppModel: ObservableObject {
 
     // MARK: - Moving a body (ROADMAP.md Phase 6i, any body since U6)
 
-    @Published var moveToolActive = false {
-        didSet { if !moveToolActive { moveTarget = nil } }
-    }
-    /// The body the Move tool is acting on, by base -- moving appends a node,
-    /// so the head changes, but the base doesn't.
-    @Published private(set) var moveTarget: NodeID?
     private var lastMoveBounds: (min: SIMD3<Float>, max: SIMD3<Float>)?
 
     /// One drag arrow per world axis (0 = X, 1 = Y, 2 = Z), at the body's
@@ -1410,9 +1381,11 @@ final class AppModel: ObservableObject {
         var id: Int { axis }
     }
 
+    /// The body the Move tool acts on: the one selected whole.
     private var moveBody: BodySummary? {
-        guard let moveTarget else { return nil }
-        return bodies.first { $0.base == moveTarget }
+        let chosen = selection.wholeBodies
+        guard chosen.count == 1 else { return nil }
+        return bodies.first { $0.base == chosen[0] }
     }
 
     var moveTargetDescription: String? { moveBody?.name }
@@ -1425,19 +1398,6 @@ final class AppModel: ObservableObject {
 
     /// How far the selected body has been moved from where it was built.
     var moveOffset: Vector3 { moveBody.map(offset(of:)) ?? .zero }
-
-    private func selectBodyToMove(_ pick: PickResult?) {
-        guard let pick else { moveTarget = nil; selectionLabel = nil; return }
-        let node: NodeID?
-        switch pick {
-        case .face(let index): node = bodyRanges.first { $0.faces.contains(index) }?.nodeID
-        case .edge(let index): node = bodyRanges.first { $0.edges.contains(index) }?.nodeID
-        }
-        guard let node, let body = bodies.first(where: { $0.head == node }) else { return }
-        moveTarget = body.base
-        activeBodyID = body.base
-        selectionLabel = body.name
-    }
 
     var moveHandleGeometries: [MoveHandleGeometry] {
         guard moveToolActive, let body = moveBody, let mesh else { return [] }
@@ -1655,6 +1615,8 @@ final class AppModel: ObservableObject {
     /// `.dimension` case already drives for a grab on the line itself.
     func beginDimensionDrag(for entityID: SketchEntityID) {
         draggedDimensionEntityID = entityID
+        dimensionDragMoved = true // the label's own gesture already passed its tap threshold
+        interaction.send(.beginHandleDrag(.dimension))
     }
 
     /// Called from `MetalView`'s raw-touch plumbing (SS7.2) with a point
@@ -1668,19 +1630,21 @@ final class AppModel: ObservableObject {
     func sketchTouchBegan(_ point: Point2, grabbedTarget: SketchGrabTarget?) {
         switch grabbedTarget {
         case .point(let pointID):
-            if pointDimensionMode {
-                pickDimensionPoint(pointID)
-                return
-            }
             draggedPointID = pointID
             dragStartPosition = activeSketchPointPositions[pointID]
+            dragTouchStart = point
             didUnsnapCurrentDrag = false
+            interaction.send(.beginHandleDrag(.sketchPoint))
             return
         case .dimension(let entityID):
             draggedDimensionEntityID = entityID
+            dimensionDragMoved = false
+            dragTouchStart = point
+            interaction.send(.beginHandleDrag(.dimension))
             return
         case .selection:
             beginSelectionMove(at: point)
+            interaction.send(.beginHandleDrag(.sketchSelection))
             return
         case nil:
             break
@@ -1699,10 +1663,14 @@ final class AppModel: ObservableObject {
             return
         }
         if let draggedDimensionEntityID {
+            if !dimensionDragMoved, let dragTouchStart, dragTouchStart.distance(to: point) <= tapVsDragDistance { return }
+            dimensionDragMoved = true
             updateDimensionPlacement(for: draggedDimensionEntityID, towardTouch: point)
             return
         }
         if let draggedPointID {
+            if let dragTouchStart, !didUnsnapCurrentDrag,
+               dragTouchStart.distance(to: point) <= tapVsDragDistance { return } // not a drag yet -- may still be a tap
             if !didUnsnapCurrentDrag, let dragStartPosition,
                dragStartPosition.distance(to: point) > Self.unsnapDragThreshold {
                 didUnsnapCurrentDrag = true
@@ -1751,21 +1719,34 @@ final class AppModel: ObservableObject {
     /// existing entity for dimensioning" instead of drawing a new one.
     func sketchTouchEnded(_ point: Point2) {
         if selectionMove != nil {
-            commitSelectionMove()
+            commitSelectionMove(endingAt: point)
+            endSketchHandleDrag()
             return
         }
-        if draggedDimensionEntityID != nil {
-            // Nothing left to commit -- `updateDimensionPlacement` already
-            // wrote the live value on every move.
+        if let entityID = draggedDimensionEntityID {
+            // A drag has nothing left to commit -- `updateDimensionPlacement`
+            // already wrote the live value on every move. A grab that never
+            // moved was a tap on the dimension: select it.
+            if !dimensionDragMoved { selectDimensionLabel(entityID) }
             draggedDimensionEntityID = nil
+            endSketchHandleDrag()
             return
         }
         if let draggedPointID {
-            commitPointDrag(draggedPointID: draggedPointID, finalPosition: point)
+            let moved = dragTouchStart.map { $0.distance(to: point) > tapVsDragDistance } ?? true
+            if moved || didUnsnapCurrentDrag {
+                commitPointDrag(draggedPointID: draggedPointID, finalPosition: point)
+            } else {
+                // A tap on a point toggles it in the selection (two points
+                // -> their distance, U1/U4's selection-based dimensions).
+                selection.tap(.sketchPoint(draggedPointID))
+                updateSketchRenderGeometry()
+            }
             self.draggedPointID = nil
             dragStartPosition = nil
             snapCandidatePointID = nil
             sketchSnapHighlight = nil
+            endSketchHandleDrag()
             return
         }
 
@@ -1779,7 +1760,8 @@ final class AppModel: ObservableObject {
         guard let strokeStart, let strokeRawStart, var sketch = activeSketch, toolMode != .none else { return }
 
         guard strokeRawStart.distance(to: point) > tapVsDragDistance else {
-            selectNearestEntity(near: point)
+            // A tap with a pen armed selects, the same as in Select.
+            sketchTapped(point)
             updateSketchRenderGeometry()
             return
         }
@@ -1796,7 +1778,13 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func endSketchHandleDrag() {
+        dragTouchStart = nil
+        if interaction.isDraggingHandle { interaction.send(.endHandleDrag) }
+    }
+
     func sketchTouchCancelled() {
+        defer { endSketchHandleDrag() }
         strokeStart = nil
         strokeRawStart = nil
         strokeStartSnap = nil
@@ -2005,14 +1993,10 @@ final class AppModel: ObservableObject {
     }
 
 
-    // MARK: - Point-to-point sketch dimensions (ROADMAP.md Phase 6j)
+    // MARK: - Selection-based dimensions (ROADMAP.md Phase U1; was Phase 6j's Dimension mode)
 
-    /// While on, tapping two sketch points dimensions the distance between them.
-    @Published private(set) var pointDimensionMode = false
-    @Published private(set) var dimensionFirstPoint: SketchPointID?
-    @Published private(set) var selectedPointDimension: SketchConstraintID?
-    private var lastDimensionPick = Date.distantPast
-
+    /// Distance constraints between two points that are *not* the two ends of a
+    /// line -- a line's own length is that line's dimension, shown on the line.
     struct PointDimension: Identifiable {
         let id: SketchConstraintID
         let a: SketchPointID
@@ -2020,8 +2004,6 @@ final class AppModel: ObservableObject {
         let value: Double
     }
 
-    /// Distance constraints between two points that are *not* the two ends of a
-    /// line -- a line's own length is that line's dimension, shown on the line.
     static func pointDimensions(in sketch: Sketch) -> [PointDimension] {
         var lineEnds: Set<[SketchPointID]> = []
         for case .line(let p1, let p2) in sketch.entities.values {
@@ -2035,91 +2017,216 @@ final class AppModel: ObservableObject {
         .sorted { $0.id.uuid.uuidString < $1.id.uuid.uuidString }
     }
 
-    func togglePointDimensionMode() {
-        guard activeSketch != nil else { return }
-        pointDimensionMode.toggle()
-        dimensionFirstPoint = nil
-        if pointDimensionMode {
-            toolMode = .none
-            clearRegionSelection()
-            selectedSketchEntity = nil
-        }
-        updateDimensionFirstHighlight()
-    }
+    /// What the dimension field edits, read straight off the selection --
+    /// UI design doc SS5: "dimensions are based on selection ... no separate
+    /// mode". One line: its length. One circle or arc: its radius. Two
+    /// points: the distance between them. A dimension label: that dimension.
+    enum DimensionTarget: Equatable {
+        case length(SketchEntityID)
+        case radius(SketchEntityID)
+        case distance(SketchPointID, SketchPointID)
+        case constraint(SketchConstraintID)
 
-    private func updateDimensionFirstHighlight() {
-        guard let first = dimensionFirstPoint, let p = solvedSketch?.points[first], let datum = sketchDatum else {
-            if snapCandidatePointID == nil { sketchSnapHighlight = nil }
-            return
-        }
-        sketchSnapHighlight = Self.circlePolyline(center: p, radius: 3).map { local in
-            let world = datum.worldPoint(from: local)
-            return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
+        var title: String {
+            switch self {
+            case .length: return "Length"
+            case .radius: return "Radius"
+            case .distance, .constraint: return "Distance"
+            }
         }
     }
 
-    private func pickDimensionPoint(_ id: SketchPointID) {
-        // A tap can arrive through both the raw-touch and the tap-recognizer
-        // path; count it once.
-        let now = Date()
-        guard now.timeIntervalSince(lastDimensionPick) > 0.35 else { return }
-        lastDimensionPick = now
-
-        guard let first = dimensionFirstPoint else {
-            dimensionFirstPoint = id
-            updateDimensionFirstHighlight()
-            return
+    var dimensionTarget: DimensionTarget? {
+        guard let sketch = activeSketch, selection.hasSketchItems else { return nil }
+        let sig = selection.signature
+        if sig.total == 1, let cid = selection.constraints.first, let c = sketch.constraints[cid] {
+            switch c {
+            case .distance, .radius: return .constraint(cid)
+            default: return nil
+            }
         }
-        dimensionFirstPoint = nil
-        defer { updateDimensionFirstHighlight() }
-        guard first != id, var sketch = activeSketch, let solved = solvedSketch,
-              let a = solved.points[first], let b = solved.points[id] else { return }
+        if sig.total == 1, let id = selection.entities.first, let entity = sketch.entities[id] {
+            if case .line = entity { return .length(id) }
+            return .radius(id)
+        }
+        if sig.total == 2, sig[.point] == 2 {
+            return .distance(selection.points[0], selection.points[1])
+        }
+        return nil
+    }
 
-        // Both ends of one line: that's the line's own dimension.
-        if let line = sketch.entities.first(where: {
-            if case .line(let p1, let p2) = $0.value { return (p1 == first && p2 == id) || (p1 == id && p2 == first) }
+    /// The driving constraint the target already has, if any -- so typing a
+    /// new number updates it instead of piling up a second one.
+    private func existingDimensionConstraint(for target: DimensionTarget, in sketch: Sketch) -> SketchConstraintID? {
+        func between(_ a: SketchPointID, _ b: SketchPointID) -> SketchConstraintID? {
+            sketch.constraints.first { _, c in
+                guard case .distance(.point(let x), .point(let y), _) = c else { return false }
+                return (x == a && y == b) || (x == b && y == a)
+            }?.key
+        }
+        switch target {
+        case .constraint(let cid):
+            return cid
+        case .length(let id):
+            guard case .line(let p1, let p2)? = sketch.entities[id] else { return nil }
+            return between(p1, p2)
+        case .radius(let id):
+            return sketch.constraints.first { _, c in
+                if case .radius(id, _) = c { return true }
+                return false
+            }?.key
+        case .distance(let a, let b):
+            return between(a, b)
+        }
+    }
+
+    /// The target's current measured value -- what the field starts at.
+    private func measuredValue(of target: DimensionTarget) -> Double? {
+        guard let sketch = activeSketch else { return nil }
+        func position(_ id: SketchPointID) -> Point2? { solvedSketch?.points[id] ?? sketch.points[id] }
+        switch target {
+        case .length(let id):
+            guard case .line(let p1, let p2)? = sketch.entities[id], let a = position(p1), let b = position(p2) else { return nil }
+            return a.distance(to: b)
+        case .radius(let id):
+            switch sketch.entities[id] {
+            case .circle(_, let r)?, .arc(_, let r, _, _)?: return solvedSketch?.radii[id] ?? r
+            default: return nil
+            }
+        case .distance(let a, let b):
+            guard let pa = position(a), let pb = position(b) else { return nil }
+            return pa.distance(to: pb)
+        case .constraint(let cid):
+            switch sketch.constraints[cid] {
+            case .distance(_, _, let v)?, .radius(_, let v)?: return v
+            default: return nil
+            }
+        }
+    }
+
+    /// Whether the selected thing's size is already fixed by a dimension.
+    var dimensionIsDriving: Bool {
+        guard let target = dimensionTarget, let sketch = activeSketch else { return false }
+        return existingDimensionConstraint(for: target, in: sketch) != nil
+    }
+
+    func seedDimensionValue() {
+        if let target = dimensionTarget, let value = measuredValue(of: target) { dimensionValue = value }
+    }
+
+    /// Sets the selected thing's size to `dimensionValue`, adding a driving
+    /// dimension or updating the one it has.
+    func commitDimension() {
+        guard let target = dimensionTarget, var sketch = activeSketch, dimensionValue > 0 else { return }
+        let value = dimensionValue
+        let constraint: SketchConstraint
+        switch target {
+        case .length(let id):
+            guard case .line(let p1, let p2)? = sketch.entities[id] else { return }
+            constraint = .distance(.point(p1), .point(p2), value)
+        case .radius(let id):
+            constraint = .radius(id, value)
+        case .distance(let a, let b):
+            if a == b { return }
+            constraint = .distance(.point(a), .point(b), value)
+        case .constraint(let cid):
+            switch sketch.constraints[cid] {
+            case .distance(let a, let b, _)?: constraint = .distance(a, b, value)
+            case .radius(let e, _)?: constraint = .radius(e, value)
+            default: return
+            }
+        }
+        if let existing = existingDimensionConstraint(for: target, in: sketch) {
+            sketch.constraints[existing] = constraint
+        } else {
+            sketch.addConstraint(constraint)
+        }
+        applySketchEdit(sketch)
+    }
+
+    /// Takes the selected thing's driving dimension off, freeing its size.
+    func removeDimension() {
+        guard let target = dimensionTarget, var sketch = activeSketch,
+              let existing = existingDimensionConstraint(for: target, in: sketch) else { return }
+        sketch.constraints[existing] = nil
+        if case .constraint = target { selection.clear() }
+        applySketchEdit(sketch)
+    }
+
+    /// Commits an edited sketch only if it still solves; otherwise keeps the
+    /// sketch as it was and says why (a constraint that fights the others).
+    @discardableResult
+    private func applySketchEdit(_ sketch: Sketch) -> Bool {
+        do {
+            solvedSketch = try SketchSolver.solve(sketch)
+            activeSketch = sketch
+            sketchErrorMessage = nil
+            updateSketchRenderGeometry()
+            seedDimensionValue()
+            return true
+        } catch {
+            sketchErrorMessage = "That conflicts with the rest of the sketch, so it wasn't applied."
             return false
-        }) {
-            pointDimensionMode = false
-            selectSketchEntity(line.key)
+        }
+    }
+
+    // MARK: - Constraint tools on the sketch selection (ROADMAP.md Phase U1)
+
+    func applyConstraint(_ tool: ToolID) {
+        guard var sketch = activeSketch else { return }
+        let lines = selection.entities.filter { if case .line? = sketch.entities[$0] { return true } else { return false } }
+        let round = selection.entities.filter { if case .line? = sketch.entities[$0] { return false } else { return sketch.entities[$0] != nil } }
+        let points = selection.points
+        func center(_ id: SketchEntityID) -> SketchPointID? {
+            switch sketch.entities[id] {
+            case .circle(let c, _)?, .arc(let c, _, _, _)?: return c
+            default: return nil
+            }
+        }
+        switch tool {
+        case .horizontal:
+            for line in lines { sketch.addConstraint(.horizontal(line)) }
+        case .vertical:
+            for line in lines { sketch.addConstraint(.vertical(line)) }
+        case .parallel where lines.count == 2:
+            sketch.addConstraint(.parallel(lines[0], lines[1]))
+        case .perpendicular where lines.count == 2:
+            sketch.addConstraint(.perpendicular(lines[0], lines[1]))
+        case .equal:
+            for other in lines.dropFirst() { sketch.addConstraint(.equalLength(lines[0], other)) }
+            for other in round.dropFirst() { sketch.addConstraint(.equalRadius(round[0], other)) }
+        case .coincident where points.count == 2:
+            sketch.addConstraint(.coincident(.point(points[0]), .point(points[1])))
+        case .concentric where round.count == 2:
+            guard let a = center(round[0]), let b = center(round[1]) else { return }
+            sketch.addConstraint(.coincident(.point(a), .point(b)))
+        default:
             return
         }
-        if let existing = Self.pointDimensions(in: sketch).first(where: { ($0.a == first && $0.b == id) || ($0.a == id && $0.b == first) }) {
-            selectedPointDimension = existing.id
-            dimensionValue = existing.value
-            return
+        applySketchEdit(sketch)
+    }
+
+    /// A sketch tool picked from the rail or (U3) the Smart menu.
+    func invokeSketchTool(_ tool: ToolID) {
+        guard activeSketchIsPresent else { return }
+        switch tool {
+        case .line: selectTool(.line)
+        case .rectangle: selectTool(.rectangle)
+        case .circle: selectTool(.circle)
+        case .extrude: sketchOpMode = .extrude
+        case .revolve: sketchOpMode = .revolve
+        case .dimension: seedDimensionValue()
+        case .deleteSketchItems: deleteSketchSelection()
+        default: applyConstraint(tool)
         }
-        let cid = sketch.addConstraint(.distance(.point(first), .point(id), a.distance(to: b)))
-        activeSketch = sketch
-        selectedPointDimension = cid
-        dimensionValue = a.distance(to: b)
-        resolveActiveSketch()
     }
 
-    func commitPointDimension() {
-        guard let cid = selectedPointDimension, var sketch = activeSketch,
-              case .distance(let a, let b, _)? = sketch.constraints[cid], dimensionValue > 0 else { return }
-        sketch.constraints[cid] = .distance(a, b, dimensionValue)
-        activeSketch = sketch
-        resolveActiveSketch()
-    }
+    // MARK: - Hit-testing sketch entities (Phase 5, multi-select since U1)
 
-    func deleteSelectedPointDimension() {
-        guard let cid = selectedPointDimension, var sketch = activeSketch else { return }
-        sketch.constraints[cid] = nil
-        activeSketch = sketch
-        selectedPointDimension = nil
-        resolveActiveSketch()
-    }
-
-    // MARK: - Phase 5: sketch entity selection + dimensioning
-
-    /// Finds the nearest committed entity (line/circle/arc) to `point`
-    /// within `entitySelectionRadius`, selects it, and seeds `dimensionValue`
-    /// with its current solved length/radius -- the "sketch it roughly,
-    /// then type an exact number" fix.
-    private func selectNearestEntity(near point: Point2) {
-        guard let sketch = activeSketch else { return }
+    /// The nearest committed entity (line/circle/arc) to `point` within the
+    /// finger-sized selection radius, from the solved positions on screen.
+    private func nearestEntity(to point: Point2) -> SketchEntityID? {
+        guard let sketch = activeSketch else { return nil }
         var best: (id: SketchEntityID, distance: Double)?
         for (id, entity) in sketch.entities {
             guard let distance = distance(from: point, to: entity, id: id, in: sketch) else { continue }
@@ -2127,10 +2234,7 @@ final class AppModel: ObservableObject {
                 best = (id, distance)
             }
         }
-
-        selectedSketchEntity = best?.id
-        guard let id = best?.id else { return }
-        seedDimensionValue(for: id)
+        return best?.id
     }
 
     /// Shortest distance from `point` to an entity's drawn geometry, from the
@@ -2147,38 +2251,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Selects a sketch entity by ID directly -- the label-overlay tap path
-    /// (ROADMAP.md Phase 5b: every entity's current dimension is now shown
-    /// as an always-visible, directly-tappable on-screen label) shares this
-    /// with `selectNearestEntity`'s geometric-tap fallback rather than
-    /// duplicating the dimension-seeding logic.
-    func selectSketchEntity(_ id: SketchEntityID) {
-        if let sketch = activeSketch,
-           let free = Self.pointDimensions(in: sketch).first(where: { $0.id.uuid == id.uuid }) {
-            clearRegionSelection()
-            selectedSketchEntity = nil
-            selectedPointDimension = free.id
-            dimensionValue = free.value
-            return
+    /// A tap on a dimension label (ROADMAP.md Phase 5b: every dimension is an
+    /// always-visible, directly tappable label): selects what it measures --
+    /// the line or circle, or a point-to-point dimension itself -- alone, so
+    /// the field shows its value.
+    func selectDimensionLabel(_ id: SketchEntityID) {
+        guard let sketch = activeSketch else { return }
+        if let free = Self.pointDimensions(in: sketch).first(where: { $0.id.uuid == id.uuid }) {
+            selection.set([.sketchConstraint(free.id)])
+        } else if let entity = sketch.entities[id] {
+            selection.set([.sketchEntity(id, entity.selectionShape)])
         }
-        guard activeSketch?.entities[id] != nil else { return }
-        selectedPointDimension = nil
-        clearRegionSelection() // one selection at a time, same as a tap
-        selectedSketchEntity = id
-        seedDimensionValue(for: id)
-    }
-
-    private func seedDimensionValue(for id: SketchEntityID) {
-        guard let sketch = activeSketch, let entity = sketch.entities[id] else { return }
-        func position(_ id: SketchPointID) -> Point2? { solvedSketch?.points[id] ?? sketch.points[id] }
-        switch entity {
-        case .line(let p1, let p2):
-            if let a = position(p1), let b = position(p2) { dimensionValue = a.distance(to: b) }
-        case .circle(_, let radius):
-            dimensionValue = solvedSketch?.radii[id] ?? radius
-        case .arc(_, let radius, _, _):
-            dimensionValue = solvedSketch?.radii[id] ?? radius
-        }
+        updateSketchRenderGeometry()
     }
 
     private static func distance(from p: Point2, toSegment a: Point2, _ b: Point2) -> Double {
@@ -2188,38 +2272,6 @@ final class AppModel: ObservableObject {
         guard lengthSquared > 1e-12 else { return p.distance(to: a) }
         let t = max(0, min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / lengthSquared))
         return p.distance(to: Point2(x: a.x + abx * t, y: a.y + aby * t))
-    }
-
-    /// Adds or updates (never accumulates, see `dimensionConstraints`) the
-    /// selected entity's driving constraint -- `.distance` for a line
-    /// (covers a rectangle's edges too, since a rectangle is just four
-    /// lines per SS5.1), `.radius` for a circle/arc -- and re-solves.
-    func commitDimension() {
-        guard let selectedSketchEntity, var sketch = activeSketch,
-              let entity = sketch.entities[selectedSketchEntity] else { return }
-
-        switch entity {
-        case .line(let p1, let p2):
-            setOrUpdateConstraint(ownerKey: selectedSketchEntity, in: &sketch) {
-                .distance(.point(p1), .point(p2), self.dimensionValue)
-            }
-        case .circle, .arc:
-            setOrUpdateConstraint(ownerKey: selectedSketchEntity, in: &sketch) {
-                .radius(selectedSketchEntity, self.dimensionValue)
-            }
-        }
-
-        activeSketch = sketch
-        resolveActiveSketch()
-    }
-
-    private func setOrUpdateConstraint(ownerKey: SketchEntityID, in sketch: inout Sketch, make: () -> SketchConstraint) {
-        if let existingID = dimensionConstraints[ownerKey] {
-            sketch.constraints[existingID] = make()
-        } else {
-            let newID = sketch.addConstraint(make())
-            dimensionConstraints[ownerKey] = newID
-        }
     }
 
     /// A cheap, solve-free preview of the shape being dragged out, shown
@@ -2259,7 +2311,8 @@ final class AppModel: ObservableObject {
             sketchPolylines = []
             sketchDimensionLabels = []
             sketchDimensionLines = []
-            clearRegionSelection()
+            sketchSelectionOutlines = []
+            resolvedSelectedRegions = []
             regionCount = 0
             return
         }
@@ -2277,42 +2330,73 @@ final class AppModel: ObservableObject {
             }
         }
 
-        refreshSelectedEntityOutline()
         if let solvedSketch {
             let suppressed = Self.suppressedParallelDuplicateLines(sketch: sketch, solved: solvedSketch)
             (sketchDimensionLabels, sketchDimensionLines) = dimensionAnnotations(
                 sketch: sketch, solved: solvedSketch, datum: datum, suppressing: suppressed)
-            refreshRegions(sketch: sketch, solved: solvedSketch, datum: datum)
         } else {
             sketchDimensionLabels = []
             sketchDimensionLines = []
-            clearRegionSelection()
-            regionCount = 0
         }
+        refreshSketchSelectionOutlines()
     }
 
-    /// Recomputes how many closed regions the sketch has, and re-resolves
-    /// the current selection against them (ROADMAP.md Phase 6a). Re-resolving
-    /// every time is what keeps the highlight glued to the geometry while
-    /// the user drags a corner or retypes a dimension -- and drops the
-    /// selection the moment its seed point stops being inside anything,
-    /// which correctly re-ghosts the Extrude tool rather than leaving it
-    /// armed over a region that no longer exists.
-    private func refreshRegions(sketch: Sketch, solved: SolvedSketch, datum: Datum) {
-        let regions = (try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)) ?? []
-        regionCount = regions.count
-
-        guard let selectedRegion,
-              let match = regions.first(where: {
-                  SketchProfileBuilder.contains(point: selectedRegion.seedPoint, region: $0)
-              })
-        else {
-            clearRegionSelection()
+    /// Re-resolves the sketch selection against the current solve and draws
+    /// it (ROADMAP.md Phase 6a, multi-select since U1). Re-resolving every
+    /// time is what keeps a region's highlight glued to the geometry while
+    /// the user drags a corner or retypes a dimension -- and drops an item
+    /// the moment it stops existing (a region whose seed point is no longer
+    /// inside anything, an entity that was deleted), which correctly
+    /// re-ghosts the tools that needed it.
+    func refreshSketchSelectionOutlines() {
+        guard let sketch = activeSketch, let datum = sketchDatum, let solved = solvedSketch else {
+            sketchSelectionOutlines = []
+            resolvedSelectedRegions = []
+            regionCount = 0
             return
         }
-        selectedRegionOutline = Self.worldOutline(of: match, datum: datum)
-        selectedRegionSegments = match
-        selectedRegionEntityIDs = entities(bounding: match, in: sketch, solved: solved)
+        let regions = (try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)) ?? []
+        regionCount = regions.count
+        func region(containing point: Point2) -> [ProfileSegment]? {
+            regions.first { SketchProfileBuilder.contains(point: point, region: $0) }
+        }
+
+        var pruned = selection
+        pruned.remove { item in
+            switch item {
+            case .sketchEntity(let id, _): return sketch.entities[id] == nil
+            case .sketchPoint(let id): return solved.points[id] == nil
+            case .sketchConstraint(let id): return sketch.constraints[id] == nil
+            case .sketchRegion(let ref): return region(containing: ref.seedPoint) == nil
+            default: return false
+            }
+        }
+        if pruned != selection {
+            selection = pruned
+            interaction.send(.selectionChanged(isEmpty: selection.isEmpty))
+        }
+
+        resolvedSelectedRegions = selection.regions.compactMap { ref in
+            region(containing: ref.seedPoint).map {
+                ResolvedRegion(ref: ref, segments: $0, entities: entities(bounding: $0, in: sketch, solved: solved))
+            }
+        }
+        func world(_ local: [Point2]) -> [SIMD3<Float>] {
+            local.map { point in
+                let w = datum.worldPoint(from: point)
+                return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
+            }
+        }
+        var outlines = resolvedSelectedRegions.compactMap { Self.worldOutline(of: $0.segments, datum: datum) }
+        for id in selection.entities {
+            if let local = Self.entityPolyline(id, sketch: sketch, solved: solved) { outlines.append(world(local)) }
+        }
+        for id in selection.points {
+            if let p = solved.points[id] {
+                outlines.append(world(Self.circlePolyline(center: p, radius: 5 * sketchPlaneUnitsPerPoint, steps: 16)))
+            }
+        }
+        sketchSelectionOutlines = outlines
     }
 
     /// The entities whose geometry makes up `region`'s boundary. A region is
@@ -2358,54 +2442,46 @@ final class AppModel: ObservableObject {
         return result
     }
 
-    /// Draws the selected entity (if any) as a highlight.
-    private func refreshSelectedEntityOutline() {
-        guard let id = selectedSketchEntity, let sketch = activeSketch, let datum = sketchDatum,
-              let solved = solvedSketch, let entity = sketch.entities[id] else {
-            selectedEntityOutline = nil
-            return
-        }
-        let local: [Point2]
-        switch entity {
-        case .line(let p1, let p2):
-            guard let a = solved.points[p1], let b = solved.points[p2] else { selectedEntityOutline = nil; return }
-            local = [a, b]
-        case .circle(let center, _):
-            guard let c = solved.points[center], let r = solved.radii[id] else { selectedEntityOutline = nil; return }
-            local = Self.circlePolyline(center: c, radius: r)
-        case .arc(let center, _, _, _):
-            guard let c = solved.points[center], let r = solved.radii[id], let angles = solved.arcAngles[id] else {
-                selectedEntityOutline = nil; return
-            }
-            local = Self.arcPolyline(center: c, radius: r, start: angles.start, end: angles.end)
-        }
-        selectedEntityOutline = local.map { point in
-            let world = datum.worldPoint(from: point)
-            return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
+    /// An entity's drawn shape, in local sketch coordinates.
+    private static func entityPolyline(_ id: SketchEntityID, sketch: Sketch, solved: SolvedSketch) -> [Point2]? {
+        switch sketch.entities[id] {
+        case .line(let p1, let p2)?:
+            guard let a = solved.points[p1], let b = solved.points[p2] else { return nil }
+            return [a, b]
+        case .circle(let center, _)?:
+            guard let c = solved.points[center], let r = solved.radii[id] else { return nil }
+            return circlePolyline(center: c, radius: r)
+        case .arc(let center, _, _, _)?:
+            guard let c = solved.points[center], let r = solved.radii[id], let angles = solved.arcAngles[id] else { return nil }
+            return arcPolyline(center: c, radius: r, start: angles.start, end: angles.end)
+        case nil:
+            return nil
         }
     }
 
     // MARK: - Delete / move the selection
 
-    /// The entities Delete and Move act on: the one selected entity, else
-    /// every edge of the selected shape.
+    /// The entities Delete and Move act on: every selected line or circle,
+    /// plus every edge of every selected shape.
     private var selectionEntityIDs: Set<SketchEntityID> {
-        if let id = selectedSketchEntity { return [id] }
-        return selectedRegionEntityIDs
+        var ids = Set(selection.entities)
+        for region in resolvedSelectedRegions { ids.formUnion(region.entities) }
+        return ids
     }
 
-    /// Removes the selected line/circle/shape from the sketch. A shape takes
-    /// all of its edges with it; points and constraints that only existed
-    /// for them go too (`Sketch.removeEntities`).
+    /// Removes everything selected: lines, circles and shapes (a shape takes
+    /// all of its edges with it), whatever uses a selected point, and
+    /// selected dimensions. Points and constraints that only existed for the
+    /// removed entities go too (`Sketch.removeEntities`).
     func deleteSketchSelection() {
-        guard var sketch = activeSketch else { return }
-        let ids = selectionEntityIDs
-        guard !ids.isEmpty else { return }
+        guard var sketch = activeSketch, selection.hasSketchItems else { return }
+        var ids = selectionEntityIDs
+        let points = Set(selection.points)
+        for (id, entity) in sketch.entities where !points.isDisjoint(with: entity.pointIDs) { ids.insert(id) }
+        for cid in selection.constraints { sketch.constraints[cid] = nil }
         sketch.removeEntities(ids)
-        dimensionConstraints = dimensionConstraints.filter { sketch.entities[$0.key] != nil }
         for id in ids { dimensionPlacements.removeValue(forKey: id) }
-        selectedSketchEntity = nil
-        clearRegionSelection()
+        selection.clear()
         activeSketch = sketch
         if sketch.entities.isEmpty {
             solvedSketch = nil
@@ -2416,20 +2492,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Whether `point` is on the selection's body -- on the selected line or
-    /// circle, or inside / on the edge of the selected shape. Decides if a
+    /// Whether `point` is on the selection's body -- on a selected line or
+    /// circle, or inside / on the edge of a selected shape. Decides if a
     /// Select-mode touch-down starts moving the selection instead of orbiting.
     func isPointOnSketchSelection(_ point: Point2, radius: Double) -> Bool {
         guard let sketch = activeSketch else { return false }
-        if let id = selectedSketchEntity, let entity = sketch.entities[id] {
-            return (distance(from: point, to: entity, id: id, in: sketch) ?? .infinity) <= radius
+        for region in resolvedSelectedRegions where SketchProfileBuilder.contains(point: point, region: region.segments) {
+            return true
         }
-        if let segments = selectedRegionSegments {
-            if SketchProfileBuilder.contains(point: point, region: segments) { return true }
-            for id in selectedRegionEntityIDs {
-                if let entity = sketch.entities[id],
-                   (distance(from: point, to: entity, id: id, in: sketch) ?? .infinity) <= radius { return true }
-            }
+        for id in selectionEntityIDs {
+            if let entity = sketch.entities[id],
+               (distance(from: point, to: entity, id: id, in: sketch) ?? .infinity) <= radius { return true }
         }
         return false
     }
@@ -2442,10 +2515,11 @@ final class AppModel: ObservableObject {
                 if let position = solved.points[pointID] { originals[pointID] = position }
             }
         }
+        for pointID in selection.points {
+            if let position = solved.points[pointID] { originals[pointID] = position }
+        }
         guard !originals.isEmpty else { return }
-        selectionMove = SelectionMove(
-            start: point, originals: originals,
-            regionOutline: selectedRegionOutline, entityOutline: selectedEntityOutline)
+        selectionMove = SelectionMove(start: point, originals: originals, outlines: sketchSelectionOutlines)
     }
 
     /// Shows the selection at its dragged position without touching the
@@ -2465,15 +2539,16 @@ final class AppModel: ObservableObject {
         let origin = datum.worldPoint(from: .zero)
         let moved = datum.worldPoint(from: move.delta)
         let shift = SIMD3<Float>(Float(moved.x - origin.x), Float(moved.y - origin.y), Float(moved.z - origin.z))
-        selectedRegionOutline = move.regionOutline.map { $0.map { $0 + shift } }
-        selectedEntityOutline = move.entityOutline.map { $0.map { $0 + shift } }
+        sketchSelectionOutlines = move.outlines.map { $0.map { $0 + shift } }
     }
 
-    private func commitSelectionMove() {
+    private func commitSelectionMove(endingAt point: Point2) {
         defer { selectionMove = nil }
         guard let move = selectionMove, var sketch = activeSketch else { return }
         guard move.delta.distance(to: .zero) > tapVsDragDistance else {
-            updateSketchRenderGeometry() // a tap on the selection, not a move
+            // A tap on the selection, not a move: it toggles what's under it.
+            sketchTapped(move.start)
+            updateSketchRenderGeometry()
             return
         }
         let moved = Set(move.originals.keys)
@@ -2490,69 +2565,43 @@ final class AppModel: ObservableObject {
         }.map(\.key)
         for id in detached { sketch.constraints.removeValue(forKey: id) }
 
-        if let region = selectedRegion {
-            selectedRegion = SketchRegionRef(seedPoint: Point2(
-                x: region.seedPoint.x + move.delta.x, y: region.seedPoint.y + move.delta.y))
+        // Selected regions are remembered by a point inside; it moves too.
+        for ref in selection.regions {
+            selection.replace(.sketchRegion(ref), with: .sketchRegion(SketchRegionRef(seedPoint: Point2(
+                x: ref.seedPoint.x + move.delta.x, y: ref.seedPoint.y + move.delta.y))))
         }
         activeSketch = sketch
         resolveActiveSketch()
     }
 
-    /// A plain tap on the sketch plane while in Select mode (ROADMAP.md
-    /// Phase 6a) -- routed from `MetalView.Coordinator.handleTap`, which is
-    /// the only tap path that survives Select mode (the raw-touch stream
-    /// only claims a touch there when it lands on something grabbable).
-    /// Tapping inside a closed region selects it; tapping anywhere else
-    /// clears the selection.
+    /// A tap on the sketch plane (ROADMAP.md Phase 6a; toggling since U1):
+    /// a line or circle under the finger wins, so it can be picked on its
+    /// own; otherwise the closed shape the tap is inside; otherwise -- empty
+    /// space -- the sketch selection clears.
     func sketchTapped(_ point: Point2) {
-        guard activeSketch != nil, toolMode == .none else { return }
-        if pointDimensionMode {
-            if let solvedSketch {
-                let hit = solvedSketch.points
-                    .map { (id: $0.key, d: point.distance(to: $0.value)) }
-                    .filter { $0.d <= snapRadius * 1.5 }
-                    .min { $0.d < $1.d }
-                if let hit { pickDimensionPoint(hit.id) }
-            }
+        guard let sketch = activeSketch else { return }
+        if let id = nearestEntity(to: point), let entity = sketch.entities[id] {
+            selection.tap(.sketchEntity(id, entity.selectionShape))
             return
         }
-        // A line or circle under the finger wins (so it can be deleted or
-        // moved on its own); otherwise the closed shape it's inside.
-        selectNearestEntity(near: point)
-        if selectedSketchEntity != nil {
-            clearRegionSelection()
-        } else {
-            selectRegion(containing: point)
-        }
-        refreshSelectedEntityOutline()
-    }
-
-    /// Selects the region containing `point` (a sketch-plane tap), or clears
-    /// the selection if the tap landed outside every region -- tapping empty
-    /// space to deselect is the same gesture users expect everywhere else.
-    /// The stored reference is the *tap point itself* rather than, say, the
-    /// region's centroid: it's already known to be inside, it survives the
-    /// region being reshaped around it, and it needs no recomputation.
-    private func selectRegion(containing point: Point2) {
-        guard let sketch = activeSketch, let solved = solvedSketch, let datum = sketchDatum,
+        guard let solved = solvedSketch,
               let regions = try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved),
               let match = regions.first(where: { SketchProfileBuilder.contains(point: point, region: $0) })
         else {
-            clearRegionSelection()
+            selection.clear()
             return
         }
-        selectedSketchEntity = nil // a region and an entity are different selections
-        selectedRegion = SketchRegionRef(seedPoint: point)
-        selectedRegionOutline = Self.worldOutline(of: match, datum: datum)
-        selectedRegionSegments = match
-        selectedRegionEntityIDs = entities(bounding: match, in: sketch, solved: solved)
-    }
-
-    private func clearRegionSelection() {
-        selectedRegion = nil
-        selectedRegionOutline = nil
-        selectedRegionEntityIDs = []
-        selectedRegionSegments = nil
+        // Each tap inside the same shape lands on a different seed point, so
+        // "already selected" means "a selected seed is in this shape".
+        if let existing = selection.regions.first(where: { SketchProfileBuilder.contains(point: $0.seedPoint, region: match) }) {
+            selection.tap(.sketchRegion(existing))
+        } else {
+            // The stored reference is the tap point itself rather than, say,
+            // the region's centroid: it's already known to be inside, it
+            // survives the region being reshaped around it, and it needs no
+            // recomputation.
+            selection.tap(.sketchRegion(SketchRegionRef(seedPoint: point)))
+        }
     }
 
     /// A region's boundary as a closed world-space polyline for the
@@ -2720,116 +2769,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: - Picking (Phase 3, extended Phase 5)
+    // MARK: - Picking (Phase 3; selection since U1, see AppModel+Selection.swift)
 
-    /// Face picks stay a label only (Phase 3's original scope) -- neither
-    /// fillet/chamfer nor boolean need a face selection. Edge picks also
-    /// feed `pickedEdgePoint` while armed (`edgeSelectionMode ==
-    /// .tapToSelect`), by looking up that edge's already-computed polyline
-    /// in `edges` (Phase 3's `k_edge_polylines`) rather than needing any new
-    /// renderer/bridge plumbing.
-    func handlePick(_ pick: PickResult?) {
-        if moveToolActive {
-            selectBodyToMove(pick)
-            return
-        }
-        if measureToolActive {
-            measurePick(pick)
-            return
-        }
-        // ROADMAP.md Phase 6l: tapping anywhere else puts the extrude arrow
-        // away -- it used to stay up until "Done", sitting on the face you'd
-        // want to tap next.
-        if selectedExtrudeID != nil { selectExtrude(nil) }
-        switch pick {
-        case .face(let index):
-            let body = bodyRanges.first { $0.faces.contains(index) }.flatMap { range in bodies.first { $0.head == range.nodeID } }
-            if let body { activeBodyID = body.base }
-            selectionLabel = body.map { "Face of \($0.name)" } ?? "Face \(index)"
-            selectFace(at: index)
-        case .edge(let index):
-            clearFaceSelection()
-            let body = bodyRanges.first { $0.edges.contains(index) }.flatMap { range in bodies.first { $0.head == range.nodeID } }
-            if let body { activeBodyID = body.base }
-            selectionLabel = body.map { "Edge of \($0.name)" } ?? "Edge \(index)"
-            // Every picked edge must be on one body -- a fillet is one step on
-            // one body -- so an edge of a different body starts over there.
-            if edgeSelectionMode == .tapToSelect, let body,
-               let polyline = edges?.polylines.first(where: { $0.edgeIndex == index }) {
-                let point = Self.midpoint(of: polyline)
-                if pickedEdgeBody != body.base {
-                    pickedEdgeBody = body.base
-                    pickedEdgePoints = [point]
-                } else if let i = pickedEdgePoints.firstIndex(where: { Self.distance($0, point) < 1e-6 }) {
-                    pickedEdgePoints.remove(at: i)
-                } else {
-                    pickedEdgePoints.append(point)
-                }
-            }
-        case nil:
-            selectionLabel = nil
-            clearFaceSelection()
-        }
-    }
-
-    // MARK: - Phase 6b: picking a face to sketch on
-
-    /// Turns a picked face index into a sketch plane candidate, or explains
-    /// why it can't be one. Everything a sketch needs is resolved *now*, at
-    /// pick time, so the sidebar can say whether the button will work before
-    /// the user presses it -- rather than starting a sketch and failing.
-    ///
-    /// Any drawn body's face qualifies, staged ones included (ROADMAP.md
-    /// Phase 6l). Phase 6b offered only the tip's, and since New Body is the
-    /// extrude default, extruding on a face staged the result -- so the face
-    /// you had just extruded was the one face you couldn't draw on next.
-    private func selectFace(at index: Int) {
-        guard activeSketch == nil else {
-            // Mid-sketch, a viewport tap means "select a region" (Phase 6a),
-            // and the face that seated this sketch is already recorded in it.
-            clearFaceSelection()
-            return
-        }
-        guard let body = bodyRanges.first(where: { $0.faces.contains(index) }) else {
-            clearFaceSelection()
-            return
-        }
-        do {
-            let plane = try body.shape.planarFace(at: index - body.faces.lowerBound)
-            selectedFace = FaceSelection(node: body.nodeID, point: plane.origin, normal: plane.normal)
-            faceSelectionProblem = nil
-        } catch {
-            selectedFace = nil
-            faceSelectionProblem = "That face is curved -- a sketch needs a flat one."
-        }
-    }
-
-    private func clearFaceSelection() {
-        selectedFace = nil
-        faceSelectionProblem = nil
-    }
-
-    /// Re-resolves the standing face selection against the shape that just
-    /// finished evaluating -- an edit elsewhere in the timeline can move (or
-    /// remove) the face that was picked before it, and a stale centroid would
-    /// seat the next sketch somewhere the user never pointed at.
-    private func refreshFaceSelection() {
-        guard let selectedFace else { return }
-        guard doc.visibleBodies.contains(where: { $0.head == selectedFace.node }),
-              let shape = evaluatedShapes[selectedFace.node],
-              let plane = try? shape.planarFace(nearestTo: selectedFace.point, facing: selectedFace.normal)
-        else {
-            clearFaceSelection()
-            return
-        }
-        self.selectedFace = FaceSelection(node: selectedFace.node, point: plane.origin, normal: plane.normal)
-    }
-
-    private static func distance(_ a: Point3, _ b: Point3) -> Double {
-        ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)).squareRoot()
-    }
-
-    private static func midpoint(of polyline: EdgePolylines.Polyline) -> Point3 {
+    static func midpoint(of polyline: EdgePolylines.Polyline) -> Point3 {
         let count = polyline.pointCount
         guard count > 0 else { return .zero }
         let base = (count / 2) * 3

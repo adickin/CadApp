@@ -8,6 +8,12 @@ import CadKernel
 /// pinch zooms, enforced by excluding Pencil touches from the camera
 /// gesture recognizers (`gestureRecognizer(_:shouldReceive:)` below).
 ///
+/// ROADMAP.md Phase U1: this view no longer decides what a gesture *means*.
+/// Every recognizer and the raw-touch stream describe the gesture to
+/// `IntentMapper` (CadKernel) under the current `InputPreset`, and carry out
+/// the intent it returns -- which recognizers are enabled, which touches the
+/// raw stream claims, and what a tap or double-tap does all follow from it.
+///
 /// Phase 3 (ROADMAP.md) added picking: a one-finger tap selects a face/edge,
 /// and (on iPads where a Pencil supports it) `UIHoverGestureRecognizer`
 /// drives the hover highlight from SS7.3. Both go through the same
@@ -29,9 +35,9 @@ struct MetalView: UIViewRepresentable {
     var sketchPolylines: [[SIMD3<Float>]]
     var sketchDimensionLabels: [SketchDimensionLabel]
     var sketchDimensionLines: [[SIMD3<Float>]]
-    /// The selected region's boundary (ROADMAP.md Phase 6a), highlighted so
-    /// it's obvious which face an extrude would consume.
-    var sketchSelectedRegionOutline: [SIMD3<Float>]?
+    /// Everything selected in the sketch (ROADMAP.md Phase 6a's region, a
+    /// list since U1), highlighted so it's obvious what a tool would act on.
+    var sketchSelectionOutlines: [[SIMD3<Float>]]
     var sketchSnapHighlight: [SIMD3<Float>]?
     /// Every draggable sketch point's current position (ROADMAP.md Phase
     /// 5e), for `Coordinator`'s grab-a-point hit-test -- plain, like
@@ -43,15 +49,22 @@ struct MetalView: UIViewRepresentable {
     var activeDimensionLinePositions: [SketchEntityID: DimensionLineSegment]
     var toolMode: ToolMode
     var sketchDatum: Datum?
-    var onPick: ((PickResult?) -> Void)?
+    /// ROADMAP.md Phase U1: input preset and the twist-orbits setting --
+    /// `IntentMapper`'s inputs besides the gesture itself.
+    var inputPreset: InputPreset
+    var twistOrbits: Bool
+    /// What's selected on the model, for the renderer's highlight.
+    var selectionHighlight: SelectionHighlight
+    /// A tap or double-tap on the canvas, with the intent it maps to.
+    var onTap: ((CanvasTap) -> Void)?
+    /// The first time a Pencil touches the canvas (the automatic preset
+    /// switches to Touch + Pen).
+    var onPencilSeen: (() -> Void)?
     var onCameraDistanceChanged: ((Float) -> Void)?
     var onSketchTouchBegan: ((Point2, SketchGrabTarget?) -> Void)?
     var onSketchTouchMoved: ((Point2) -> Void)?
     var onSketchTouchEnded: ((Point2) -> Void)?
     var onSketchTouchCancelled: (() -> Void)?
-    /// A plain Select-mode tap on the sketch plane (ROADMAP.md Phase 6a) --
-    /// drives region selection; see `Coordinator.handleTap`.
-    var onSketchTapped: ((Point2) -> Void)?
     /// How many sketch-plane mm one screen point covers, reported on every
     /// sketch touch/tap so snap and hit radii stay finger-sized at any zoom.
     var onSketchScaleChanged: ((Double) -> Void)?
@@ -127,8 +140,21 @@ struct MetalView: UIViewRepresentable {
         let tap = UITapGestureRecognizer(
             target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tap.numberOfTapsRequired = 1
+        tap.delegate = context.coordinator
         view.addGestureRecognizer(tap)
         context.coordinator.tapRecognizer = tap
+
+        // ROADMAP.md Phase U1: double-tap (select upward / look at). The
+        // single tap deliberately doesn't wait for it to fail -- that would
+        // delay every selection by the double-tap interval -- so a double-tap
+        // also delivers two single taps first; selecting upward and looking
+        // at a face are both defined to work whatever those left selected.
+        let doubleTap = UITapGestureRecognizer(
+            target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = context.coordinator
+        view.addGestureRecognizer(doubleTap)
+        context.coordinator.doubleTapRecognizer = doubleTap
 
         // Pencil (and pointer) hover -- iPadOS only, silently does nothing
         // on hardware/OS combinations without it. Renderer.setHighlight
@@ -154,9 +180,13 @@ struct MetalView: UIViewRepresentable {
             coordinator?.unprojectToSketchPlane(at: location)
         }
         unprojector.tap = { [weak coordinator = context.coordinator] location in
-            coordinator?.tap(at: location)
+            coordinator?.tap(at: location, pointer: .finger, double: false)
         }
-        context.coordinator.onPick = onPick
+        context.coordinator.onTap = onTap
+        context.coordinator.onPencilSeen = onPencilSeen
+        context.coordinator.inputPreset = inputPreset
+        context.coordinator.twistOrbits = twistOrbits
+        context.coordinator.renderer?.selectionHighlight = selectionHighlight
         context.coordinator.renderer?.onDistanceChanged = onCameraDistanceChanged
         context.coordinator.toolMode = toolMode
         if context.coordinator.sketchDatum != sketchDatum, sketchDatum != nil {
@@ -176,7 +206,6 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.onSketchTouchMoved = onSketchTouchMoved
         context.coordinator.onSketchTouchEnded = onSketchTouchEnded
         context.coordinator.onSketchTouchCancelled = onSketchTouchCancelled
-        context.coordinator.onSketchTapped = onSketchTapped
         context.coordinator.onSketchScaleChanged = onSketchScaleChanged
         context.coordinator.selectionHitTest = selectionHitTest
         context.coordinator.renderer?.sketchDimensionLabels = sketchDimensionLabels
@@ -189,19 +218,16 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.moveHandles = moveHandles
         context.coordinator.renderer?.onMoveHandlesProjected = onMoveHandlesProjected
 
-        // SS7.6's one narrow branch point: which gesture drives which
-        // camera method flips here, everything else about `Camera` is
-        // untouched.
-        let toolActive = toolMode != .none
-        context.coordinator.orbitRecognizer?.isEnabled = !toolActive
-        context.coordinator.rotationRecognizer?.isEnabled = toolActive
-        // ROADMAP.md Phase 6l: with a draw tool armed the raw-touch stream
-        // already reads a short touch as a tap (`sketchTouchEnded`'s
-        // tap-vs-drag threshold), and a recognized tap cancels touches in the
-        // view -- it was cancelling strokes outright (seen under XCUITest's
-        // press-then-drag: the stroke began, then `touchesCancelled` with
-        // this recognizer in state `.ended`).
-        context.coordinator.tapRecognizer?.isEnabled = !toolActive
+        // Which recognizers are live follows from the intent layer: a
+        // one-finger drag that the preset says draws (Finger-only, pen armed)
+        // is left to the raw stream with orbit off, and the twist takes orbit
+        // over when the preset or the setting says so. The tap recognizers
+        // stay on; `shouldReceive` turns away the touches the raw stream owns.
+        let intentContext = context.coordinator.intentContext(overHandle: false)
+        context.coordinator.orbitRecognizer?.isEnabled =
+            IntentMapper.oneFingerDragIsCamera(context: intentContext, preset: inputPreset)
+        context.coordinator.rotationRecognizer?.isEnabled =
+            IntentMapper.intent(for: .twist, context: intentContext, preset: inputPreset) == .orbit
 
         // Always push an update, even when `mesh`/`edges` is nil -- ROADMAP.md
         // Phase 5 bug: `Renderer.update(mesh:)`/`update(edges:)` already
@@ -217,7 +243,7 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.update(sketchPolylines: sketchPolylines)
         context.coordinator.renderer?.update(sketchDimensionLines: sketchDimensionLines)
         context.coordinator.renderer?.update(sketchSnapHighlight: sketchSnapHighlight ?? [])
-        context.coordinator.renderer?.update(sketchSelectedRegion: sketchSelectedRegionOutline ?? [])
+        context.coordinator.renderer?.update(sketchSelection: sketchSelectionOutlines)
         context.coordinator.renderer?.update(sketchDatum: sketchDatum)
         uiView.setNeedsDisplay(uiView.bounds)
     }
@@ -229,8 +255,14 @@ struct MetalView: UIViewRepresentable {
         var orbitRecognizer: UIPanGestureRecognizer?
         var rotationRecognizer: UIRotationGestureRecognizer?
         var tapRecognizer: UITapGestureRecognizer?
+        var doubleTapRecognizer: UITapGestureRecognizer?
 
-        var onPick: ((PickResult?) -> Void)?
+        var onTap: ((CanvasTap) -> Void)?
+        var onPencilSeen: (() -> Void)?
+        var inputPreset: InputPreset = .fingerOnly
+        var twistOrbits = false
+        /// Pointer kind of the touch a tap recognizer last accepted.
+        private var lastTapPointer: PointerKind = .finger
         var toolMode: ToolMode = .none
         var sketchDatum: Datum?
         var activeSketchPointPositions: [SketchPointID: Point2] = [:]
@@ -239,30 +271,55 @@ struct MetalView: UIViewRepresentable {
         var onSketchTouchMoved: ((Point2) -> Void)?
         var onSketchTouchEnded: ((Point2) -> Void)?
         var onSketchTouchCancelled: (() -> Void)?
-        var onSketchTapped: ((Point2) -> Void)?
         var onSketchScaleChanged: ((Double) -> Void)?
         var selectionHitTest: ((Point2, Double) -> Bool)?
 
-        /// Selection made by a tap, kept displayed while a hover isn't
-        /// active over something else -- hover shows a live preview
-        /// (SS7.3) but shouldn't stomp on what was actually committed.
-        private var selected: PickResult?
+        // MARK: Intents (ROADMAP.md Phase U1)
+
+        func intentContext(overHandle: Bool) -> IntentContext {
+            IntentContext(drawToolArmed: sketchDatum != nil && toolMode != .none,
+                          overHandle: overHandle, twistOrbits: twistOrbits)
+        }
+
+        static func pointer(of touch: UITouch) -> PointerKind {
+            touch.type == .pencil ? .pencil : .finger
+        }
+
+        /// Whether the raw-touch stream takes this touch: the preset says a
+        /// drag starting here draws, or it landed on something grabbable.
+        func rawStreamClaims(_ touch: UITouch, touchCount: Int, in view: MTKView) -> Bool {
+            let pointer = Self.pointer(of: touch)
+            guard pointer == .pencil || touchCount == 1 else { return false }
+            let over = grabbableTarget(at: touch.location(in: view), in: view) != nil
+            let intent = IntentMapper.intent(
+                for: .drag(pointer, touches: 1), context: intentContext(overHandle: over), preset: inputPreset)
+            return intent == .drawStroke || intent == .dragHandle
+        }
 
         // MARK: Camera gestures (finger-only, SS7.1)
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard touch.type != .pencil else { return false }
-            // ROADMAP.md Phase 5e (widened Phase 5g): a one-finger
-            // touch-down on an existing sketch point or dimension, in
-            // Select mode, must go to dragging instead of orbit --
-            // rejecting it here (before `orbitRecognizer` ever begins
-            // recognizing) is what lets `SketchCapableMTKView`'s raw-touch
-            // stream claim it instead, the same way disabling
-            // `orbitRecognizer` entirely already does while a draw tool is
-            // armed (see that type's own doc comment).
-            if gestureRecognizer === orbitRecognizer, toolMode == .none, let view,
-               grabbableTarget(at: touch.location(in: view), in: view) != nil {
-                return false
+            let pointer = Self.pointer(of: touch)
+            if pointer == .pencil { onPencilSeen?() }
+            guard let view else { return false }
+            if gestureRecognizer === tapRecognizer || gestureRecognizer === doubleTapRecognizer {
+                // A touch the raw stream draws with or drags reads its own
+                // taps (`sketchTouchEnded`'s tap-vs-drag threshold); a
+                // recognized tap would also cancel its touches in the view,
+                // which cut strokes off outright (ROADMAP.md Phase 6l).
+                if rawStreamClaims(touch, touchCount: 1, in: view) { return false }
+                lastTapPointer = pointer
+                return true
+            }
+            // Fingers navigate (SS7.1, doc SS2): camera gestures never see the pen.
+            guard pointer == .finger else { return false }
+            if gestureRecognizer === orbitRecognizer {
+                // A one-finger touch-down on a sketch point, dimension or the
+                // selection drags it instead (Phase 5e/5g) -- rejecting it
+                // here, before orbit begins, is what lets the raw stream claim it.
+                let over = grabbableTarget(at: touch.location(in: view), in: view) != nil
+                return IntentMapper.intent(for: .drag(.finger, touches: 1),
+                                           context: intentContext(overHandle: over), preset: inputPreset) == .orbit
             }
             return true
         }
@@ -317,31 +374,31 @@ struct MetalView: UIViewRepresentable {
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
-            tap(at: gesture.location(in: view))
+            tap(at: gesture.location(in: view), pointer: lastTapPointer, double: false)
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            tap(at: gesture.location(in: view), pointer: lastTapPointer, double: true)
         }
 
         /// Everything a tap on the canvas does, at a view-coordinate point --
         /// also reached via `SketchPlaneUnprojector.tap` from SwiftUI overlays
         /// that sit on top of the canvas and would otherwise swallow it
-        /// (ROADMAP.md Phase 6l: the extrude arrow).
-        func tap(at location: CGPoint) {
+        /// (ROADMAP.md Phase 6l: the extrude arrow). Reports what's under it
+        /// -- the pick, and the point on the open sketch's plane -- with the
+        /// intent the preset gives the tap; the App layer does the rest.
+        func tap(at location: CGPoint, pointer: PointerKind, double: Bool) {
             guard let view, let renderer else { return }
-
-            // ROADMAP.md Phase 6a: while a sketch is open in Select mode,
-            // a tap also means "select the region I tapped inside" (or
-            // "deselect", tapping elsewhere). This is the only tap path that
-            // reaches the App layer in Select mode -- the raw-touch stream
-            // claims a touch there only when it lands on a grabbable point
-            // or dimension -- so region selection has to hang off it.
-            if toolMode == .none, sketchDatum != nil, let local = sketchPoint(at: location, in: view) {
+            var local: Point2?
+            if sketchDatum != nil {
+                local = sketchPoint(at: location, in: view)
                 reportScale(in: view)
-                onSketchTapped?(local)
             }
-
+            let gesture: RawGesture = double ? .doubleTap(pointer) : .tap(pointer)
+            let intent = IntentMapper.intent(for: gesture, context: intentContext(overHandle: false), preset: inputPreset)
             let pick = renderer.pick(at: location, viewSize: view.bounds.size)
-            selected = pick
-            renderer.highlight = pick
-            onPick?(pick)
+            onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent))
             view.setNeedsDisplay()
         }
 
@@ -349,10 +406,9 @@ struct MetalView: UIViewRepresentable {
             guard let view = gesture.view, let renderer else { return }
             switch gesture.state {
             case .began, .changed:
-                let pick = renderer.pick(at: gesture.location(in: view), viewSize: view.bounds.size)
-                renderer.highlight = pick
+                renderer.highlight = renderer.pick(at: gesture.location(in: view), viewSize: view.bounds.size)
             default:
-                renderer.highlight = selected
+                renderer.highlight = nil
             }
             view.setNeedsDisplay()
         }
@@ -517,26 +573,19 @@ private final class SketchCapableMTKView: MTKView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         guard let coordinator else { return }
-        let toolActive = coordinator.toolMode != .none
 
         if activeSketchTouch == nil {
+            // ROADMAP.md Phase U1: the intent layer decides which touch this
+            // stream takes -- a Pencil wins if there is one (SS7.1), else a
+            // lone finger -- and only when the preset says that touch draws or
+            // it landed on something grabbable (`rawStreamClaims`). Otherwise
+            // it's left to the camera recognizers.
+            let count = event?.allTouches?.count ?? touches.count
             if let pencilTouch = touches.first(where: { $0.type == .pencil }) {
-                // Pencil behavior is unchanged by Phase 5e -- it only drives
-                // sketching while a draw tool is armed, same as before;
-                // point-dragging below is a finger/Select-mode-only addition,
-                // mirroring how orbit itself is finger-only (SS7.1).
-                if toolActive { activeSketchTouch = pencilTouch }
-            } else if (event?.allTouches?.count ?? touches.count) == 1, let touch = touches.first {
-                if toolActive {
-                    activeSketchTouch = touch
-                } else if coordinator.grabbableTarget(at: touch.location(in: self), in: self) != nil {
-                    // ROADMAP.md Phase 5e/5g: Select mode, but this
-                    // one-finger touch-down landed on an existing sketch
-                    // point or dimension -- `gestureRecognizer(_:shouldReceive:)`
-                    // already rejected it for `orbitRecognizer`, so claim it
-                    // here instead of letting it fall through to nothing.
-                    activeSketchTouch = touch
-                }
+                coordinator.onPencilSeen?()
+                if coordinator.rawStreamClaims(pencilTouch, touchCount: 1, in: self) { activeSketchTouch = pencilTouch }
+            } else if let touch = touches.first, coordinator.rawStreamClaims(touch, touchCount: count, in: self) {
+                activeSketchTouch = touch
             }
         }
         guard let activeSketchTouch, touches.contains(activeSketchTouch) else { return }
@@ -584,3 +633,4 @@ final class SketchPlaneUnprojector {
     /// on the canvas itself (ROADMAP.md Phase 6l).
     var tap: ((CGPoint) -> Void)?
 }
+

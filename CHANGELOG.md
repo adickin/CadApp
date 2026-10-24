@@ -5,6 +5,41 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U1: Selection, tool registry, input presets
+
+### Added
+- `CadKernel.Selection`: one multi-item selection (bodies, faces, edges,
+  planes, sketch regions/lines/circles/points/dimensions) with the doc's
+  rules -- tap toggles, empty tap clears, double-tap selects upward.
+- `CadKernel.ToolRegistry`: every tool as data (accepted selection patterns,
+  priority, default, modal, rail group); usage-ranked suggestions.
+- `CadKernel.InteractionMachine`: idle / selecting / tool-active /
+  sketch(pen) / handle-drag.
+- `CadKernel.IntentMapper` with Touch + Pen and Finger-only presets
+  (Automatic until a Pencil is seen) and a twist-orbits setting (Info page).
+- Selection highlight on the model (faces, edges, whole bodies) via a
+  selection buffer in the shaders.
+- Sketch constraint tools on a selection: Horizontal, Vertical, Parallel,
+  Perpendicular, Equal, Coincident, Concentric.
+- Double-tap on the canvas.
+
+### Changed
+- Sketch dimensions follow the selection (pulled forward from U4): one line,
+  one circle, two points, or a tapped dimension label; Remove dimension.
+  The Dimension rail button and mode are gone. Tapping a point selects it
+  (dragging still moves it); taps toggle; several lines/shapes can be
+  selected, deleted and dragged together.
+- Move acts on the selected body; Measure measures two selected faces/edges
+  (or bodies, between centres); Fillet/Chamfer take the selected edges.
+- Combine panel replaced by Union/Subtract/Intersect acting on the selected
+  bodies (first selected is the target).
+
+### Fixed
+- `DimensionLabelTests` was vacuous: its query matched the rail's "Revolve".
+
+### Tests
+- Kernel 170 (27 new). UI 13 (3 new in `SelectionUITests`).
+
 ## [Unreleased] — Phase U6: Bodies instead of staging
 
 Done before U1 -- see ROADMAP.md. The document is now N first-class bodies;

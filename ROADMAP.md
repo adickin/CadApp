@@ -1722,26 +1722,67 @@ in the `CadKernel` package so it runs headlessly; gestures/layout get
 `CadAppUITests` coverage where possible and a manual on-device checklist
 regardless.
 
-## Phase U1 — Selection, tool registry, input presets — STATUS: planned
+## Phase U1 — Selection, tool registry, input presets — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
-Mostly invisible; everything after builds on it.
+Mostly invisible; everything after builds on it. Done after U6 (see there).
 
-1. [ ] **Selection model** (doc §4): typed multi-selection of faces, edges,
-   bodies, sketch regions, sketch entities, sketch points. Tap toggles, tap on
-   empty canvas clears, double-tap promotes face → body. Replaces
-   `selectedFace` / `pickedEdgePoint` / `moveTarget` / `measureFirst` /
-   `selectedSketchEntity` / `selectedRegion` as separate one-off slots.
-2. [ ] **Tool registry:** `{ id, accepts: [SelectionSignature], priority,
-   isDefault }`, ranked by priority and per-user use count; top 4–6 shown,
-   rest under More.
-3. [ ] **Interaction state machine:** idle / selecting / tool-active /
-   handle-drag / sketch, replacing the current spread of booleans
-   (`moveToolActive`, `measureToolActive`, `isChoosingSurface`,
-   `pointDimensionMode`, …).
-4. [ ] **Intent layer + presets** (doc §2): `orbit`, `pan`, `zoom`, `select`,
-   `drag-handle`, `invoke-tool`; Touch + Pen and Finger-only presets (see
-   deviation 1). `MetalView`'s recognizers and raw-touch view map onto
-   intents instead of deciding behavior themselves.
+1. [x] **Selection model** (`CadKernel.Selection`): one typed multi-selection
+   of bodies, faces, edges, planes, sketch regions, lines, circles, points and
+   dimensions. Tap toggles, tap on empty canvas clears, double-tap promotes
+   face -> body; sketch and model items never mix; picking a part of a body
+   that's selected whole refines to the part. Faces/edges are remembered by
+   centroid/midpoint (planar faces also by normal) and re-found after every
+   rebuild. Replaces `selectedFace`, `pickedEdgePoint(s)`, `moveTarget`,
+   `measureFirst`, `selectedSketchEntity`, `selectedRegion`,
+   `selectedPointDimension`. The model draws the selection with a new
+   selection buffer in the shaders (face-id and edge-index ranges; a body is
+   its face range). Bodies can be selected from the Features list too.
+2. [x] **Tool registry** (`CadKernel.ToolRegistry`): every tool as
+   `{ id, accepts: [SelectionPattern], priority, isDefault, isModal, group }`,
+   ranked by priority plus `8 * log2(1 + uses)` (persisted per tool); top 5
+   shown, rest under More; the default is the highest-*priority* default
+   (usage never picks it). The inspector's "Tools" page lists the immediate
+   tools the registry offers for the selection (Union/Subtract/Intersect,
+   Select Body, Hide, Delete) -- U3 turns that into the Smart menu.
+3. [x] **Interaction state machine** (`CadKernel.InteractionMachine`): idle /
+   selecting / tool-active / sketch(pen) / handle-drag, with refused
+   transitions instead of half-applied ones. Replaces `moveToolActive`,
+   `measureToolActive`, `isChoosingSurface` (= Sketch tool active),
+   `pointDimensionMode` (retired, see below) and `toolMode` (now a view of the
+   armed pen).
+4. [x] **Intent layer + presets** (`CadKernel.IntentMapper`): `orbit`, `pan`,
+   `zoom`, `select`, `selectUpward`, `lookAt`, `drawStroke`, `dragHandle`.
+   `MetalView` describes each gesture and does what the mapper says --
+   which recognizers are on, which touches the raw stream claims, what a tap
+   means. Touch + Pen and Finger-only presets plus Automatic (Finger-only
+   until a Pencil touch is seen), and a twist-orbits setting, in Info.
+   New double-tap recognizer (no single-tap delay: the single taps a
+   double-tap delivers first don't matter to what it does).
+
+**Pulled forward from U4:** selection-based sketch dimensions. The Dimension
+mode is gone: one line -> Length, one circle -> Radius, two points ->
+Distance, a dimension label -> that dimension, with Remove. Constraint tools
+on the sketch selection: Horizontal, Vertical, Parallel, Perpendicular,
+Equal, Coincident, Concentric -- applied only if the sketch still solves.
+Tangent isn't offered: the solver bridge has line-arc and arc-arc tangency
+only, and nothing draws arcs.
+
+Kernel: 27 tests (`InteractionModelTests`). UI: `SelectionUITests` -- tap
+toggles / empty tap clears / double-tap selects the body; dimension field
+follows the selection and suggests constraints; Touch + Pen orbits on a
+one-finger drag with Line armed where Finger-only draws.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device -- in particular the Pencil paths (pen
+  double-tap select upward, pen drag on a point) have no simulator coverage.
+- [ ] Finger double-tap selects upward for now; U4 makes it "look at and
+  sketch" on a flat face.
+- [ ] A selected point dimension's label isn't highlighted in the canvas
+  (the inspector shows it).
+- [ ] **Found while testing:** `DimensionLabelTests` (6l) searched static
+  texts beginning with "R" and matched the rail's "Revolve", never the radius
+  label; fixed (labels are buttons) and it passes against the real label.
 
 ## Phase U2 — Screen layout — STATUS: planned
 

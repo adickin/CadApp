@@ -87,7 +87,7 @@ final class FaceSketchTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Body 3"].exists, "nothing should be left as a body of its own")
         app.buttons["Features"].tap(); sleep(1)
         XCTAssertEqual(app.staticTexts.matching(identifier: "Boolean union").count, 1)
-        XCTAssertTrue(app.staticTexts["Body 1"].exists)
+        XCTAssertTrue(app.buttons["Body 1"].exists)
     }
 
     /// Undo with a sketch open on a body that the undo removes closes the

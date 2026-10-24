@@ -12,7 +12,6 @@ struct ContentView: View {
     /// `@State` here only to keep one instance across body re-evaluations;
     /// see `SketchPlaneUnprojector` for why it isn't a `@State` closure.
     @State private var unprojector = SketchPlaneUnprojector()
-    @State private var inspector: InspectorTool = .none
     @State private var inspectorTab: InspectorTab = .tool
     @State private var confirmingClear = false
     /// Either side panel can be slid away to give the model the whole screen.
@@ -51,10 +50,6 @@ struct ContentView: View {
         }
     }
 
-    private enum InspectorTool: Equatable {
-        case none, box, cylinder, filletChamfer, combine, move, measure
-    }
-
     var body: some View {
         HStack(spacing: 0) {
             if railVisible {
@@ -68,19 +63,22 @@ struct ContentView: View {
                 sketchPolylines: model.sketchPolylines,
                 sketchDimensionLabels: model.sketchDimensionLabels,
                 sketchDimensionLines: model.sketchDimensionLines,
-                sketchSelectedRegionOutline: model.selectedRegionOutline ?? model.selectedEntityOutline,
+                sketchSelectionOutlines: model.sketchSelectionOutlines,
                 sketchSnapHighlight: model.sketchSnapHighlight,
                 activeSketchPointPositions: model.activeSketchPointPositions,
                 activeDimensionLinePositions: model.activeDimensionLinePositions,
                 toolMode: model.toolMode,
                 sketchDatum: model.sketchDatum,
-                onPick: { hideKeyboard(); model.handlePick($0) },
+                inputPreset: model.inputPreset,
+                twistOrbits: model.twistOrbits,
+                selectionHighlight: model.selectionHighlight,
+                onTap: { hideKeyboard(); model.handleTap($0) },
+                onPencilSeen: { model.notePencilSeen() },
                 onCameraDistanceChanged: { model.updateAdaptiveTessellation(cameraDistance: $0) },
                 onSketchTouchBegan: { hideKeyboard(); model.sketchTouchBegan($0, grabbedTarget: $1) },
                 onSketchTouchMoved: { model.sketchTouchMoved($0) },
                 onSketchTouchEnded: { model.sketchTouchEnded($0) },
                 onSketchTouchCancelled: { model.sketchTouchCancelled() },
-                onSketchTapped: { model.sketchTapped($0) },
                 onSketchScaleChanged: { model.sketchPlaneUnitsPerPoint = $0 },
                 selectionHitTest: { model.isPointOnSketchSelection($0, radius: $1) },
                 onLabelsProjected: { labelOverlay.labels = $0 },
@@ -196,55 +194,51 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 railGroup("Sketch") {
                     RailButton(icon: "pencil.and.outline", title: "Sketch", enabled: !sketching,
-                               active: model.isChoosingSurface) {
-                        inspector = .none
-                        model.startSketchFlow()
-                    }
+                               active: model.isChoosingSurface) { model.invoke(.sketch) }
                 }
                 railGroup("Draw") {
                     RailButton(icon: "cursorarrow", title: "Select", enabled: sketching,
                                active: sketching && model.toolMode == .none) { model.selectTool(.none) }
                     RailButton(icon: "line.diagonal", title: "Line", enabled: sketching,
-                               active: model.toolMode == .line) { model.selectTool(.line) }
+                               active: model.toolMode == .line) { model.invoke(.line) }
                     RailButton(icon: "rectangle", title: "Rect", enabled: sketching,
-                               active: model.toolMode == .rectangle) { model.selectTool(.rectangle) }
+                               active: model.toolMode == .rectangle) { model.invoke(.rectangle) }
                     RailButton(icon: "circle", title: "Circle", enabled: sketching,
-                               active: model.toolMode == .circle) { model.selectTool(.circle) }
-                    RailButton(icon: "arrow.left.and.right", title: "Dimension", enabled: sketching,
-                               active: sketching && model.pointDimensionMode) { model.togglePointDimensionMode() }
+                               active: model.toolMode == .circle) { model.invoke(.circle) }
                     RailButton(icon: "minus.circle", title: "Delete",
-                               enabled: sketching && model.hasSketchSelection) { model.deleteSketchSelection() }
+                               enabled: sketching && model.hasSketchSelection) { model.invoke(.deleteSketchItems) }
                 }
                 railGroup("Solid") {
                     RailButton(icon: "arrow.up.to.line", title: "Extrude", enabled: sketching,
-                               active: sketching && model.sketchOpMode == .extrude) { model.sketchOpMode = .extrude }
+                               active: sketching && model.sketchOpMode == .extrude) { model.invoke(.extrude) }
                     RailButton(icon: "arrow.triangle.2.circlepath", title: "Revolve", enabled: sketching,
-                               active: sketching && model.sketchOpMode == .revolve) { model.sketchOpMode = .revolve }
+                               active: sketching && model.sketchOpMode == .revolve) { model.invoke(.revolve) }
                     RailButton(icon: "cube", title: "Box", enabled: !sketching,
-                               active: inspector == .box) { inspector = .box }
+                               active: model.activeTool == .box) { model.invoke(.box) }
                     RailButton(icon: "cylinder", title: "Cylinder", enabled: !sketching,
-                               active: inspector == .cylinder) { inspector = .cylinder }
+                               active: model.activeTool == .cylinder) { model.invoke(.cylinder) }
                 }
                 railGroup("Modify") {
                     RailButton(icon: "rectangle.roundedtop", title: "Fillet", enabled: !sketching && hasBody,
-                               active: inspector == .filletChamfer && model.filletChamferKind == .fillet) {
+                               active: model.activeTool == .fillet) {
                         model.filletChamferKind = .fillet
-                        inspector = .filletChamfer
+                        model.invoke(.fillet)
                     }
                     RailButton(icon: "triangle", title: "Chamfer", enabled: !sketching && hasBody,
-                               active: inspector == .filletChamfer && model.filletChamferKind == .chamfer) {
+                               active: model.activeTool == .chamfer) {
                         model.filletChamferKind = .chamfer
-                        inspector = .filletChamfer
+                        model.invoke(.chamfer)
                     }
                     RailButton(icon: "arrow.up.and.down.and.arrow.left.and.right", title: "Move",
                                enabled: !sketching && hasBody,
-                               active: inspector == .move) { inspector = inspector == .move ? .none : .move }
+                               active: model.moveToolActive) { model.invoke(.move) }
                     RailButton(icon: "ruler", title: "Measure",
                                enabled: !sketching && hasBody,
-                               active: inspector == .measure) { inspector = inspector == .measure ? .none : .measure }
-                    RailButton(icon: "plus.square.on.square", title: "Combine",
-                               enabled: !sketching && model.bodies.count >= 2,
-                               active: inspector == .combine) { inspector = .combine }
+                               active: model.measureToolActive) { model.invoke(.measure) }
+                    ForEach([ToolID.union, .subtract, .intersect], id: \.self) { tool in
+                        let spec = ToolRegistry.spec(tool)
+                        RailButton(icon: spec.icon, title: spec.title, enabled: model.canInvoke(tool)) { model.invoke(tool) }
+                    }
                 }
                 railGroup("Document") {
                     RailButton(icon: "arrow.uturn.backward", title: "Undo", enabled: model.canUndo) { model.undo() }
@@ -316,13 +310,8 @@ struct ContentView: View {
         .background(.regularMaterial)
         // Picking a tool, starting a sketch, or selecting an extrusion
         // brings the page that shows it to the front.
-        .onChange(of: inspector) { _, tool in
-            model.moveToolActive = (tool == .move)
-            model.measureToolActive = (tool == .measure)
-            if tool != .none { inspectorTab = .tool }
-        }
+        .onChange(of: model.activeTool) { _, tool in if tool != nil { inspectorTab = .tool } }
         .onChange(of: model.activeSketchIsPresent) { _, _ in inspectorTab = .tool }
-        .onChange(of: model.isChoosingSurface) { _, choosing in if choosing { inspectorTab = .tool } }
         .onChange(of: model.selectedExtrudeID) { _, id in if id != nil { inspectorTab = .extrusions } }
     }
 
@@ -330,24 +319,22 @@ struct ContentView: View {
     private var toolPage: some View {
         if model.activeSketchIsPresent {
             sketchInspector
-        } else if model.isChoosingSurface {
-            surfaceChooser
         } else {
-            switch inspector {
-            case .none: idleInspector
-            case .box: boxInspector
-            case .cylinder: cylinderInspector
-            case .filletChamfer: filletChamferSection
-            case .combine: combineSection
-            case .move: moveInspector
-            case .measure: measureInspector
+            switch model.activeTool {
+            case .sketch?: surfaceChooser
+            case .box?: boxInspector
+            case .cylinder?: cylinderInspector
+            case .fillet?, .chamfer?: filletChamferSection
+            case .move?: moveInspector
+            case .measure?: measureInspector
+            default: idleInspector
             }
         }
     }
 
     @ViewBuilder
     private var measureInspector: some View {
-        Text("Measure").font(.headline)
+        toolHeader("Measure")
         Text(model.measureMessage ?? "Tap a flat face or an edge.")
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -380,7 +367,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var moveInspector: some View {
-        Text("Move").font(.headline)
+        toolHeader("Move")
         if let target = model.moveTargetDescription {
             Text("\(target) selected. Drag an arrow in the view, or type an exact offset (mm).")
                 .font(.caption)
@@ -402,12 +389,40 @@ struct ContentView: View {
         }
     }
 
+    /// A modal tool's title with a Done button that ends it.
+    private func toolHeader(_ title: String) -> some View {
+        HStack {
+            Text(title).font(.headline)
+            Spacer()
+            Button("Done") { model.endTool() }.font(.caption)
+        }
+    }
+
     @ViewBuilder
     private var infoPage: some View {
         Text("Selection").font(.headline)
         Text(model.selectionLabel ?? "(none)")
             .font(.caption)
             .foregroundStyle(model.selectionLabel == nil ? .secondary : .primary)
+
+        Divider()
+        // ROADMAP.md Phase U1, deviation 1. U2 moves this to the top bar's menu.
+        Text("Input").font(.headline)
+        SegmentedButtons(
+            selection: $model.inputPresetSetting,
+            options: [
+                .init(value: .automatic, title: "Automatic"),
+                .init(value: .touchAndPen, title: "Touch + Pen"),
+                .init(value: .fingerOnly, title: "Finger only"),
+            ])
+        Text(model.inputPreset == .fingerOnly
+             ? "Finger only: with a pen tool armed, one finger draws and two fingers move the view (twist to orbit)."
+             : "Touch + Pen: fingers move the view, the Pencil draws.")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        Toggle("Two-finger twist orbits", isOn: $model.twistOrbits)
+            .font(.caption)
 
         if !model.finishedSketches.isEmpty {
             Divider()
@@ -520,6 +535,8 @@ struct ContentView: View {
             .font(.caption)
     }
 
+    /// No tool running: what's selected, and the immediate tools that act on
+    /// it (ROADMAP.md Phase U1 -- U3's Smart menu replaces this list).
     @ViewBuilder
     private var idleInspector: some View {
         Text("Tools").font(.headline)
@@ -533,10 +550,16 @@ struct ContentView: View {
                  ? "Face selected -- tap Sketch to draw on it."
                  : model.bodies.isEmpty
                  ? "Add a Box or Cylinder, or tap Sketch."
-                 : "Tap a flat face then Sketch to draw on it, or pick a tool on the left.")
+                 : model.selection.isEmpty
+                 ? "Tap a face or edge to select it; double-tap to select its body."
+                 : "Selected: \(model.selectionLabel ?? "")")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        let actions = model.suggestedTools.shown.filter { !$0.isModal } + model.suggestedTools.more.filter { !$0.isModal }
+        if !actions.isEmpty {
+            FlowButtons(tools: actions) { model.invoke($0) }
         }
         if let sketchErrorMessage = model.sketchErrorMessage {
             Text(sketchErrorMessage)
@@ -548,7 +571,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var boxInspector: some View {
-        Text("Box").font(.headline)
+        toolHeader("Box")
         labeledField("Width (X)", value: $model.newBoxSize.x)
         labeledField("Depth (Y)", value: $model.newBoxSize.y)
         labeledField("Height (Z)", value: $model.newBoxSize.z)
@@ -558,7 +581,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var cylinderInspector: some View {
-        Text("Cylinder").font(.headline)
+        toolHeader("Cylinder")
         labeledField("Radius", value: $model.newCylinderRadius)
         labeledField("Height", value: $model.newCylinderHeight)
         Button("Add Cylinder") { model.addPrimitive(.cylinder) }
@@ -583,7 +606,14 @@ struct ContentView: View {
         ForEach(model.bodyRows) { row in
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(row.body.name).font(.caption.weight(.semibold))
+                    Button { model.toggleBodySelection(row.body) } label: {
+                        Text(row.body.name).font(.caption.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(model.isSelected(row.body) ? Color.accentColor.opacity(0.25) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(model.isSelected(row.body) ? .isSelected : [])
                     Spacer()
                     Button {
                         model.setHidden(!row.body.isHidden, body: row.body)
@@ -706,31 +736,26 @@ struct ContentView: View {
             }
         }
 
-        if model.pointDimensionMode {
-            Text(model.dimensionFirstPoint == nil
-                 ? "Dimension: tap a point, then a second point."
-                 : "Now tap the second point.")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tint)
-        }
-
-        if model.selectedPointDimension != nil {
+        // ROADMAP.md Phase U1: the dimension follows the selection -- one
+        // line, one circle, two points, or a tapped dimension label.
+        if let target = model.dimensionTarget {
             HStack(alignment: .bottom) {
-                labeledField("Distance", value: $model.dimensionValue) { model.commitPointDimension() }
-                Button("Set") { model.commitPointDimension() }
-            }
-            Button(role: .destructive) { model.deleteSelectedPointDimension() } label: {
-                Label("Delete dimension", systemImage: "minus.circle").font(.caption)
-            }
-            .buttonStyle(.bordered)
-        }
-
-        if let selected = model.selectedSketchEntity {
-            HStack(alignment: .bottom) {
-                labeledField("Dimension", value: $model.dimensionValue) { model.commitDimension() }
+                labeledField(target.title, value: $model.dimensionValue) { model.commitDimension() }
                 Button("Set") { model.commitDimension() }
             }
-            .id(selected)
+            .id(target.title + "\(model.selection.items.count)")
+            if model.dimensionIsDriving {
+                Button(role: .destructive) { model.removeDimension() } label: {
+                    Label("Remove dimension", systemImage: "minus.circle").font(.caption)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+
+        let constraintTools = model.suggestedTools.shown.filter { !$0.isModal && $0.id != .deleteSketchItems }
+            + model.suggestedTools.more.filter { !$0.isModal && $0.id != .deleteSketchItems }
+        if !constraintTools.isEmpty {
+            FlowButtons(tools: constraintTools) { model.invoke($0) }
         }
 
         extrudeRevolveTool
@@ -771,7 +796,7 @@ struct ContentView: View {
 
     private static func toolHint(_ mode: ToolMode) -> String {
         switch mode {
-        case .none: return "Select: tap a line or shape to select it, then drag it to move or tap Delete. Drag a corner to reshape."
+        case .none: return "Select: tap lines, circles, points or shapes to select them (tap again to drop one), then drag to move, type a size, or constrain. Drag a corner to reshape."
         case .line: return "Line: drag from start to end. Ends snap to nearby points."
         case .rectangle: return "Rect: drag from one corner to the opposite. Corners snap to nearby points."
         case .circle: return "Circle: drag from the center outward. The center snaps to nearby points."
@@ -892,61 +917,11 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Combine two bodies (ROADMAP.md Phase U6)
-
-    /// Pick a target and a tool body and how to combine them. U3's Smart
-    /// menu offers the same on a two-body selection.
-    @ViewBuilder
-    private var combineSection: some View {
-        Text("Combine Bodies").font(.headline)
-
-        SegmentedButtons(
-            selection: $booleanOp,
-            options: [
-                .init(value: .union, title: "Union"),
-                .init(value: .subtract, title: "Subtract"),
-                .init(value: .intersect, title: "Intersect"),
-            ])
-
-        let bodies = model.bodies
-        let target = bodies.first { $0.base == combineTarget } ?? bodies.first
-        let tool = bodies.first { $0.base == combineTool && $0.base != target?.base } ?? bodies.first { $0.base != target?.base }
-        Text("Target").font(.caption).foregroundStyle(.secondary)
-        bodyPicker(selection: target?.base) { combineTarget = $0 }
-        Text(booleanOp == .subtract ? "Cut away" : "Tool").font(.caption).foregroundStyle(.secondary)
-        bodyPicker(selection: tool?.base, excluding: target?.base) { combineTool = $0 }
-
-        Button("Combine") {
-            if let target, let tool { model.combine(booleanOp, target: target, tool: tool) }
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(target == nil || tool == nil)
-        .accessibilityIdentifier("combineApply")
-    }
-
-    private func bodyPicker(selection: NodeID?, excluding: NodeID? = nil, onPick: @escaping (NodeID) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(model.bodies.filter { $0.base != excluding }) { body in
-                Button { onPick(body.base) } label: {
-                    HStack {
-                        Text(body.name).font(.caption)
-                        Spacer()
-                        if body.base == selection { Image(systemName: "checkmark") }
-                    }
-                    .padding(6)
-                    .background(body.base == selection ? Color.accentColor.opacity(0.15) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
     // MARK: - Fillet/Chamfer (Phase 5)
 
     @ViewBuilder
     private var filletChamferSection: some View {
-        Text(model.filletChamferKind == .fillet ? "Fillet" : "Chamfer").font(.headline)
+        toolHeader(model.filletChamferKind == .fillet ? "Fillet" : "Chamfer")
         Text(model.filletTarget.map { "On \($0.name)" } ?? "Tap a body's edge or face to pick the body.")
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -968,9 +943,6 @@ struct ContentView: View {
             .disabled(model.filletTarget == nil || (model.edgeSelectionMode == .tapToSelect && model.pickedEdgePoints.isEmpty))
     }
 
-    @State private var booleanOp: BooleanOp = .subtract
-    @State private var combineTarget: NodeID?
-    @State private var combineTool: NodeID?
 
     /// `onCommit` runs when the user confirms (check button, or tapping away).
     private func labeledField(_ title: String, value: Binding<Double>, onCommit: (() -> Void)? = nil) -> some View {
@@ -1077,7 +1049,7 @@ private struct SketchDimensionLabelButton: View {
                     }
                     .onEnded { value in
                         guard dragAnchor != nil else {
-                            model.selectSketchEntity(label.id) // never moved: a tap
+                            model.selectDimensionLabel(label.id) // never moved: a tap
                             return
                         }
                         if let local = currentSketchPoint(for: value) {
@@ -1230,7 +1202,7 @@ private struct MoveHandleLayer: View {
     let model: AppModel
 
     var body: some View {
-        if model.moveToolActive, model.moveTarget != nil {
+        if model.moveToolActive, model.moveTargetDescription != nil {
             ForEach(overlay.handles) { handle in
                 MoveHandleView(handle: handle, model: model)
             }
@@ -1498,6 +1470,28 @@ struct DistancePopover: View {
         }
         .padding(12)
         .presentationCompactAdaptation(.popover)
+    }
+}
+
+/// Tools as a wrapping row of small buttons -- the stand-in for U3's Smart
+/// menu in the inspector.
+struct FlowButtons: View {
+    let tools: [ToolSpec]
+    let action: (ToolID) -> Void
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], alignment: .leading, spacing: 6) {
+            ForEach(tools) { tool in
+                Button { action(tool.id) } label: {
+                    Label(tool.title, systemImage: tool.icon)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
     }
 }
 
