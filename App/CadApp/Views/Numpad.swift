@@ -125,7 +125,7 @@ struct NumpadView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(key == "⌫" ? "Delete" : key)
-                            .accessibilityIdentifier("key.\(key)")
+                            .accessibilityIdentifier("key.\(Self.keyName(key))")
                         }
                     }
                 }
@@ -148,6 +148,11 @@ struct NumpadView: View {
         }
         .padding(12)
         .frame(width: 252)
+    }
+
+    /// ASCII names for the symbol keys (XCUITest didn't find "key.−").
+    static func keyName(_ key: String) -> String {
+        ["÷": "divide", "×": "times", "−": "minus", "+": "plus", "⌫": "back", ".": "point"][key] ?? key
     }
 
     private static func isOperator(_ key: String) -> Bool { ["÷", "×", "−", "+"].contains(key) }

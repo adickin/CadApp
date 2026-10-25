@@ -74,7 +74,7 @@ struct MetalView: UIViewRepresentable {
     var selectionHitTest: ((Point2, Double) -> Bool)?
     var onLabelsProjected: (([Renderer.ProjectedLabel]) -> Void)?
     /// The selected extrusion's drag arrow (ROADMAP.md Phase 6e).
-    var extrudeHandle: AppModel.ExtrudeHandleGeometry?
+    var dragHandle: AppModel.DragHandleGeometry?
     var onHandleProjected: ((Renderer.ProjectedHandle?) -> Void)?
     var measurementLines: [AppModel.MeasureLine] = []
     var measureLabels: [AppModel.MeasureLabelGeometry] = []
@@ -230,7 +230,7 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.selectionHitTest = selectionHitTest
         context.coordinator.renderer?.sketchDimensionLabels = sketchDimensionLabels
         context.coordinator.renderer?.onLabelsProjected = onLabelsProjected
-        context.coordinator.renderer?.extrudeHandle = extrudeHandle
+        context.coordinator.renderer?.dragHandle = dragHandle
         context.coordinator.renderer?.onHandleProjected = onHandleProjected
         context.coordinator.renderer?.update(measurementLines: measurementLines)
         context.coordinator.renderer?.measureLabels = measureLabels

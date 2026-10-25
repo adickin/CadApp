@@ -39,16 +39,27 @@ enum FilletChamferKind: Equatable {
 /// the material, subtract" is three steps for one intent. They append the
 /// extrude and the boolean together, so undo takes back the whole gesture.
 enum ExtrudeResult: Equatable {
+    /// ROADMAP.md Phase U5 (UI design doc SS6: "dragging inward cuts and
+    /// dragging outward adds"): on a body's face, out joins and in cuts; on a
+    /// plane, a new body either way. The default.
+    case auto
     case newBody
     case join
     case cut
 
     var booleanOp: BooleanOp? {
         switch self {
-        case .newBody: return nil
+        case .auto, .newBody: return nil
         case .join: return .union
         case .cut: return .subtract
         }
+    }
+
+    /// What `.auto` means for an extrusion going `outward` (along the sketch
+    /// plane's normal) from a plane that is or isn't a body's face.
+    func resolved(outward: Bool, onFace: Bool) -> ExtrudeResult {
+        guard self == .auto else { return self }
+        return onFace ? (outward ? .join : .cut) : .newBody
     }
 }
 
@@ -157,6 +168,14 @@ final class AppModel: ObservableObject {
     var inputPreset: InputPreset { inputPresetSetting.resolved(pencilSeen: pencilSeen) }
     /// How often each tool has been used -- the registry's ranking input.
     var toolUsage: [ToolID: Int] = AppModel.storedToolUsage
+    /// A glyph drag in flight (U5): the document it re-applies from, the
+    /// region extrusion it has made so far, and that sketch's id.
+    var dragSnapshot: Document?
+    var regionDragTool: NodeID?
+    var regionDragSketchID: SketchID?
+    /// The push/pull step this Push/Pull session made, and on which body.
+    var pushPullNode: NodeID?
+    var pushPullSessionBody: NodeID?
     /// The modal tool that started by itself for the selection (U3), if the
     /// active tool is one -- see `autoStartDefaultTool`.
     var autoStartedTool: ToolID?
@@ -219,7 +238,7 @@ final class AppModel: ObservableObject {
     /// Choosing `.cut` flips the direction to point into the material, since
     /// that's what "cut" means every time; the user can still override it
     /// afterward for the unusual case.
-    @Published var extrudeResult: ExtrudeResult = .newBody {
+    @Published var extrudeResult: ExtrudeResult = .auto {
         didSet {
             guard extrudeResult != oldValue else { return }
             extrudeDirection = (extrudeResult == .cut) ? .negative : .positive
@@ -1231,7 +1250,10 @@ final class AppModel: ObservableObject {
         selection.clear()
 
         let operation = makeOperation(sketchID, region)
-        let tool = commitSketchSolid(operation, on: sketch.plane, result: extrudeResult)
+        var onFace = false
+        if case .face = sketch.plane { onFace = true }
+        let result = extrudeResult.resolved(outward: extrudeDirection != .negative, onFace: onFace)
+        let tool = commitSketchSolid(operation, on: sketch.plane, result: result)
         reevaluate()
         if case .extrude = operation { selectExtrude(tool) }
         finishSketchIfFullyUsed(sketchID)
@@ -1503,6 +1525,206 @@ final class AppModel: ObservableObject {
         canRedo = history.canRedo
     }
 
+    // MARK: - Drag glyphs (ROADMAP.md Phase U5)
+
+    /// What the drag glyph drives.
+    enum DragHandleKind: Equatable {
+        /// The selected extrusion's length (Phase 6e).
+        case extrudeEdit
+        /// The one selected region of the open sketch, not yet extruded.
+        case regionExtrude
+        /// The selected flat face, pushed or pulled (Push/Pull tool).
+        case pushPull
+    }
+
+    /// One glyph on the canvas: dragged along `axis` it sets `value` (mm).
+    /// `outline` is the face it drives, world space: the glyph is placed
+    /// outside its projection, never on it (U5 item 3; Phase 6l's fixed
+    /// standoff put it on the face you'd tap next).
+    struct DragHandleGeometry: Equatable {
+        let kind: DragHandleKind
+        let anchor: SIMD3<Float>
+        let axis: SIMD3<Float>
+        let symmetric: Bool
+        let outline: [SIMD3<Float>]
+        /// Signed for push/pull and region extrude (out positive), a length
+        /// for an extrusion being edited.
+        let value: Double
+    }
+
+    var dragHandle: DragHandleGeometry? {
+        if let face = pushPullFace, activeTool == .pushPull { return pushPullHandle(face) }
+        if activeSketchIsPresent { return regionHandle }
+        guard let e = extrudeHandleGeometry else { return nil }
+        return DragHandleGeometry(kind: .extrudeEdit, anchor: e.anchor, axis: e.axis, symmetric: e.symmetric,
+                                  outline: extrudeEndOutline ?? [], value: extrudeEditDistance)
+    }
+
+    private func f(_ p: Point3) -> SIMD3<Float> { SIMD3<Float>(Float(p.x), Float(p.y), Float(p.z)) }
+
+    // Region extrude
+
+    private var regionHandle: DragHandleGeometry? {
+        guard canExtrudeSelectedRegion, resolvedSelectedRegions.count == 1, let datum = sketchDatum,
+              let outline = Self.worldOutline(of: resolvedSelectedRegions[0].segments, datum: datum), !outline.isEmpty
+        else { return nil }
+        let centre = outline.reduce(SIMD3<Float>.zero, +) / Float(outline.count)
+        let n = datum.normal
+        let live: Double
+        if let tool = regionDragTool, case .extrude(_, _, let d, let dir)? = doc.nodes[tool]?.operation {
+            live = dir == .negative ? -d : d
+        } else {
+            live = 0
+        }
+        return DragHandleGeometry(kind: .regionExtrude, anchor: centre,
+                                  axis: SIMD3<Float>(Float(n.x), Float(n.y), Float(n.z)), symmetric: false,
+                                  outline: outline, value: live)
+    }
+
+    // Push/pull
+
+    /// The face Push/Pull acts on: the one selected flat face.
+    var pushPullFace: (base: NodeID, point: Point3, normal: Vector3)? {
+        guard selection.count == 1, case .face(let base, let point, let normal?) = selection.items[0] else { return nil }
+        return (base, point, normal)
+    }
+
+    /// The push/pull distance currently on the selected face's body, if this
+    /// tool session made one.
+    var pushPullDistance: Double {
+        guard let node = pushPullNode, case .pushPull(_, _, _, let d)? = doc.nodes[node]?.operation else { return 0 }
+        return d
+    }
+
+    private func pushPullHandle(_ face: (base: NodeID, point: Point3, normal: Vector3)) -> DragHandleGeometry? {
+        let n = face.normal
+        var outline: [SIMD3<Float>] = []
+        if let body = bodies.first(where: { $0.base == face.base }),
+           let range = bodyRanges.first(where: { $0.nodeID == body.head }), let mesh,
+           let local = try? range.shape.planarFace(nearestTo: face.point, facing: face.normal).faceIndex {
+            let id = UInt32(range.faces.lowerBound + local)
+            for v in 0..<mesh.vertexCount where mesh.faceIds[v] == id {
+                outline.append(SIMD3<Float>(mesh.vertices[v * 3], mesh.vertices[v * 3 + 1], mesh.vertices[v * 3 + 2]))
+            }
+        }
+        return DragHandleGeometry(kind: .pushPull, anchor: f(face.point),
+                                  axis: SIMD3<Float>(Float(n.x), Float(n.y), Float(n.z)), symmetric: false,
+                                  outline: outline, value: pushPullDistance)
+    }
+
+    /// Re-applies a push/pull of `distance` from the snapshot: the session's
+    /// step updated in place, or one appended to the face's body.
+    private func applyPushPull(_ distance: Double) {
+        guard let face = pushPullFace else { return }
+        if let node = pushPullNode, case .pushPull(let input, let p, let nrm, _)? = doc.nodes[node]?.operation {
+            doc.replaceOperation(of: node, with: .pushPull(node: input, point: p, normal: nrm, distance: distance))
+        } else if abs(distance) >= Self.minExtrudeDistance, let body = bodies.first(where: { $0.base == face.base }) {
+            pushPullNode = doc.appendStep(.pushPull(node: body.head, point: face.point, normal: face.normal, distance: distance))
+            pushPullSessionBody = face.base
+        }
+    }
+
+    /// The push/pull step belongs to the face that made it: picking another
+    /// face, or putting the tool down, starts afresh.
+    func endPushPullSessionIfNeeded() {
+        guard pushPullNode != nil else { return }
+        if activeTool != .pushPull || pushPullFace?.base != pushPullSessionBody || doc.nodes[pushPullNode!] == nil {
+            pushPullNode = nil
+            pushPullSessionBody = nil
+        }
+    }
+
+    // One drag, one undo step
+
+    /// Starts a glyph drag: the document as it is now is the base every
+    /// update re-applies from, so a drag that crosses zero (join turning into
+    /// cut, push into pull) is just a different result, not an edit of one.
+    func beginDragHandle() {
+        guard let handle = dragHandle else { return }
+        dragSnapshot = doc
+        if handle.kind == .regionExtrude { regionDragSketchID = editingSketchID ?? SketchID() }
+        history.beginCoalescing()
+        interaction.send(.beginHandleDrag(.extrude))
+    }
+
+    func updateDragHandle(value: Double) {
+        guard let handle = dragHandle, let snapshot = dragSnapshot else { return }
+        switch handle.kind {
+        case .extrudeEdit:
+            let clamped = max(Self.minExtrudeDistance, value)
+            guard mutateSelectedExtrude({ d, _ in d = clamped }) else { return }
+            extrudeEditDistance = clamped
+        case .regionExtrude:
+            doc = snapshot
+            regionDragTool = nil
+            applyRegionExtrude(value)
+        case .pushPull:
+            doc = snapshot
+            if let node = pushPullNode, snapshot.nodes[node] == nil { pushPullNode = nil }
+            applyPushPull(value)
+        }
+        history.update(doc)
+        evaluateAndAutosave()
+    }
+
+    func endDragHandle() {
+        guard dragSnapshot != nil else { return }
+        let kind = dragHandle?.kind
+        dragSnapshot = nil
+        history.endCoalescing()
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+        if interaction.isDraggingHandle { interaction.send(.endHandleDrag) }
+        if kind == .regionExtrude { finishRegionDrag() }
+    }
+
+    /// A typed value for the glyph -- one undo step.
+    func setDragHandleValue(_ value: Double) {
+        guard value.isFinite, dragHandle != nil else { return }
+        beginDragHandle()
+        updateDragHandle(value: value)
+        endDragHandle()
+    }
+
+    private func applyRegionExtrude(_ value: Double) {
+        guard abs(value) >= Self.minExtrudeDistance, let sketch = activeSketch, let region = selectedRegion,
+              let sketchID = regionDragSketchID else { return }
+        doc.setSketch(sketch, id: sketchID)
+        var onFace = false
+        if case .face = sketch.plane { onFace = true }
+        let outward = value > 0
+        let op = CadKernel.Operation.extrude(sketch: sketchID, region: region, distance: abs(value),
+                                             direction: outward ? .positive : .negative)
+        regionDragTool = commitSketchSolid(op, on: sketch.plane,
+                                           result: extrudeResult.resolved(outward: outward, onFace: onFace))
+    }
+
+    private func finishRegionDrag() {
+        defer { regionDragTool = nil }
+        guard let tool = regionDragTool, doc.nodes[tool] != nil, let sketchID = regionDragSketchID else { return }
+        editingSketchID = sketchID
+        selection.clear()
+        selectExtrude(tool)
+        finishSketchIfFullyUsed(sketchID)
+    }
+
+    /// The far end of the selected extrusion's region, for placing its arrow.
+    private var extrudeEndOutline: [SIMD3<Float>]? {
+        guard let step = selectedExtrude, let e = extrudeHandleGeometry,
+              case .extrude(let sketchID, let region, _, _) = step.operation,
+              let sketch = sketches[sketchID], let solved = try? SketchSolver.solve(sketch),
+              let regions = try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved),
+              let datum = try? SketchPlaneResolver.datum(for: sketch.plane, datums: doc.datums, shapeForNode: { [evaluatedShapes] node in
+                  guard let shape = evaluatedShapes[node] else { throw EvaluationError.missingNode(node) }
+                  return shape
+              }) else { return nil }
+        let match = region.flatMap { r in regions.first { SketchProfileBuilder.contains(point: r.seedPoint, region: $0) } } ?? regions.first
+        guard let match, let base = Self.worldOutline(of: match, datum: datum), !base.isEmpty else { return nil }
+        let centre = base.reduce(SIMD3<Float>.zero, +) / Float(base.count)
+        let shift = e.anchor - centre
+        return base.map { $0 + shift }
+    }
+
     // MARK: - Extrusion editing (ROADMAP.md Phase 6e)
 
     /// Where an extrusion lives, for the list's label.
@@ -1611,26 +1833,6 @@ final class AppModel: ObservableObject {
     func setSelectedExtrudeDirection(_ direction: ExtrudeDirection) {
         guard mutateSelectedExtrude({ _, dir in dir = direction }) else { return }
         reevaluate()
-    }
-
-    /// Dragging the arrow: many live updates, one undo step (the history's
-    /// coalescing run), re-evaluated each frame without committing.
-    func beginExtrudeHandleDrag() {
-        history.beginCoalescing()
-    }
-
-    func updateExtrudeHandleDrag(distance: Double) {
-        let clamped = max(Self.minExtrudeDistance, distance)
-        guard mutateSelectedExtrude({ d, _ in d = clamped }) else { return }
-        extrudeEditDistance = clamped
-        history.update(doc)
-        evaluateAndAutosave()
-    }
-
-    func endExtrudeHandleDrag() {
-        history.endCoalescing()
-        canUndo = history.canUndo
-        canRedo = history.canRedo
     }
 
     /// Starts a dimension drag from `ContentView`'s label overlay (ROADMAP.md

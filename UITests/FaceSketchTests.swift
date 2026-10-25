@@ -25,6 +25,7 @@ final class FaceSketchTests: XCTestCase {
         app.useTool("circle", in: "sketch")
         app.centre.press(forDuration: 0.3, thenDragTo: app.at(c.x + 45, c.y)); sleep(1)
         app.at(c.x - 15, c.y + 10).tap(); sleep(1) // inside the circle: select its region
+        app.buttons["New Body"].tap(); sleep(1) // Auto would join it to the box (U5)
         app.buttons["Extrude Selected Face"].tap(); sleep(2)
         app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["Body 2"].exists, "the extrusion should be a body of its own")

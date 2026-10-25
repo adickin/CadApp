@@ -113,52 +113,99 @@ final class ExtrudeHandleOverlay: ObservableObject {
 
 struct ExtrudeHandleLayer: View {
     @ObservedObject var overlay: ExtrudeHandleOverlay
-    let model: AppModel
+    @ObservedObject var model: AppModel
     let unprojector: SketchPlaneUnprojector
 
     var body: some View {
-        if let handle = overlay.handle, model.selectedExtrude != nil {
-            ExtrudeHandleView(handle: handle, model: model, unprojector: unprojector)
+        if let handle = overlay.handle, let geometry = model.dragHandle, geometry.kind == handle.kind {
+            DragHandleView(handle: handle, geometry: geometry, model: model, unprojector: unprojector)
         }
     }
 }
 
-/// The arrow at the far end of the selected extrusion. Drag along the arrow
-/// to lengthen or shorten it. Finger travel is converted to millimetres with
-/// the arrow's own on-screen scale, frozen at the start of the drag so the
-/// arrow moving under the finger can't feed back into the conversion (the
-/// bug that made the dimension-label drag run away in Phase 5h).
+/// The drag glyph (ROADMAP.md Phase 6e; U5 for every kind): an arrow along
+/// the direction it drives -- the selected extrusion's length, a sketch
+/// region's extrusion (out joins / in cuts on a face, UI design doc SS6), a
+/// face's push/pull. Finger travel is converted to millimetres with the
+/// arrow's on-screen scale, frozen at the start of the drag so the arrow
+/// moving under the finger can't feed back into the conversion (the bug that
+/// made the dimension-label drag run away in Phase 5h). The readout next to
+/// it shows the live value; tapping it types one.
 ///
-/// A tap that doesn't drag goes through to the canvas under the arrow
-/// (ROADMAP.md Phase 6l). The arrow sits on or beside the end face it
-/// drives -- looking down the extrusion axis, squarely on top of it -- and
-/// that's the face you'd tap next to sketch on it.
-struct ExtrudeHandleView: View {
+/// It sits beyond the projected outline of the face it drives (U5), not on
+/// it, and a tap that doesn't drag goes through to the canvas (Phase 6l).
+struct DragHandleView: View {
     let handle: Renderer.ProjectedHandle
+    let geometry: AppModel.DragHandleGeometry
     let model: AppModel
     let unprojector: SketchPlaneUnprojector
 
     struct DragStart {
-        let distance: Double
+        let value: Double
         let direction: CGVector
         let pointsPerMM: CGFloat
         let symmetric: Bool
     }
     @State private var dragStart: DragStart?
-    @State private var editingDistance = false
+    @State private var editing = false
+    @Environment(\.canvasChromeInsets) private var chromeInsets
 
-    /// How far past the end face's centre the arrow sits -- far enough that
-    /// the 44pt circle clears the centre itself (it used to start 8pt from it).
-    private static let standoff: CGFloat = 50
     /// How far the finger must travel before this stops being a tap.
     private static let dragThreshold: CGFloat = 4
 
+    /// Beyond the face's outline along the arrow; if that's off screen (a big
+    /// face, close up), beyond it the other way; failing both, held inside
+    /// the view. The arrow's own direction still says which way is "out".
+    static func placement(for handle: Renderer.ProjectedHandle, avoiding chrome: EdgeInsets) -> CGPoint {
+        let standoff = max(50, handle.clearance + 30)
+        let bounds = CGRect(x: chrome.leading, y: chrome.top,
+                            width: handle.viewSize.width - chrome.leading - chrome.trailing,
+                            height: handle.viewSize.height - chrome.top - chrome.bottom)
+        let d = handle.screenDirection
+        for sign: CGFloat in [1, -1] {
+            let p = CGPoint(x: handle.screenPosition.x + d.dx * standoff * sign, y: handle.screenPosition.y + d.dy * standoff * sign)
+            if bounds.contains(p) { return p }
+        }
+        let p = CGPoint(x: handle.screenPosition.x + d.dx * standoff, y: handle.screenPosition.y + d.dy * standoff)
+        guard !bounds.isEmpty else { return p }
+        return CGPoint(x: min(max(p.x, bounds.minX), bounds.maxX), y: min(max(p.y, bounds.minY), bounds.maxY))
+    }
+
+    private var identifier: String {
+        switch handle.kind {
+        case .extrudeEdit: return "extrudeArrow"
+        case .regionExtrude: return "regionArrow"
+        case .pushPull: return "pushPullArrow"
+        }
+    }
+
     var body: some View {
         let angle = Angle(radians: Double(atan2(handle.screenDirection.dy, handle.screenDirection.dx)) + .pi / 2)
-        let position = CGPoint(
-            x: handle.screenPosition.x + handle.screenDirection.dx * Self.standoff,
-            y: handle.screenPosition.y + handle.screenDirection.dy * Self.standoff)
+        let position = Self.placement(for: handle, avoiding: chromeInsets)
 
+        ZStack {
+            arrow(angle: angle, position: position)
+            // A sibling of the arrow, not inside it: a tap here must open the
+            // numpad only, not also reach the arrow's tap-through gesture
+            // (which, landing on the face, deselected it and ended the tool).
+            Button { editing = true } label: {
+                Text(String(format: "%.1f", geometry.value))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.background, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.tint.opacity(0.6)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("\(identifier).value")
+            .popover(isPresented: $editing) {
+                NumpadView(title: "Distance", initial: geometry.value) { model.setDragHandleValue($0) }
+                    .presentationCompactAdaptation(.popover)
+            }
+            .position(x: position.x, y: position.y + 40)
+        }
+    }
+
+    private func arrow(angle: Angle, position: CGPoint) -> some View {
         ZStack {
             Circle().fill(Color.accentColor)
             Image(systemName: "arrow.up")
@@ -167,51 +214,32 @@ struct ExtrudeHandleView: View {
                 .rotationEffect(angle)
         }
         .frame(width: 44, height: 44)
-        .accessibilityIdentifier("extrudeArrow")
+        .accessibilityIdentifier(identifier)
         .overlay(Circle().strokeBorder(.white.opacity(dragStart == nil ? 0.6 : 1), lineWidth: dragStart == nil ? 1 : 3))
         .shadow(radius: 3)
-        .overlay(alignment: .bottom) {
-            // Tap the number to type an exact distance (Phase 6h).
-            Button { editingDistance = true } label: {
-                Text(String(format: "%.1f", model.extrudeEditDistance))
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(.background, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.tint.opacity(0.6)))
-            }
-            .buttonStyle(.plain)
-            .offset(y: 28)
-            .popover(isPresented: $editingDistance) {
-                NumpadView(title: "Distance", initial: model.extrudeEditDistance) {
-                    model.applyExtrudeDistance($0)
-                }
-                .presentationCompactAdaptation(.popover)
-            }
-        }
+        .contentShape(Circle())
         .position(position)
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { value in
                     if dragStart == nil {
-                        guard hypot(value.translation.width, value.translation.height) > Self.dragThreshold,
-                              let step = model.selectedExtrude, case .extrude(_, _, let distance, let direction) = step.operation else { return }
-                        dragStart = DragStart(
-                            distance: distance, direction: handle.screenDirection,
-                            pointsPerMM: max(handle.pointsPerMM, 0.2), symmetric: direction == .symmetric)
-                        model.beginExtrudeHandleDrag()
+                        guard hypot(value.translation.width, value.translation.height) > Self.dragThreshold else { return }
+                        dragStart = DragStart(value: geometry.value, direction: handle.screenDirection,
+                                              pointsPerMM: max(handle.pointsPerMM, 0.2), symmetric: geometry.symmetric)
+                        model.beginDragHandle()
                     }
                     guard let start = dragStart else { return }
                     let along = value.translation.width * start.direction.dx + value.translation.height * start.direction.dy
                     // A symmetric extrusion's far end only travels half the change.
                     let mm = Double(along / start.pointsPerMM) * (start.symmetric ? 2 : 1)
-                    model.updateExtrudeHandleDrag(distance: ((start.distance + mm) * 10).rounded() / 10)
+                    model.updateDragHandle(value: ((start.value + mm) * 10).rounded() / 10)
                 }
                 .onEnded { _ in
                     guard dragStart != nil else {
                         unprojector.tap?(position) // never moved: a tap on what's underneath
                         return
                     }
-                    model.endExtrudeHandleDrag()
+                    model.endDragHandle()
                     dragStart = nil
                 }
         )
@@ -416,5 +444,19 @@ struct GlyphLayer: View {
             .accessibilityLabel("Constraint \(glyph.symbol)")
             .accessibilityIdentifier(glyph.faint ? "glyph.inferred" : "glyph")
         }
+    }
+}
+
+private struct CanvasChromeInsetsKey: EnvironmentKey {
+    static let defaultValue = EdgeInsets(top: 60, leading: 130, bottom: 60, trailing: 80)
+}
+
+extension EnvironmentValues {
+    /// How much of each edge of the full-screen canvas the chrome covers
+    /// (rail, top bar, view controls, the iPhone tool sheet) -- a drag glyph
+    /// placed there would be under it and untouchable.
+    var canvasChromeInsets: EdgeInsets {
+        get { self[CanvasChromeInsetsKey.self] }
+        set { self[CanvasChromeInsetsKey.self] = newValue }
     }
 }

@@ -1941,28 +1941,42 @@ A still grab now counts as a tap on the line.
   aren't shown -- those aren't constraints.
 - [ ] Typing a length mid-stroke (doc ⚠) isn't built.
 
-## Phase U5 — Drag-glyph extrude, push/pull — STATUS: in progress -- kernel push/pull done (item 2's kernel half), UI not started
+## Phase U5 — Drag-glyph extrude, push/pull — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
-Progress (2026-10-24): `Operation.pushPull(node, point, normal, distance)`
-evaluates (face re-found by point + normal, extracted, swept along its
-normal, unioned out / subtracted in), with 7 kernel tests (volumes, side
-face, upstream resize, history removal, JSON). The app only labels it in
-History; nothing creates one yet. Planned next: one generic drag glyph for
-push/pull (face selected), region extrude (outward join / inward cut / new
-body on a plane, Auto mode in the panel) and extrusion editing; each drag
-re-applies from a document snapshot inside one undo step; the glyph is
-placed outside the projected outline of the face it drives.
+1. [x] **Select a region -> drag glyph** (doc SS6): an arrow on the selected
+   region of the open sketch; dragging it extrudes live -- on a body's face
+   out **joins** and in **cuts**, on a plane it's a **new body** either way
+   (`ExtrudeResult.auto`, the new default; Auto / New Body / Join / Cut in the
+   panel overrides it). The readout next to the arrow shows the value; tap it
+   to type one. Each drag is one undo step that re-applies from a snapshot of
+   the document, so crossing zero (join turning into cut) is just a different
+   result. The panel's typed path stays.
+2. [x] **Push/pull a body face with no sketch:** `Operation.pushPull(node,
+   point, normal, distance)` -- the face re-found by point + normal at every
+   evaluation, swept along its normal, unioned (out) or subtracted (in); 7
+   kernel tests (volumes, a side face, an upstream resize, history removal,
+   JSON). Selecting one flat face starts Push/Pull (its registry default)
+   with an arrow; dragging or typing sets the distance, re-dragging edits the
+   same step; it's an ordinary history step (U7's "direct edits land as
+   steps").
+3. [x] **The glyph never sits on the face it drives:** it's placed beyond
+   the face's projected outline (the renderer reports how far the outline
+   reaches on screen), on the other side if that's off screen, and kept clear
+   of the chrome (top bar, Smart menu, rail, iPhone tool sheet). Supersedes
+   6l's fixed 50pt standoff. A tap that doesn't drag still goes through.
 
+**Found while testing:** the readout sat inside the arrow, so tapping it also
+fired the arrow's tap-through -- which, landing on the face, deselected it
+and ended the tool before the typed value arrived. The arrow and its readout
+are siblings now. Numpad keys got ASCII identifiers ("key.minus"): XCUITest
+couldn't find "key.−".
 
-1. [ ] **Select a region → drag glyph** (doc §6): outward joins, inward cuts,
-   on an empty plane makes a new body; mode overridable in the tool panel. Live
-   value readout beside the finger, typing takes over. Retires the manual
-   New Body / Join / Cut default.
-2. [ ] **Push/pull a body face with no sketch:** new kernel op extruding a
-   planar face by `FaceRef` (bridge call + golden-shape tests), appended as a
-   history step like every other edit (doc §9).
-3. [ ] Extrude handle never sits on the face it drives (supersedes the 6l
-   stopgap).
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device -- especially how the glyph placement feels
+  with big faces close up.
+- [ ] Revolve has no glyph (the panel does it).
+- [ ] Push/pull only takes flat faces; offsetting a curved face isn't built.
 
 ## Phase U6 — Bodies instead of staging — STATUS: items 1 and 3 implemented and tested (kernel + simulator UI tests), Outliner moves to U2
 

@@ -215,14 +215,20 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// (unit vector), and how many screen points one mm of travel covers
     /// along it -- what the drag converts finger movement to distance with.
     struct ProjectedHandle: Equatable {
+        let kind: AppModel.DragHandleKind
         let screenPosition: CGPoint
         let screenDirection: CGVector
         let pointsPerMM: CGFloat
+        /// How far the driven face's outline reaches from `screenPosition` on
+        /// screen -- the glyph sits beyond it (ROADMAP.md Phase U5).
+        let clearance: CGFloat
+        /// The view the position is in -- the glyph keeps inside it.
+        let viewSize: CGSize
     }
 
-    /// World-space anchor and unit axis of the selected extrusion's drag
-    /// handle; `nil` when nothing is selected.
-    var extrudeHandle: AppModel.ExtrudeHandleGeometry?
+    /// The drag glyph (ROADMAP.md Phase 6e, generalised in U5); `nil` when
+    /// there's nothing to drag.
+    var dragHandle: AppModel.DragHandleGeometry?
     var onHandleProjected: ((ProjectedHandle?) -> Void)?
     private var lastProjectedHandle: ProjectedHandle?
 
@@ -1014,16 +1020,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         if onHandleProjected != nil {
             let viewSize = view.bounds.size
             var projected: ProjectedHandle?
-            if let handle = extrudeHandle,
+            if let handle = dragHandle,
                let a = project(handle.anchor, viewSize: viewSize),
                let b = project(handle.anchor + handle.axis * 10, viewSize: viewSize) {
                 let dx = b.x - a.x, dy = b.y - a.y
                 let length = (dx * dx + dy * dy).squareRoot()
+                var clearance: CGFloat = 0
+                for p in handle.outline {
+                    if let s = project(p, viewSize: viewSize) { clearance = max(clearance, hypot(s.x - a.x, s.y - a.y)) }
+                }
+                clearance = clearance.rounded()
                 // Axis pointing at the camera: no meaningful screen direction,
                 // so fall back to dragging vertically at a fixed rate.
                 projected = length > 1
-                    ? ProjectedHandle(screenPosition: a, screenDirection: CGVector(dx: dx / length, dy: dy / length), pointsPerMM: length / 10)
-                    : ProjectedHandle(screenPosition: a, screenDirection: CGVector(dx: 0, dy: -1), pointsPerMM: 2)
+                    ? ProjectedHandle(kind: handle.kind, screenPosition: a, screenDirection: CGVector(dx: dx / length, dy: dy / length),
+                                      pointsPerMM: length / 10, clearance: clearance, viewSize: viewSize)
+                    : ProjectedHandle(kind: handle.kind, screenPosition: a, screenDirection: CGVector(dx: 0, dy: -1),
+                                      pointsPerMM: 2, clearance: clearance, viewSize: viewSize)
             }
             if projected != lastProjectedHandle {
                 lastProjectedHandle = projected

@@ -44,9 +44,9 @@ extension AppModel {
 
     // MARK: - Tools
 
-    /// Tools the app has built so far (Push/Pull arrives with U5). The rail
-    /// and the Smart menu only offer these.
-    static let implementedTools: Set<ToolID> = Set(ToolID.allCases).subtracting([.pushPull])
+    /// Tools the app has built (all of them since U5). The rail and the
+    /// Smart menu only offer these.
+    static let implementedTools: Set<ToolID> = Set(ToolID.allCases)
 
     var activeTool: ToolID? { interaction.activeTool }
     var moveToolActive: Bool { activeTool == .move }
@@ -134,6 +134,7 @@ extension AppModel {
         if measureToolActive { measureMessage = nil }
         autoStartedTool = nil
         interaction.send(.endTool)
+        endPushPullSessionIfNeeded()
     }
 
     /// ROADMAP.md Phase U3 (UI design doc SS4: "a default tool can start on
@@ -409,6 +410,7 @@ extension AppModel {
     func selectionDidChange(from old: Selection) {
         interaction.send(.selectionChanged(isEmpty: selection.isEmpty))
         autoStartDefaultTool()
+        endPushPullSessionIfNeeded()
         refreshSelectionHighlight()
         if selection.hasSketchItems || old.hasSketchItems {
             refreshSketchSelectionOutlines()
@@ -469,7 +471,7 @@ extension AppModel {
             guard !points.isEmpty else { return nil }
             return points.reduce(SIMD3<Float>.zero, +) / Float(points.count)
         }
-        if let handle = extrudeHandleGeometry, selection.isEmpty { return handle.anchor }
+        if let handle = dragHandle, selection.isEmpty { return handle.anchor }
         guard let item = selection.items.last else { return nil }
         switch item {
         case .face(_, let p, _), .edge(_, let p): return f(p)

@@ -45,7 +45,7 @@ final class SelectionUITests: XCTestCase {
 
         // ROADMAP.md Phase U3: the numpad takes arithmetic and units.
         app.buttons["field.Length"].tap(); sleep(1)
-        for key in ["2", "5", "+", "5"] { app.buttons["key.\(key)"].tap() }
+        for key in ["2", "5", "plus", "5"] { app.buttons["key.\(key)"].tap() }
         XCTAssertEqual(app.staticTexts["numpad.result"].label, "= 30 mm")
         app.buttons["key.cm"].tap()
         XCTAssertEqual(app.staticTexts["numpad.result"].label, "= 75 mm", "25 + 5cm")

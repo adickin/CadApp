@@ -109,7 +109,7 @@ struct ContentView: View {
             onSketchScaleChanged: { model.sketchPlaneUnitsPerPoint = $0 },
             selectionHitTest: { model.isPointOnSketchSelection($0, radius: $1) },
             onLabelsProjected: { labelOverlay.labels = $0 },
-            extrudeHandle: model.extrudeHandleGeometry,
+            dragHandle: model.dragHandle,
             onHandleProjected: { handleOverlay.handle = $0 },
             measurementLines: model.measurementLines,
             measureLabels: model.measurementLabels,
@@ -144,6 +144,12 @@ struct ContentView: View {
 
             GlyphLayer(overlay: glyphOverlay, model: model)
             ExtrudeHandleLayer(overlay: handleOverlay, model: model, unprojector: unprojector)
+                .environment(\.canvasChromeInsets, EdgeInsets(
+                    // Top bar, plus the Smart menu under it with the iPhone sheet.
+                    top: panelStyle.resolved == .bottomSheet ? 110 : 60, leading: 130,
+                    // The iPhone tool sheet's row along the bottom, when up.
+                    bottom: panelStyle.resolved == .bottomSheet && ToolPanelContent.isShowing(model) ? 170 : 60,
+                    trailing: sidebarOpen ? 360 : 80))
             MoveHandleLayer(overlay: moveOverlay, model: model, unprojector: unprojector)
             MeasureLabelLayer(overlay: measureOverlay, model: model)
         }

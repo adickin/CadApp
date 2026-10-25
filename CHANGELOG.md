@@ -5,6 +5,27 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U5: Drag-glyph extrude, push/pull
+
+### Added
+- `Operation.pushPull` (kernel, 7 tests) and the Push/Pull tool: select a
+  flat face, drag its arrow or type a distance; out adds, in cuts.
+- Drag a selected sketch region's arrow to extrude it: on a face, out joins
+  and in cuts; on a plane, a new body. `ExtrudeResult.auto` is the default.
+- One generic drag glyph (`DragHandleView`) for push/pull, region extrude and
+  extrusion editing; one undo step per drag, re-applied from a snapshot.
+
+### Changed
+- Glyphs are placed beyond the projected outline of the face they drive and
+  clear of the chrome (was a fixed 50pt standoff).
+
+### Fixed
+- Tapping a glyph's readout also tapped through to the canvas.
+
+### Tests
+- Kernel 196. UI 21 (`PushPullUITests`: typed push then pull, dragging the
+  arrow, region drag out joins / in cuts).
+
 ## [Unreleased] — Phase U4: Sketching flow
 
 ### Added

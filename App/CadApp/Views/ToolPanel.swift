@@ -32,6 +32,7 @@ struct ToolPanelContent: View {
                 case .fillet?, .chamfer?: filletChamferSection
                 case .move?: moveInspector
                 case .measure?: measureInspector
+                case .pushPull?: pushPullInspector
                 default:
                     if model.selectedExtrude != nil { extrudeEditor }
                 }
@@ -53,6 +54,21 @@ struct ToolPanelContent: View {
                 Spacer()
                 Button("Done") { model.endTool() }.font(.caption)
             }
+        }
+    }
+
+    // MARK: - Push/Pull (ROADMAP.md Phase U5)
+
+    @ViewBuilder
+    private var pushPullInspector: some View {
+        toolHeader("Push/Pull")
+        if model.pushPullFace != nil {
+            NumericField(title: "Distance", value: Binding(get: { model.pushPullDistance },
+                                                          set: { model.setDragHandleValue($0) }))
+            Text("Drag the arrow: out adds material, in cuts it away.")
+                .font(.caption).foregroundStyle(.secondary).panelText()
+        } else {
+            Text("Tap a flat face.").font(.caption).foregroundStyle(.secondary).panelText()
         }
     }
 
@@ -215,7 +231,7 @@ struct ToolPanelContent: View {
 
     private static func extrudeButtonTitle(for result: ExtrudeResult) -> String {
         switch result {
-        case .newBody: return "Extrude Selected Face"
+        case .auto, .newBody: return "Extrude Selected Face"
         case .join: return "Extrude and Join"
         case .cut: return "Cut with Selected Face"
         }
@@ -344,11 +360,13 @@ struct ToolPanelContent: View {
                 SegmentedButtons(
                     selection: $model.extrudeResult,
                     options: [
+                        .init(value: .auto, title: "Auto"),
                         .init(value: .newBody, title: "New Body"),
                         .init(value: .join, title: "Join"),
                         .init(value: .cut, title: "Cut"),
                     ])
-                .disabled(!model.canExtrudeSelectedRegion || model.bodies.isEmpty)
+                Text("Or drag the arrow: on a face, out joins and in cuts.")
+                    .font(.caption2).foregroundStyle(.secondary).panelText()
 
                 Button(Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
                     .buttonStyle(.borderedProminent)
