@@ -861,6 +861,35 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// view's `bounds.size`, i.e. points, not the drawable's pixel size).
     /// Returns nil if nothing's been rendered yet, the point is outside the
     /// view, or the texel is background (id 0).
+    /// The edge nearest `point` within `radius` points in the pick buffer
+    /// (ROADMAP.md Phase U10: an edges-only filter picks the edge beside a
+    /// face that was hit -- an edge is two pixels wide, a finger isn't).
+    func pickEdge(near point: CGPoint, radius: CGFloat, viewSize: CGSize) -> PickResult? {
+        guard idTextureReady, let idTexture, viewSize.width > 0, viewSize.height > 0 else { return nil }
+        let scale = CGFloat(idTexture.width) / viewSize.width
+        let cx = Int(point.x * scale), cy = Int(point.y * CGFloat(idTexture.height) / viewSize.height)
+        let r = Int(radius * scale)
+        let x0 = max(0, cx - r), y0 = max(0, cy - r)
+        let x1 = min(idTexture.width - 1, cx + r), y1 = min(idTexture.height - 1, cy + r)
+        guard x1 >= x0, y1 >= y0 else { return nil }
+        let w = x1 - x0 + 1, h = y1 - y0 + 1
+        var values = [UInt32](repeating: 0, count: w * h)
+        values.withUnsafeMutableBytes { buffer in
+            idTexture.getBytes(buffer.baseAddress!, bytesPerRow: 4 * w,
+                               from: MTLRegionMake2D(x0, y0, w, h), mipmapLevel: 0)
+        }
+        var best: (value: UInt32, distance: Int)?
+        for y in 0..<h {
+            for x in 0..<w {
+                let v = values[y * w + x]
+                guard v & Self.edgeIdFlag != 0 else { continue }
+                let d = (x0 + x - cx) * (x0 + x - cx) + (y0 + y - cy) * (y0 + y - cy)
+                if d <= r * r, best == nil || d < best!.distance { best = (v, d) }
+            }
+        }
+        return best.flatMap { PickResult(encodedId: $0.value) }
+    }
+
     func pick(at point: CGPoint, viewSize: CGSize) -> PickResult? {
         guard idTextureReady, let idTexture, viewSize.width > 0, viewSize.height > 0 else { return nil }
         let scaleX = Float(idTexture.width) / Float(viewSize.width)

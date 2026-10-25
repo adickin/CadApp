@@ -25,6 +25,9 @@ public enum InputIntent: Hashable, Sendable {
     case drawStroke
     /// Drag the handle (or sketch point/dimension) under the touch.
     case dragHandle
+    /// Drag out a rectangle; what's wholly inside is selected (ROADMAP.md
+    /// Phase U10 ⚠, UI design doc SS4: "Drag across the canvas to box-select").
+    case boxSelect
     case ignore
 }
 
@@ -40,6 +43,9 @@ public enum RawGesture: Hashable, Sendable {
     case twist
     case tap(PointerKind)
     case doubleTap(PointerKind)
+    /// Press and hold, then drag (U10: a finger's way to box-select, since a
+    /// plain one-finger drag orbits).
+    case longPressDrag(PointerKind)
 }
 
 /// What's true at the moment of the gesture.
@@ -106,13 +112,15 @@ public enum IntentMapper {
         case .drag(.pencil, _):
             if context.drawToolArmed { return .drawStroke }
             if context.overHandle { return .dragHandle }
-            return .ignore // pen box-select is a doc ⚠ item, not built
+            return .boxSelect // ROADMAP.md Phase U10 ⚠
         case .tap:
             return .select
         case .doubleTap(.finger):
             return .lookAt
         case .doubleTap(.pencil):
             return .selectUpward
+        case .longPressDrag:
+            return context.drawToolArmed ? .drawStroke : .boxSelect
         }
     }
 

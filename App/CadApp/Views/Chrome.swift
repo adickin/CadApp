@@ -81,6 +81,7 @@ struct TopBarTrailing: View {
 
     var body: some View {
         HStack(spacing: 2) {
+            chromeButton("magnifyingglass", "Search tools") { model.commandSearchOpen = true }
             chromeButton("arrow.uturn.backward", "Undo", enabled: model.canUndo) { model.undo() }
             chromeButton("arrow.uturn.forward", "Redo", enabled: model.canRedo) { model.redo() }
             Menu {
@@ -285,6 +286,7 @@ struct ViewControls: View {
 
     var body: some View {
         HStack(spacing: 2) {
+            SelectionFilterButton(model: model)
             chromeButton("house", "Home") { model.goHome() }
             Menu {
                 ForEach(StandardView.allCases, id: \.self) { view in

@@ -5,6 +5,20 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U10: Reach every tool
+
+### Added
+- Command search (top bar, X, Cmd-K) over `ToolRegistry`; `CommandSearch`.
+- Hotkeys per tool (`ToolHotkeys`), Delete, Esc; the numpad takes typed keys.
+- Selection filters (faces / edges / bodies), nearby-edge picking.
+- ⚠ Box select: Pencil drag, or finger hold-then-drag. `.boxSelect` intent,
+  `.longPressDrag` gesture, `BoxSelect`.
+
+### Tests
+- Kernel 258 (6 new, `ToolReachTests`). UI: `ReachUITests` (5).
+- Esc and Cmd-K couldn't be verified: the simulator's synthesized keys
+  didn't reach the app.
+
 ## [Unreleased] — Phase U9: More sketch tools
 
 ### Added

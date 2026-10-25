@@ -100,6 +100,11 @@ struct MetalView: UIViewRepresentable {
     /// exact same unprojection raw touches already get, rather than a
     /// second, approximate implementation.
     var unprojector: SketchPlaneUnprojector
+    /// Box select (ROADMAP.md Phase U10 ⚠): the rectangle being dragged, for
+    /// the overlay (nil when none), what a box can pick, and what it picked.
+    var onBoxChanged: ((CGRect?) -> Void)?
+    var boxCandidates: (() -> [(item: SelectionItem, points: [SIMD3<Float>])])?
+    var onBoxSelect: (([SelectionItem]) -> Void)?
     /// View controls and "look at" (ROADMAP.md Phase U2/U4) reach the camera
     /// through this box, filled in by `updateUIView`.
     var cameraControl: CameraControl
@@ -172,6 +177,17 @@ struct MetalView: UIViewRepresentable {
         view.addGestureRecognizer(doubleTap)
         context.coordinator.doubleTapRecognizer = doubleTap
 
+        // ROADMAP.md Phase U10 ⚠: a finger's box select -- hold still, then
+        // drag (a plain one-finger drag orbits). The Pencil's is in the raw
+        // touch stream (`SketchCapableMTKView`).
+        let boxPress = UILongPressGestureRecognizer(
+            target: context.coordinator, action: #selector(Coordinator.handleBoxPress(_:)))
+        boxPress.minimumPressDuration = 0.45
+        boxPress.allowableMovement = 10
+        boxPress.delegate = context.coordinator
+        view.addGestureRecognizer(boxPress)
+        context.coordinator.boxPressRecognizer = boxPress
+
         // Pencil (and pointer) hover -- iPadOS only, silently does nothing
         // on hardware/OS combinations without it. Renderer.setHighlight
         // gives immediate visual feedback (SS7.3: "highlight the snap
@@ -203,6 +219,9 @@ struct MetalView: UIViewRepresentable {
             coordinator.perform(command, control: cameraControl)
         }
         context.coordinator.onTap = onTap
+        context.coordinator.onBoxChanged = onBoxChanged
+        context.coordinator.boxCandidates = boxCandidates
+        context.coordinator.onBoxSelect = onBoxSelect
         context.coordinator.onPencilSeen = onPencilSeen
         context.coordinator.inputPreset = inputPreset
         context.coordinator.twistOrbits = twistOrbits
@@ -256,6 +275,8 @@ struct MetalView: UIViewRepresentable {
             IntentMapper.oneFingerDragIsCamera(context: intentContext, preset: inputPreset)
         context.coordinator.rotationRecognizer?.isEnabled =
             IntentMapper.intent(for: .twist, context: intentContext, preset: inputPreset) == .orbit
+        context.coordinator.boxPressRecognizer?.isEnabled =
+            IntentMapper.intent(for: .longPressDrag(.finger), context: intentContext, preset: inputPreset) == .boxSelect
 
         // Always push an update, even when `mesh`/`edges` is nil -- ROADMAP.md
         // Phase 5 bug: `Renderer.update(mesh:)`/`update(edges:)` already
@@ -284,6 +305,12 @@ struct MetalView: UIViewRepresentable {
         var rotationRecognizer: UIRotationGestureRecognizer?
         var tapRecognizer: UITapGestureRecognizer?
         var doubleTapRecognizer: UITapGestureRecognizer?
+        var boxPressRecognizer: UILongPressGestureRecognizer?
+        var onBoxChanged: ((CGRect?) -> Void)?
+        var boxCandidates: (() -> [(item: SelectionItem, points: [SIMD3<Float>])])?
+        var onBoxSelect: (([SelectionItem]) -> Void)?
+        /// Where the box drag in flight started, view coordinates.
+        private var boxStart: CGPoint?
 
         var onTap: ((CanvasTap) -> Void)?
         var onPencilSeen: (() -> Void)?
@@ -345,6 +372,10 @@ struct MetalView: UIViewRepresentable {
             }
             // Fingers navigate (SS7.1, doc SS2): camera gestures never see the pen.
             guard pointer == .finger else { return false }
+            if gestureRecognizer === boxPressRecognizer {
+                // Not on something the raw stream grabs (a point, a handle).
+                return !rawStreamClaims(touch, touchCount: 1, in: view)
+            }
             if gestureRecognizer === orbitRecognizer {
                 // A one-finger touch-down on a sketch point, dimension or the
                 // selection drags it instead (Phase 5e/5g) -- rejecting it
@@ -352,6 +383,14 @@ struct MetalView: UIViewRepresentable {
                 let over = grabbableTarget(at: touch.location(in: view), in: view) != nil
                 return IntentMapper.intent(for: .drag(.finger, touches: 1),
                                            context: intentContext(overHandle: over), preset: inputPreset) == .orbit
+            }
+            return true
+        }
+
+        /// Orbit doesn't start under a box drag that has.
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === orbitRecognizer, let box = boxPressRecognizer {
+                return box.state != .began && box.state != .changed
             }
             return true
         }
@@ -472,8 +511,69 @@ struct MetalView: UIViewRepresentable {
             let intent = IntentMapper.intent(for: gesture, context: intentContext(overHandle: false), preset: inputPreset)
             let pick = renderer.pick(at: location, viewSize: view.bounds.size)
             let ray = renderer.unprojectRay(at: location, viewSize: view.bounds.size)
-            onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent, ray: ray))
+            let nearbyEdge = renderer.pickEdge(near: location, radius: 12, viewSize: view.bounds.size)
+            onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent, ray: ray, nearbyEdge: nearbyEdge))
             view.setNeedsDisplay()
+        }
+
+        // MARK: Box select (ROADMAP.md Phase U10 ⚠)
+
+        @objc func handleBoxPress(_ gesture: UILongPressGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let p = gesture.location(in: view)
+            switch gesture.state {
+            case .began: boxBegan(at: p)
+            case .changed: boxMoved(to: p)
+            case .ended: boxEnded(at: p)
+            default: boxCancelled()
+            }
+        }
+
+        func boxBegan(at p: CGPoint) {
+            boxStart = p
+            onBoxChanged?(CGRect(origin: p, size: .zero))
+        }
+
+        func boxMoved(to p: CGPoint) {
+            guard let start = boxStart else { return }
+            onBoxChanged?(Self.rect(start, p))
+        }
+
+        /// Everything wholly inside the box becomes the selection.
+        func boxEnded(at p: CGPoint) {
+            defer { boxCancelled() }
+            guard let start = boxStart, let view, let renderer else { return }
+            let r = Self.rect(start, p)
+            guard r.width > 6 || r.height > 6 else { return }
+            let size = view.bounds.size
+            let candidates = (boxCandidates?() ?? []).map { candidate in
+                (item: candidate.item, points: candidate.points.compactMap { renderer.project($0, viewSize: size) }
+                    .map { (x: Double($0.x), y: Double($0.y)) })
+            }
+            // A point that didn't project (behind the camera) can't be inside.
+            let complete = zip(candidates, boxCandidates?() ?? []).map { c, original in
+                c.points.count == original.points.count ? c : (item: c.item, points: [])
+            }
+            onBoxSelect?(BoxSelect.inside((Double(r.minX), Double(r.minY), Double(r.maxX), Double(r.maxY)), candidates: complete))
+            view.setNeedsDisplay()
+        }
+
+        func boxCancelled() {
+            boxStart = nil
+            onBoxChanged?(nil)
+        }
+
+        var isBoxSelecting: Bool { boxStart != nil }
+
+        private static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+            CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        }
+
+        /// Whether a Pencil touch here starts a box (no pen armed, nothing grabbable).
+        func pencilBoxSelects(_ touch: UITouch, in view: MTKView) -> Bool {
+            let over = grabbableTarget(at: touch.location(in: view), in: view) != nil
+            return IntentMapper.intent(for: .drag(.pencil, touches: 1), context: intentContext(overHandle: over),
+                                       preset: inputPreset) == .boxSelect
         }
 
         @objc func handleHover(_ gesture: UIHoverGestureRecognizer) {
@@ -642,6 +742,10 @@ struct MetalView: UIViewRepresentable {
 private final class SketchCapableMTKView: MTKView {
     weak var coordinator: MetalView.Coordinator?
     private var activeSketchTouch: UITouch?
+    /// A Pencil dragging out a box (ROADMAP.md Phase U10 ⚠).
+    private var boxTouch: UITouch?
+    private var boxMoved = false
+    private var boxStartPoint: CGPoint?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
@@ -656,7 +760,13 @@ private final class SketchCapableMTKView: MTKView {
             let count = event?.allTouches?.count ?? touches.count
             if let pencilTouch = touches.first(where: { $0.type == .pencil }) {
                 coordinator.onPencilSeen?()
-                if coordinator.rawStreamClaims(pencilTouch, touchCount: 1, in: self) { activeSketchTouch = pencilTouch }
+                if coordinator.rawStreamClaims(pencilTouch, touchCount: 1, in: self) {
+                    activeSketchTouch = pencilTouch
+                } else if boxTouch == nil, coordinator.pencilBoxSelects(pencilTouch, in: self) {
+                    boxTouch = pencilTouch
+                    boxMoved = false
+                    boxStartPoint = pencilTouch.location(in: self)
+                }
             } else if let touch = touches.first, coordinator.rawStreamClaims(touch, touchCount: count, in: self) {
                 activeSketchTouch = touch
             }
@@ -667,12 +777,27 @@ private final class SketchCapableMTKView: MTKView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
+        if let boxTouch, touches.contains(boxTouch), let coordinator, let start = boxStartPoint {
+            let p = boxTouch.location(in: self)
+            if !boxMoved {
+                // Only once it's clearly a drag: a Pencil tap still selects.
+                guard hypot(p.x - start.x, p.y - start.y) > 6 else { return }
+                boxMoved = true
+                coordinator.boxBegan(at: start)
+            }
+            coordinator.boxMoved(to: p)
+        }
         guard let coordinator, let activeSketchTouch, touches.contains(activeSketchTouch) else { return }
         coordinator.sketchTouchMoved(activeSketchTouch, in: self, event: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
+        if let boxTouch, touches.contains(boxTouch) {
+            if boxMoved { coordinator?.boxEnded(at: boxTouch.location(in: self)) }
+            self.boxTouch = nil
+            boxStartPoint = nil
+        }
         guard let coordinator, let activeSketchTouch, touches.contains(activeSketchTouch) else { return }
         coordinator.sketchTouchEnded(activeSketchTouch, in: self)
         self.activeSketchTouch = nil
@@ -680,6 +805,11 @@ private final class SketchCapableMTKView: MTKView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
+        if let boxTouch, touches.contains(boxTouch) {
+            coordinator?.boxCancelled()
+            self.boxTouch = nil
+            boxStartPoint = nil
+        }
         guard let coordinator, let activeSketchTouch, touches.contains(activeSketchTouch) else { return }
         coordinator.sketchTouchCancelled()
         self.activeSketchTouch = nil

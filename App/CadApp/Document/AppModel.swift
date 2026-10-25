@@ -210,6 +210,24 @@ final class AppModel: ObservableObject {
     @Published var historyFilterOn = UserDefaults.standard.bool(forKey: "historyFilter") {
         didSet { UserDefaults.standard.set(historyFilterOn, forKey: "historyFilter") }
     }
+    // Phase U10 -- see AppModel+Reach.swift.
+
+    /// Command search is open (button, X, or Cmd-K).
+    @Published var commandSearchOpen = false
+    /// Which kinds of model item a tap may pick (persisted).
+    @Published var selectionFilter: SelectionFilter = AppModel.storedSelectionFilter {
+        didSet {
+            if let data = try? JSONEncoder().encode(selectionFilter) { UserDefaults.standard.set(data, forKey: "selectionFilter") }
+        }
+    }
+
+    static var storedSelectionFilter: SelectionFilter {
+        guard !ProcessInfo.processInfo.arguments.contains("-freshSettings"),
+              let data = UserDefaults.standard.data(forKey: "selectionFilter"),
+              let filter = try? JSONDecoder().decode(SelectionFilter.self, from: data) else { return .all }
+        return filter
+    }
+
     // Phase U9 sketch tools -- see AppModel+SketchTools.swift.
 
     /// An arc's first stroke, waiting for the touch that gives its third point.

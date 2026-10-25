@@ -60,6 +60,7 @@ struct NumpadView: View {
     @State private var text: String
     @State private var replacing = true
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
 
     init(title: String, initial: Double, unit: String = "mm", onDone: @escaping (Double) -> Void) {
         self.title = title
@@ -148,6 +149,35 @@ struct NumpadView: View {
         }
         .padding(12)
         .frame(width: 252)
+        // ROADMAP.md Phase U10: a hardware keyboard types into it too --
+        // digits, operators, brackets, Delete, Return to set, Esc to cancel.
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(phases: .down) { key in typed(key) }
+        .onAppear { focused = true; KeyboardState.shared.numpadsOpen += 1 }
+        .onDisappear { KeyboardState.shared.numpadsOpen -= 1 }
+    }
+
+    private func typed(_ key: KeyPress) -> KeyPress.Result {
+        switch key.key {
+        case .return:
+            if case .success(let v) = result { onDone(v); dismiss() }
+            return .handled
+        case .escape:
+            dismiss()
+            return .handled
+        case .delete:
+            press("⌫")
+            return .handled
+        default:
+            break
+        }
+        let map: [Character: String] = ["*": "×", "x": "×", "/": "÷", "-": "−", "+": "+", "(": "(", ")": ")", ".": "."]
+        guard let ch = key.characters.first else { return .ignored }
+        if ch.isNumber { press(String(ch)); return .handled }
+        if let key = map[ch] { press(key); return .handled }
+        return .ignored
     }
 
     /// ASCII names for the symbol keys (XCUITest didn't find "key.−").

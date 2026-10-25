@@ -15,6 +15,7 @@ struct ContentView: View {
     @StateObject private var measureOverlay = MeasureLabelOverlay()
     @StateObject private var anchorOverlay = SelectionAnchorOverlay()
     @StateObject private var glyphOverlay = GlyphOverlay()
+    @StateObject private var boxOverlay = BoxSelectOverlay()
     /// ROADMAP.md Phase 5h: lets a dimension label's drag gesture convert
     /// its own screen position to a sketch-plane point, same unprojection
     /// raw touches already use -- filled in by `MetalView.updateUIView`.
@@ -127,6 +128,9 @@ struct ContentView: View {
             sketchGlyphs: model.sketchGlyphs,
             onGlyphsProjected: { glyphOverlay.glyphs = $0 },
             unprojector: unprojector,
+            onBoxChanged: { boxOverlay.rect = $0 },
+            boxCandidates: { model.boxSelectCandidates },
+            onBoxSelect: { model.applyBoxSelection($0) },
             cameraControl: model.camera
         )
         .overlay(alignment: .topLeading) {
@@ -158,6 +162,7 @@ struct ContentView: View {
             MoveHandleLayer(overlay: moveOverlay, model: model, unprojector: unprojector)
             RotateRingLayer(overlay: ringOverlay, model: model, unprojector: unprojector)
             MeasureLabelLayer(overlay: measureOverlay, model: model)
+            BoxSelectLayer(overlay: boxOverlay)
         }
         // ROADMAP.md Phase 5i -- **must stay below `.overlay`**, not
         // above it. `Renderer.project` returns points in the `MTKView`'s own
@@ -241,6 +246,16 @@ struct ContentView: View {
             SmartMenu(model: model,
                       free: CGRect(x: free.minX, y: free.minY, width: max(0, free.width - Self.viewControlsWidth - m), height: free.height),
                       atTop: style == .bottomSheet)
+
+            // ROADMAP.md Phase U10: command search, over everything.
+            if model.commandSearchOpen {
+                Color.black.opacity(0.15)
+                    .ignoresSafeArea()
+                    .onTapGesture { model.commandSearchOpen = false }
+                CommandSearchView(model: model)
+                    .frame(width: size.width)
+                    .padding(.top, top)
+            }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
     }

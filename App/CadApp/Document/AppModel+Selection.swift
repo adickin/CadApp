@@ -20,6 +20,9 @@ struct CanvasTap {
     /// The world-space ray under the tap -- construction planes aren't in the
     /// pick buffer, so a tap that misses the model is tested against them.
     var ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)? = nil
+    /// The edge nearest the tap within a finger's width, if any -- what an
+    /// edges-only selection filter (U10) picks when the tap hit a face.
+    var nearbyEdge: PickResult? = nil
 }
 
 /// ROADMAP.md Phase U1: selection, tools and input intents.
@@ -195,7 +198,14 @@ extension AppModel {
         // away -- it used to stay up until "Done", sitting on the face you'd
         // want to tap next.
         if selectedExtrudeID != nil { selectExtrude(nil) }
-        guard let pick = tap.pick, let item = selectionItem(for: pick) else {
+        // ROADMAP.md Phase U10: the selection filter has its say first; a hit
+        // it turns away does nothing (it isn't a tap on empty canvas).
+        if let pick = tap.pick, let raw = selectionItem(for: pick),
+           filtered(raw, nearbyEdge: tap.nearbyEdge.flatMap(selectionItem(for:))) == nil {
+            return
+        }
+        guard let pick = tap.pick, let raw = selectionItem(for: pick),
+              let item = filtered(raw, nearbyEdge: tap.nearbyEdge.flatMap(selectionItem(for:))) else {
             if let ray = tap.ray, let plane = plane(hitBy: ray.origin, direction: ray.direction) {
                 switch tap.intent {
                 case .select:

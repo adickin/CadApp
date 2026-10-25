@@ -256,7 +256,7 @@ final class IntentMapperTests: XCTestCase {
     func testTouchAndPenFingersNeverDraw() {
         XCTAssertEqual(intent(.drag(.finger, touches: 1), .touchAndPen, armed: true), .orbit)
         XCTAssertEqual(intent(.drag(.pencil, touches: 1), .touchAndPen, armed: true), .drawStroke)
-        XCTAssertEqual(intent(.drag(.pencil, touches: 1), .touchAndPen), .ignore)
+        XCTAssertEqual(intent(.drag(.pencil, touches: 1), .touchAndPen), .boxSelect, "U10: an unarmed pen drag box-selects")
         XCTAssertEqual(intent(.doubleTap(.pencil), .touchAndPen), .selectUpward)
         XCTAssertEqual(intent(.twist, .touchAndPen, armed: true), .ignore)
         XCTAssertEqual(intent(.twist, .touchAndPen, twist: true), .orbit)

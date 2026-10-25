@@ -1,0 +1,124 @@
+import Foundation
+import simd
+import CadKernel
+
+/// ROADMAP.md Phase U10 (UI design doc SS4/SS12: "every tool reachable four
+/// ways"): hotkeys and command search reach `ToolRegistry`'s tools; selection
+/// filters and box select decide what a tap or a drag picks.
+extension AppModel {
+    // MARK: - Keys
+
+    /// A letter key: its tool in the current context (`ToolHotkeys`), if that
+    /// tool can run now; X opens command search.
+    func hotkey(_ key: Character) {
+        guard !commandSearchOpen else { return }
+        if key == "x" {
+            commandSearchOpen = true
+            return
+        }
+        guard let tool = ToolHotkeys.tool(for: key, context: toolContext), canInvoke(tool) else { return }
+        invoke(tool)
+    }
+
+    /// Esc: closes search, else drops an arc half-drawn, puts the pen down,
+    /// ends the tool or closes the open step, and last clears the selection.
+    /// It never closes a sketch (that's Finish / Cancel).
+    func escapeKey() {
+        if commandSearchOpen { commandSearchOpen = false; return }
+        if activeSketchIsPresent {
+            if pendingArc != nil { pendingArc = nil; return }
+            if toolMode != .none { toolMode = .none; return }
+            selection.clear()
+            return
+        }
+        if activeTool != nil { endTool(); return }
+        if selectedExtrudeID != nil { selectExtrude(nil); return }
+        if editingStepID != nil { closeStep(); return }
+        selection.clear()
+    }
+
+    /// Delete: a typed length's last digit mid-stroke, else the selection.
+    func deleteKey() {
+        if typeDuringStroke("delete") { return }
+        if activeSketchIsPresent {
+            deleteSketchSelection()
+        } else if !selection.wholeBodies.isEmpty {
+            invoke(.delete)
+        }
+    }
+
+    // MARK: - Selection filters
+
+    /// What a tap that hit `item` picks under the filter: the item, its body,
+    /// an edge found close by when edges are wanted and a face was hit, or
+    /// nothing.
+    func filtered(_ item: SelectionItem, nearbyEdge: SelectionItem?) -> SelectionItem? {
+        if case .face = item, !selectionFilter.faces, selectionFilter.edges, let nearbyEdge { return nearbyEdge }
+        return selectionFilter.admit(item)
+    }
+
+    func setFilter(faces: Bool? = nil, edges: Bool? = nil, bodies: Bool? = nil) {
+        var f = selectionFilter
+        if let faces { f.faces = faces }
+        if let edges { f.edges = edges }
+        if let bodies { f.bodies = bodies }
+        // Something always has to be pickable.
+        guard f.faces || f.edges || f.bodies else { return }
+        selectionFilter = f
+    }
+
+    // MARK: - Box select (⚠ prototype)
+
+    /// Everything a box can pick, with the world points that must all fall
+    /// inside it: sketch lines, circles, arcs and placed points while a
+    /// sketch is open; else bodies by their bounding-box corners (or, with
+    /// only edges allowed, edges along their length).
+    var boxSelectCandidates: [(item: SelectionItem, points: [SIMD3<Float>])] {
+        if activeSketchIsPresent {
+            guard let sketch = activeSketch, let solved = solvedSketch, let datum = sketchDatum else { return [] }
+            func w(_ p: Point2) -> SIMD3<Float> { f(datum.worldPoint(from: p)) }
+            var result: [(item: SelectionItem, points: [SIMD3<Float>])] = sketch.entities.compactMap { id, entity in
+                guard let curve = SketchTrim.curve(id, in: sketch, solved: solved) else { return nil }
+                let samples: [Point2]
+                switch curve {
+                case .segment(let a, let b): samples = [a, b]
+                case .circle(let c, let r):
+                    samples = (0..<12).map { Point2(x: c.x + r * cos(Double($0) * .pi / 6), y: c.y + r * sin(Double($0) * .pi / 6)) }
+                case .arc(let c, let r, let s, let e):
+                    let sweep = SketchGeometry.ccwSweep(from: s, to: e)
+                    samples = (0...8).map { Point2(x: c.x + r * cos(s + sweep * Double($0) / 8), y: c.y + r * sin(s + sweep * Double($0) / 8)) }
+                }
+                return (.sketchEntity(id, entity.selectionShape), samples.map(w))
+            }
+            for id in sketch.standalonePoints {
+                if let p = solved.points[id] { result.append((.sketchPoint(id), [w(p)])) }
+            }
+            return result
+        }
+        if selectionFilter.bodies {
+            return doc.visibleBodies.compactMap { body in
+                guard let b = evaluatedBounds[body.head] else { return nil }
+                let corners = [b.min.x, b.max.x].flatMap { x in [b.min.y, b.max.y].flatMap { y in
+                    [b.min.z, b.max.z].map { z in SIMD3<Float>(Float(x), Float(y), Float(z)) } } }
+                return (.body(body.base), corners)
+            }
+        }
+        guard selectionFilter.edges, let edges else { return [] }
+        return edges.polylines.compactMap { polyline in
+            guard polyline.pointCount > 0, let range = bodyRanges.first(where: { $0.edges.contains(polyline.edgeIndex) }),
+                  let body = bodies.first(where: { $0.head == range.nodeID }) else { return nil }
+            let step = max(1, polyline.pointCount / 8)
+            let points = stride(from: 0, to: polyline.pointCount, by: step).map {
+                SIMD3<Float>(polyline.points[$0 * 3], polyline.points[$0 * 3 + 1], polyline.points[$0 * 3 + 2])
+            }
+            return (.edge(body: body.base, point: Self.midpoint(of: polyline)), points)
+        }
+    }
+
+    /// What a box drag picked becomes the selection.
+    func applyBoxSelection(_ items: [SelectionItem]) {
+        if !activeSketchIsPresent, selectedExtrudeID != nil { selectExtrude(nil) }
+        selection.set(items)
+        if activeSketchIsPresent { updateSketchRenderGeometry() }
+    }
+}

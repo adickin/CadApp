@@ -2193,23 +2193,58 @@ landscape phone, so long flyouts lay out in two columns.
 - [ ] Tapping near a polygon's centre picks a construction spoke before
   the region.
 
-## Phase U10 — Reach every tool: command search, hotkeys, selection filters — STATUS: planned
+## Phase U10 — Reach every tool: command search, hotkeys, selection filters — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
-Doc SS4/SS12: every tool reachable four ways; today two.
+Doc SS4/SS12: every tool reachable four ways; before this two.
 
-1. [ ] **Command search** (doc: "press X"): a search field listing every
-   `ToolRegistry` tool, ghosted when the selection doesn't fit; button on the
-   top bar, X / Cmd-K with a hardware keyboard.
-2. [ ] **Hotkeys** on iPad with a keyboard: single keys per tool (L line, R
-   rect, C circle, E extrude, F fillet, M move ...), from the registry,
-   remappable later; Esc ends the tool / puts the pen down; Delete deletes
-   the selection. The numpad accepts typed digits too.
-3. [ ] **Selection filters** (doc SS4): faces / edges / bodies toggles in a
-   small menu; taps only pick what's allowed.
-4. [ ] ⚠ **Box select** (doc SS4): Pencil drag on empty canvas (or a
-   two-finger long-press drag) selects what's inside -- prototype.
-5. [ ] **Pen hover highlight** confirmed on a Pencil-hover iPad (exists in
-   code since Phase 3, never tested).
+1. [x] **Command search:** a magnifier on the top bar (and X, Cmd-K) opens a
+   field over the canvas listing every tool for where the user is (model
+   or sketch), ranked prefix > word > contains > letters-in-order
+   (`CommandSearch`), each with its key; tools the selection doesn't fit
+   are ghosted. Return runs the first that can run; Close or a tap outside
+   dismisses it.
+2. [x] **Hotkeys:** one key per tool from `ToolHotkeys` (model: B box, Y
+   cylinder, P plane, S sketch, Q push/pull, F fillet, H chamfer, U union, M
+   move, I measure; sketch: L line, R rect, C circle, A arc, G polygon, O
+   point, T trim, E extrude, D dimension, K construction, P project), the
+   same key again puts a modal tool down; Delete deletes the selection (or
+   a typed digit mid-stroke); Esc drops a half-drawn arc, puts the pen
+   down, ends the tool or closes the open step, then clears the selection.
+   The numpad takes typed digits, operators, brackets, Delete, Return (set)
+   and Esc while it's open (the app's own shortcuts stand aside then, and
+   while search is open). Remapping stays later.
+3. [x] **Selection filters:** a filter button with the view controls opens
+   Faces / Edges / Bodies toggles (persisted; one always stays on). Bodies
+   only: a tap on a face or edge picks its body. Edges without faces: a tap
+   on a face picks the nearest edge within ~12pt, read from the pick
+   buffer (`Renderer.pickEdge(near:)`). A hit the filter turns away does
+   nothing (it isn't an empty-canvas tap). `SelectionFilter`.
+4. [x] ⚠ **Box select:** a Pencil drag on empty canvas (no pen armed), or a
+   finger held still for 0.45 s then dragged, draws a dashed rectangle;
+   what's wholly inside becomes the selection -- bodies by their bounding
+   boxes (edges along their length when only edges are allowed), and in a
+   sketch its lines, circles, arcs and placed points. Orbit stands down
+   while a box drag is live. `IntentMapper`: `.boxSelect` intent, new
+   `.longPressDrag` gesture; `BoxSelect`.
+5. [ ] **Pen hover highlight** on a Pencil-hover iPad: still in code since
+   Phase 3, still never seen -- needs the device.
+
+**Found while testing:** XCUITest on iOS can type plain letters into the
+app (B opens Box), but its synthesized **Esc never arrived** -- neither the
+app-wide Esc shortcut nor the search field's own `onKeyPress(.escape)`
+fired, on the iPhone or iPad simulator -- and Cmd-K arrived in one run out
+of several. Moving Esc to a UIKit key command on a first-responder canvas
+didn't change that and risked taking keys from text fields, so it was
+backed out. Both use SwiftUI's standard shortcut API; whether they work
+with a real keyboard is an on-device check.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device; Esc and Cmd-K unverified (above).
+- [ ] Hotkeys aren't remappable.
+- [ ] Box select picks whole bodies or edges, never faces; it replaces the
+  selection rather than adding to it.
+- [ ] Pen hover (item 5).
 
 ## Phase U11 — Modify tools and organisation — STATUS: planned
 
