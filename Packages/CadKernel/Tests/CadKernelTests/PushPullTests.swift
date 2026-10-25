@@ -77,3 +77,19 @@ final class PushPullTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Document.self, from: JSONEncoder().encode(doc)), doc)
     }
 }
+
+final class ShapeCopyTests: XCTestCase {
+    /// ROADMAP.md U7: tessellation meshes a copy; its face/edge numbering must
+    /// match the original's or picks would name the wrong face.
+    func testACopyKeepsFaceAndEdgeOrder() throws {
+        let box = Shape.box(dx: 3, dy: 4, dz: 5)
+        let copy = try box.copied()
+        XCTAssertEqual(copy.faceCount, box.faceCount)
+        XCTAssertEqual(copy.edgeCount, box.edgeCount)
+        for i in 0..<box.faceCount {
+            XCTAssertEqual(try copy.planarFace(at: i), try box.planarFace(at: i))
+        }
+        _ = try copy.tessellated(deflection: 0.1)
+        XCTAssertEqual(try box.boundingBox().max.z, 5, accuracy: 1e-6) // geometry bounds include the 1e-7 shape tolerance
+    }
+}

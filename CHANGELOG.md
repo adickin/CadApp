@@ -5,6 +5,26 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U7: History sidebar
+
+### Added
+- Tap a History step to reopen its settings in the tool panel (sizes,
+  angle, radius/distance with fillet<->chamfer, boolean op, move offset,
+  push/pull distance); edits replace the step and later steps rebuild.
+- ⚠ Prototype relevance filter: "Only the selection's steps", others folded
+  into "Other steps (n)"; `Document.steps(relevantTo:)`.
+
+### Fixed
+- Crash (since U2): bounding boxes read triangulation that a background
+  tessellation was writing. Tessellation now meshes a deep copy
+  (`k_copy_shape`), bounds use exact geometry, and bounds are cached per
+  evaluation.
+- `-freshSettings` also resets the History filter.
+
+### Tests
+- Kernel 198 (2 new). UI 23 (`HistoryUITests`: edit an earlier step under
+  a later one; relevance filter).
+
 ## [Unreleased] — Phase U5: Drag-glyph extrude, push/pull
 
 ### Added

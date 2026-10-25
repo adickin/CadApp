@@ -311,6 +311,15 @@ public final class Shape {
         return (Point3(x: b[0], y: b[1], z: b[2]), Point3(x: b[3], y: b[4], z: b[5]))
     }
 
+    /// A deep copy, safe to mesh on another thread while this one is read --
+    /// face and edge indices are the same.
+    public func copied() throws -> Shape {
+        var outHandle: OpaquePointer?
+        try check(k_copy_shape(handle, &outHandle))
+        guard let outHandle else { throw KernelError(message: "k_copy_shape returned no shape") }
+        return Shape(handle: outHandle)
+    }
+
     /// Several shapes as one compound -- exporting every body to one file.
     public static func compound(_ shapes: [Shape]) throws -> Shape {
         var outHandle: OpaquePointer?

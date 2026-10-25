@@ -454,7 +454,7 @@ extension AppModel {
         case .edge(_, let point):
             return MeasureRef(node: body.head, kind: .point, point: point)
         case .body:
-            guard let box = try? evaluatedShapes[body.head]?.boundingBox() else { return nil }
+            guard let box = evaluatedBounds[body.head] else { return nil }
             return MeasureRef(node: body.head, kind: .point, point: Point3(
                 x: (box.min.x + box.max.x) / 2, y: (box.min.y + box.max.y) / 2, z: (box.min.z + box.max.z) / 2))
         default:

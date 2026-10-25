@@ -199,6 +199,18 @@ final class BodiesTests: XCTestCase {
         XCTAssertNotNil(result.shape(for: staged.id), "the staged body is a root now, so it's evaluated")
     }
 
+    /// ROADMAP.md Phase U7: the steps that matter to one body.
+    func testStepsRelevantToABody() throws {
+        var doc = Document()
+        let a = doc.addBody(box(10, 10, 10))
+        let b = doc.addBody(box(4, 4, 4))
+        let other = doc.addBody(box(1, 1, 1, at: Point3(x: 50, y: 0, z: 0)))
+        let cut = try XCTUnwrap(doc.combine(.subtract, target: a, tool: b))
+        let moved = try XCTUnwrap(doc.appendStep(move(cut, dx: 1)))
+        XCTAssertEqual(doc.steps(relevantTo: moved), [a, b, cut, moved])
+        XCTAssertEqual(doc.steps(relevantTo: other), [other])
+    }
+
     func testReplacingReferencesCoversEveryInputKind() {
         let old = NodeID(), new = NodeID(), other = NodeID()
         XCTAssertEqual(

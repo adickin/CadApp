@@ -36,6 +36,7 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -1609,12 +1610,34 @@ KResult k_bounding_box(const KShape* shape, double outBox[6]) {
     }
     try {
         Bnd_Box box;
-        BRepBndLib::Add(shape->shape, box);
+        // From the exact geometry, never the triangulation: the App
+        // tessellates shapes on a background thread, and reading a face's
+        // triangulation while BRepMesh writes it crashed (ROADMAP.md U7).
+        BRepBndLib::Add(shape->shape, box, false);
         if (box.IsVoid()) {
             setError(result, "k_bounding_box: shape is empty");
             return result;
         }
         box.Get(outBox[0], outBox[1], outBox[2], outBox[3], outBox[4], outBox[5]);
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_copy_shape(const KShape* shape, KShape** outShape) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outShape = nullptr;
+    if (shape == nullptr) {
+        setError(result, "k_copy_shape: shape is null");
+        return result;
+    }
+    try {
+        BRepBuilderAPI_Copy copier(shape->shape, true, false);
+        *outShape = new KShape{copier.Shape()};
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);

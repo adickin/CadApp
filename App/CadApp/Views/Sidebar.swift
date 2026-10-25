@@ -177,13 +177,33 @@ struct OutlinerView: View {
 /// sketch-based steps can reopen their sketch.
 struct HistoryView: View {
     @ObservedObject var model: AppModel
+    @State private var showOthers = false
 
     var body: some View {
+        Toggle("Only the selection's steps", isOn: $model.historyFilterOn)
+            .font(.caption)
         if model.historyRows.isEmpty {
             Text("Nothing yet.").font(.caption).foregroundStyle(.secondary)
         }
-        ForEach(model.historyRows) { row in
-            HistoryRowView(model: model, row: row)
+        if let relevant = model.historyRelevance {
+            // ⚠ prototype (UI design doc SS9): steps unrelated to the
+            // selected body fold into one group.
+            ForEach(model.historyRows.filter { relevant.contains($0.id) }) { row in
+                HistoryRowView(model: model, row: row)
+            }
+            let others = model.historyRows.filter { !relevant.contains($0.id) }
+            if !others.isEmpty {
+                DisclosureGroup(isExpanded: $showOthers) {
+                    ForEach(others) { row in HistoryRowView(model: model, row: row) }
+                } label: {
+                    Text("Other steps (\(others.count))").font(.caption).foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("history.others")
+            }
+        } else {
+            ForEach(model.historyRows) { row in
+                HistoryRowView(model: model, row: row)
+            }
         }
     }
 }
@@ -194,12 +214,12 @@ struct HistoryRowView: View {
 
     var body: some View {
         let step = row.step
-        let selected = model.selectedExtrudeID == step.nodeID
+        let selected = model.selectedExtrudeID == step.nodeID || model.editingStepID == step.nodeID
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text("\(row.index)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
                 Button {
-                    if case .extrude = step.operation { model.selectExtrude(selected ? nil : step.nodeID) }
+                    model.openStep(step.nodeID)
                 } label: {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(OperationLabel.text(for: step.operation)).font(.caption)
@@ -207,6 +227,7 @@ struct HistoryRowView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("history.step.\(row.index)")
                 Spacer()
                 if OperationLabel.isSketchBased(step.operation) {
                     Button { model.editSketchFeature(step) } label: { Image(systemName: "pencil") }

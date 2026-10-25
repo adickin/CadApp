@@ -114,6 +114,20 @@ extension Document {
         return ordered + missing
     }
 
+    /// Every step a body's current shape depends on (ROADMAP.md Phase U7's
+    /// History relevance filter): its own chain, the chains of bodies it
+    /// absorbed by a boolean, and bodies its sketches sit on -- everything
+    /// `dependencies(of:)` reaches from its head.
+    public func steps(relevantTo head: NodeID) -> Set<NodeID> {
+        var reached: Set<NodeID> = []
+        var stack = [head]
+        while let id = stack.popLast() {
+            guard reached.insert(id).inserted, let node = nodes[id] else { continue }
+            stack += dependencies(of: node)
+        }
+        return reached
+    }
+
     /// Nodes whose operation names `node` as an input.
     public func successors(of node: NodeID) -> [NodeID] {
         nodes.values.filter { $0.operation.referencedNodeIDs.contains(node) }.map(\.id)

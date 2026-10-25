@@ -1710,6 +1710,10 @@ Dimension mode; plain number fields.
    bottom sheet on iPhone, where a floating panel would cover the model.
    Prototype both before locking in.
 
+**Status (2026-10-25):** U1-U7 implemented (order: U6, U1, U2, U3, U4, U5,
+U7 -- see U6). Kernel 198 tests, simulator UI 23 tests; nothing yet
+confirmed on device.
+
 **Out of scope for now** (doc sections deferred, not dropped):
 Visualization and 2D Drawings workspaces, AR, desktop mouse/trackpad presets,
 Section View and Saved Views, Sweep/Loft/Shell (already backlog). ⚠ items --
@@ -2023,13 +2027,39 @@ bodies" to N first-class bodies.
   of those faces then fails to evaluate (reported per step), it isn't
   re-seated.
 
-## Phase U7 — History sidebar — STATUS: planned
+## Phase U7 — History sidebar — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
-1. [ ] Linear timeline; tapping a step reopens it with its settings, later
-   steps rebuild (generalises today's sketch re-edit and extrusion editing).
-2. [ ] Direct edits (push/pull, Move) land as ordinary steps -- one undo
-   stack, one history.
-3. [ ] ⚠ Relevance filter ("Other steps" fold) -- prototype first.
+1. [x] Linear timeline (since U2); **tapping a step reopens it with its
+   settings** in the tool panel -- box/cylinder sizes, revolve angle (plus
+   Edit Sketch), fillet radius / chamfer distance (switchable), boolean op,
+   a move's X/Y/Z, a push/pull distance; an extrusion opens its editor and
+   arrow (Phase 6e). An edit replaces the step in place, one undo step;
+   later steps rebuild through the memoised evaluator. Sketch-based steps
+   keep their pencil to reopen the sketch; every step can be removed
+   (`Document.removeStep` rewires what built on it).
+2. [x] Direct edits (push/pull, Move) land as ordinary steps -- one undo
+   stack, one history (they always did since U5/U6; listed and editable here).
+3. [x] ⚠ **Relevance filter prototype:** "Only the selection's steps" in
+   History; with a body selected (whole or by a face/edge) only the steps
+   that build it show -- its chain, bodies it absorbed, bodies its sketches
+   sit on (`Document.steps(relevantTo:)`, tested) -- and the rest fold into
+   "Other steps (n)". Off by default; Adam to judge.
+
+**Found while testing -- a crash, present since U2:** the app crashed
+(EXC_BAD_ACCESS in `BRepBndLib::Add`) when the main thread asked a shape for
+its bounds while a background thread was tessellating it -- meshing writes
+triangulation into the shape, and bounds read it. Two crash reports in the
+full UI run. Fixed at the root: tessellation now meshes a deep copy
+(`k_copy_shape`; face/edge order preserved, tested), bounds come from exact
+geometry only, and each body's bounds are cached once per evaluation instead
+of recomputed on every view update.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device.
+- [ ] No rollback marker (editing "as of" an earlier step), no reordering.
+- [ ] A step whose edit makes a later one fail shows the failure on that
+  later step (as before), with no undo prompt.
 
 ## Phase 6 — Export, Files, polish (= M6, in full)
 

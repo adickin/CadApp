@@ -324,6 +324,12 @@ KResult k_bounding_box(const KShape* shape, double outBox[6]);
 
 /// A compound holding every shape in `shapes` (each copied by reference, as
 /// OCCT shares topology) -- what exporting several bodies writes out.
+/// A deep copy of `shape` (geometry copied, no triangulation): same topology
+/// in the same order, so face and edge indices match the original. Meshing
+/// the copy leaves the original untouched -- what lets the App tessellate on
+/// a background thread while the main thread queries the original.
+KResult k_copy_shape(const KShape* shape, KShape** outShape);
+
 KResult k_make_compound(const KShape* const* shapes, uint32_t count, KShape** outShape);
 
 /// Writes `shape` to `path` as STEP AP242. cad-app-design.md SS9: this is a

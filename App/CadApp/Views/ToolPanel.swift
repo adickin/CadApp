@@ -13,7 +13,7 @@ struct ToolPanelContent: View {
 
     /// Whether anything would show -- the container hides itself otherwise.
     static func isShowing(_ model: AppModel) -> Bool {
-        model.activeSketchIsPresent || model.activeTool != nil || model.selectedExtrude != nil
+        model.activeSketchIsPresent || model.activeTool != nil || model.selectedExtrude != nil || model.editingStep != nil
     }
 
     var body: some View {
@@ -34,7 +34,7 @@ struct ToolPanelContent: View {
                 case .measure?: measureInspector
                 case .pushPull?: pushPullInspector
                 default:
-                    if model.selectedExtrude != nil { extrudeEditor }
+                    if model.selectedExtrude != nil { extrudeEditor } else if let step = model.editingStep { stepInspector(step) }
                 }
             }
         }
@@ -55,6 +55,69 @@ struct ToolPanelContent: View {
                 Button("Done") { model.endTool() }.font(.caption)
             }
         }
+    }
+
+    // MARK: - A History step's settings (ROADMAP.md Phase U7)
+
+    @ViewBuilder
+    private func stepInspector(_ step: FeatureStep) -> some View {
+        let title = "Step \(model.editingStepNumber ?? 0): \(OperationLabel.text(for: step.operation))"
+        if isSheet {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline).lineLimit(1)
+                Button("Done") { model.closeStep() }.font(.caption)
+            }
+        } else {
+            HStack {
+                Text(title).font(.headline).lineLimit(1)
+                Spacer()
+                Button("Done") { model.closeStep() }.font(.caption)
+            }
+        }
+        switch step.operation {
+        case .box(let origin, let size, let datum):
+            stepField("Width (X)", size.x) { model.updateStep(.box(origin: origin, size: Vector3(x: $0, y: size.y, z: size.z), datum: datum)) }
+            stepField("Depth (Y)", size.y) { model.updateStep(.box(origin: origin, size: Vector3(x: size.x, y: $0, z: size.z), datum: datum)) }
+            stepField("Height (Z)", size.z) { model.updateStep(.box(origin: origin, size: Vector3(x: size.x, y: size.y, z: $0), datum: datum)) }
+        case .cylinder(let base, let axis, let radius, let height):
+            stepField("Radius", radius) { model.updateStep(.cylinder(base: base, axis: axis, radius: $0, height: height)) }
+            stepField("Height", height) { model.updateStep(.cylinder(base: base, axis: axis, radius: radius, height: $0)) }
+        case .revolve(let sketch, let region, let axis, let angle):
+            stepField("Angle", angle, unit: "°") { model.updateStep(.revolve(sketch: sketch, region: region, axis: axis, angle: $0)) }
+            Button("Edit Sketch") { model.closeStep(); model.editSketchFeature(step) }.buttonStyle(.bordered)
+        case .fillet(let junction, let radius):
+            stepField("Radius", radius) { model.updateStep(.fillet(junction: junction, radius: $0)) }
+            Button("Make it a Chamfer") { model.updateStep(.chamfer(junction: junction, distance: radius, angle: nil)) }
+                .buttonStyle(.bordered)
+        case .chamfer(let junction, let distance, let angle):
+            stepField("Distance", distance) { model.updateStep(.chamfer(junction: junction, distance: $0, angle: angle)) }
+            Button("Make it a Fillet") { model.updateStep(.fillet(junction: junction, radius: distance)) }
+                .buttonStyle(.bordered)
+        case .boolean(let op, let target, let tool):
+            SegmentedButtons(
+                selection: Binding(get: { op }, set: { model.updateStep(.boolean(op: $0, target: target, tool: tool)) }),
+                options: [.init(value: .union, title: "Union"), .init(value: .subtract, title: "Subtract"),
+                          .init(value: .intersect, title: "Intersect")])
+        case .transform(let node, let matrix):
+            if let t = matrix.pureTranslation {
+                stepField("X", t.x) { model.updateStep(.transform(node: node, matrix: .translation(dx: $0, dy: t.y, dz: t.z))) }
+                stepField("Y", t.y) { model.updateStep(.transform(node: node, matrix: .translation(dx: t.x, dy: $0, dz: t.z))) }
+                stepField("Z", t.z) { model.updateStep(.transform(node: node, matrix: .translation(dx: t.x, dy: t.y, dz: $0))) }
+            }
+        case .pushPull(let node, let point, let normal, let distance):
+            stepField("Distance", distance) { model.updateStep(.pushPull(node: node, point: point, normal: normal, distance: $0)) }
+            Text("Out adds material, negative cuts it away.").font(.caption2).foregroundStyle(.secondary).panelText()
+        case .extrude:
+            EmptyView()
+        }
+        Text("Later steps rebuild from this one.").font(.caption2).foregroundStyle(.secondary).panelText()
+    }
+
+    private func stepField(_ title: String, _ value: Double, unit: String = "mm", set: @escaping (Double) -> Void) -> some View {
+        // Bindings want a Sendable setter; this one only ever runs on the
+        // main actor, from the numpad's Set.
+        nonisolated(unsafe) let apply = set
+        return NumericField(title: title, value: Binding(get: { value }, set: { apply($0) }), unit: unit)
     }
 
     // MARK: - Push/Pull (ROADMAP.md Phase U5)

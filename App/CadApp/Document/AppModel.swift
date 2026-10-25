@@ -168,6 +168,12 @@ final class AppModel: ObservableObject {
     var inputPreset: InputPreset { inputPresetSetting.resolved(pencilSeen: pencilSeen) }
     /// How often each tool has been used -- the registry's ranking input.
     var toolUsage: [ToolID: Int] = AppModel.storedToolUsage
+    /// The History step whose settings are open in the tool panel (U7).
+    @Published var editingStepID: NodeID?
+    /// History shows only the selected body's steps, the rest folded (U7 ⚠).
+    @Published var historyFilterOn = UserDefaults.standard.bool(forKey: "historyFilter") {
+        didSet { UserDefaults.standard.set(historyFilterOn, forKey: "historyFilter") }
+    }
     /// A glyph drag in flight (U5): the document it re-applies from, the
     /// region extrusion it has made so far, and that sketch's id.
     var dragSnapshot: Document?
@@ -362,6 +368,10 @@ final class AppModel: ObservableObject {
     /// what a face pick queries for its plane, what re-seats a face-sketched
     /// plane when its sketch is re-opened, and what export writes out.
     var evaluatedShapes: [NodeID: Shape] = [:]
+    /// Each evaluated shape's bounds, worked out once per evaluation, before
+    /// tessellation starts on a background thread -- reading a shape on the
+    /// main thread while it's being meshed crashed (found in U7's test run).
+    var evaluatedBounds: [NodeID: SceneBounds] = [:]
     /// Every shape currently *drawn* -- each visible body's head (ROADMAP.md
     /// Phase U6) -- what an adaptive-deflection camera change re-tessellates.
     /// Node and shape travel together (ROADMAP.md Phase 6l) so a
@@ -630,6 +640,7 @@ final class AppModel: ObservableObject {
 
     private func syncFromHistory() {
         doc = history.current
+        if let id = editingStepID, doc.nodes[id] == nil { editingStepID = nil }
         if let selectedExtrudeID, doc.nodes[selectedExtrudeID] == nil { selectExtrude(nil) }
         reconcileOpenSketchWithHistory()
         canUndo = history.canUndo
@@ -693,6 +704,7 @@ final class AppModel: ObservableObject {
             displayedBodies = []
             bodyRanges = []
             evaluatedShapes = [:]
+            evaluatedBounds = [:]
             mesh = nil
             edges = nil
             evaluationErrors = [:]
@@ -726,6 +738,9 @@ final class AppModel: ObservableObject {
             // face-seated sketch needs the shape its plane refers to. Both,
             // and export, read this.
             self.evaluatedShapes = result.shapes.compactMapValues { try? $0.get() }
+            self.evaluatedBounds = Dictionary(uniqueKeysWithValues: displayNodeIDs.compactMap { id in
+                (try? self.evaluatedShapes[id]?.boundingBox()).flatMap { $0 }.map { (id, SceneBounds(min: $0.min, max: $0.max)) }
+            })
             self.refreshModelSelection()
             self.frameFirstModelIfNeeded()
 
@@ -760,8 +775,12 @@ final class AppModel: ObservableObject {
         let generation = displayGeneration
         Task.detached(priority: .userInitiated) {
             let tessellated = bodies.compactMap { body -> (body: (nodeID: NodeID, shape: Shape), mesh: Mesh, edges: EdgePolylines)? in
-                guard let mesh = try? body.shape.tessellated(deflection: deflection),
-                      let edges = try? body.shape.edgePolylines(deflection: deflection) else { return nil }
+                // Mesh a copy: meshing writes triangulation into the shape,
+                // and the main thread reads the original meanwhile (picks,
+                // face lookups) -- the race crashed in U7's test run.
+                guard let copy = try? body.shape.copied(),
+                      let mesh = try? copy.tessellated(deflection: deflection),
+                      let edges = try? copy.edgePolylines(deflection: deflection) else { return nil }
                 return (body, mesh, edges)
             }
             let merged = Self.merged(tessellated.map { ($0.mesh, $0.edges) })
@@ -903,6 +922,7 @@ final class AppModel: ObservableObject {
     /// what happens to everything built on it.
     func removeStep(_ node: NodeID) {
         doc.removeStep(node)
+        if let id = editingStepID, doc.nodes[id] == nil { editingStepID = nil }
         if let selectedExtrudeID, doc.nodes[selectedExtrudeID] == nil { selectExtrude(nil) }
         reevaluate()
     }

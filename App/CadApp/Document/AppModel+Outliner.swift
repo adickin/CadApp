@@ -9,9 +9,7 @@ extension AppModel {
 
     /// The box around every visible body, from the last evaluation.
     var sceneBounds: SceneBounds? {
-        let boxes = doc.visibleBodies.compactMap { body -> (min: Point3, max: Point3)? in
-            evaluatedShapes[body.head].flatMap { try? $0.boundingBox() }
-        }
+        let boxes = doc.visibleBodies.compactMap { evaluatedBounds[$0.head] }
         guard var lo = boxes.first?.min, var hi = boxes.first?.max else { return nil }
         for box in boxes.dropFirst() {
             lo = Point3(x: min(lo.x, box.min.x), y: min(lo.y, box.min.y), z: min(lo.z, box.min.z))
@@ -21,8 +19,7 @@ extension AppModel {
     }
 
     func bounds(of body: BodySummary) -> SceneBounds? {
-        guard let box = try? evaluatedShapes[body.head]?.boundingBox() else { return nil }
-        return SceneBounds(min: box.min, max: box.max)
+        evaluatedBounds[body.head]
     }
 
     func showStandardView(_ view: StandardView) { camera.perform?(.standard(view, bounds: sceneBounds)) }
