@@ -2061,6 +2061,88 @@ of recomputed on every view update.
 - [ ] A step whose edit makes a later one fail shows the failure on that
   later step (as before), with no undo prompt.
 
+## UI doc remainder — Phases U8–U11 — STATUS: planned (2026-10-25)
+
+What's still missing from the UI design doc after U1–U7, measured against its
+SS12 must-have checklist and the rest of the doc. Same rules as U1–U7: pure
+logic in `CadKernel` with tests, UI tests where gestures allow, each phase
+committed on its own. Ordered by value for Adam's daily use; U8 first.
+
+## Phase U8 — Handles for every number, rotate and copy — STATUS: planned
+
+Finishes doc SS7 ("on-canvas handles for every numeric setting, with the
+readout next to the pointer"; gizmo with rotation rings; copy mode).
+
+1. [ ] **Fillet/Chamfer radius handle** (doc SS6: "drag a radius handle or
+   type a value"): a drag glyph on the first selected edge, perpendicular to
+   it, radius live; previews by re-applying from a snapshot like U5.
+2. [ ] **Handles for primitives and planes:** box W/D/H and cylinder r/h
+   arrows while Box/Cylinder is open (and when their History step is open,
+   U7); plane offset arrow for the Plane tool.
+3. [ ] **Rotate** (⚠ doc: prototype the rings first): three rings on the
+   Move gizmo about a **movable centre** (default the body's bounds centre),
+   15° snapping, typed angle in the panel. Kernel: `Matrix4` rotation
+   helpers + a Move step that composes translation and rotation (tests);
+   measurement rebasing extended to rotations.
+4. [ ] **Copy mode** (doc SS7): a toggle in the Move panel -- the move/rotate
+   acts on a copy, added as a new body. Kernel: duplicate a body's chain as a
+   new body (`Document.duplicateBody`), tested.
+5. [ ] **Snapping while dragging handles** (doc SS7): Move snaps to other
+   bodies' vertices, edge midpoints and the grid step, with a dotted guide
+   line to what it snapped to; hold-off by dragging slower (prototype).
+
+## Phase U9 — More sketch tools — STATUS: planned
+
+Doc SS5's tool list; today only Line, Rect, Circle.
+
+1. [ ] **Arc** (three-point and centre-start-end) -- `SketchEntity.arc` and
+   the solver already support it; makes arc tangency reachable.
+2. [ ] **Trim** (tap a segment between intersections to delete it) and
+   **Offset** (a closed loop or chain by a distance) -- kernel 2D geometry,
+   heavily tested.
+3. [ ] **Polygon** (n sides, inscribed/circumscribed) and **Point**.
+4. [ ] **Project** a body's edges onto the sketch plane as construction
+   geometry to snap and dimension against.
+5. [ ] **Construction lines** (dashed, ignored by region detection).
+6. [ ] ⚠ **Typing a length mid-stroke** (doc SS5): numbers typed while a
+   line is being drawn fix its length -- prototype on iPad with a keyboard.
+7. [ ] Constraints panel (doc SS5: glyphs "in a panel on the right" as
+   well as on the geometry): list, select, delete, suppress.
+   (Ellipse and spline stay in the backlog: the solver bridge has neither.)
+
+## Phase U10 — Reach every tool: command search, hotkeys, selection filters — STATUS: planned
+
+Doc SS4/SS12: every tool reachable four ways; today two.
+
+1. [ ] **Command search** (doc: "press X"): a search field listing every
+   `ToolRegistry` tool, ghosted when the selection doesn't fit; button on the
+   top bar, X / Cmd-K with a hardware keyboard.
+2. [ ] **Hotkeys** on iPad with a keyboard: single keys per tool (L line, R
+   rect, C circle, E extrude, F fillet, M move ...), from the registry,
+   remappable later; Esc ends the tool / puts the pen down; Delete deletes
+   the selection. The numpad accepts typed digits too.
+3. [ ] **Selection filters** (doc SS4): faces / edges / bodies toggles in a
+   small menu; taps only pick what's allowed.
+4. [ ] ⚠ **Box select** (doc SS4): Pencil drag on empty canvas (or a
+   two-finger long-press drag) selects what's inside -- prototype.
+5. [ ] **Pen hover highlight** confirmed on a Pencil-hover iPad (exists in
+   code since Phase 3, never tested).
+
+## Phase U11 — Modify tools and organisation — STATUS: planned
+
+1. [ ] **Mirror** (body or sketch entities about a plane/line) and
+   **Pattern** (linear and circular, count + spacing) -- kernel ops + tests.
+2. [ ] **Shell** -- the backlog's research spike (MakeThickSolid fragility,
+   cad-app-design SS11); only if the spike holds up.
+3. [ ] **Offset / Replace Face** for curved faces (push/pull is flat-only).
+4. [ ] **Outliner folders** (informal sub-assemblies): group bodies,
+   show/hide a folder.
+5. [ ] **Section view** and **saved views** (doc SS8), deferred from U2.
+
+**Still out of scope** (unchanged): Visualization and Drawings workspaces,
+AR, desktop mouse/trackpad presets and menu bar, Sweep/Loft, more
+import/export formats.
+
 ## Phase 6 — Export, Files, polish (= M6, in full)
 
 STEP AP214 fallback writer, `UIDocumentBrowserViewController` + UTI
