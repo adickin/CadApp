@@ -11,6 +11,40 @@ enum ToolMode: Equatable {
     case line
     case rectangle
     case circle
+    // ROADMAP.md Phase U9.
+    case arc
+    case arcCenter
+    case polygon
+    case point
+    case trim
+
+    init(_ tool: SketchDrawTool?) {
+        switch tool {
+        case nil: self = .none
+        case .line?: self = .line
+        case .rectangle?: self = .rectangle
+        case .circle?: self = .circle
+        case .arc?: self = .arc
+        case .arcCenter?: self = .arcCenter
+        case .polygon?: self = .polygon
+        case .point?: self = .point
+        case .trim?: self = .trim
+        }
+    }
+
+    var drawTool: SketchDrawTool? {
+        switch self {
+        case .none: return nil
+        case .line: return .line
+        case .rectangle: return .rectangle
+        case .circle: return .circle
+        case .arc: return .arc
+        case .arcCenter: return .arcCenter
+        case .polygon: return .polygon
+        case .point: return .point
+        case .trim: return .trim
+        }
+    }
 }
 
 /// ROADMAP.md Phase 5: which primitive "Add Body" appends.
@@ -176,6 +210,22 @@ final class AppModel: ObservableObject {
     @Published var historyFilterOn = UserDefaults.standard.bool(forKey: "historyFilter") {
         didSet { UserDefaults.standard.set(historyFilterOn, forKey: "historyFilter") }
     }
+    // Phase U9 sketch tools -- see AppModel+SketchTools.swift.
+
+    /// An arc's first stroke, waiting for the touch that gives its third point.
+    var pendingArc: PendingArc? {
+        didSet { if pendingArc == nil, oldValue != nil { updateSketchRenderGeometry() } }
+    }
+    /// The Offset just made, while its distance can still change.
+    var offsetSession: OffsetSession?
+    @Published var polygonSides = 6
+    @Published var polygonCircumscribed = false
+    @Published var sketchOffsetDistance: Double = 2
+    /// Digits typed while a line or circle is being drawn (⚠ prototype).
+    @Published var typedStrokeLength: String?
+    /// The latest point of the stroke in progress, raw (before snapping).
+    var lastStrokePoint: Point2?
+
     /// A glyph drag in flight (U5): the document it re-applies from, the
     /// region extrusion it has made so far, and that sketch's id.
     var dragSnapshot: Document?
@@ -297,23 +347,12 @@ final class AppModel: ObservableObject {
 
     /// The armed sketch pen, as `ToolMode` -- see that enum.
     var toolMode: ToolMode {
-        get {
-            switch interaction.drawTool {
-            case .line: return .line
-            case .rectangle: return .rectangle
-            case .circle: return .circle
-            case nil: return .none
-            }
-        }
+        get { ToolMode(interaction.drawTool) }
         set {
-            let tool: SketchDrawTool?
-            switch newValue {
-            case .none: tool = nil
-            case .line: tool = .line
-            case .rectangle: tool = .rectangle
-            case .circle: tool = .circle
-            }
+            let tool = newValue.drawTool
             guard tool != interaction.drawTool else { return }
+            // An arc waiting for its third point belongs to the pen that began it.
+            pendingArc = nil
             interaction.send(.armSketchTool(tool))
         }
     }
@@ -428,7 +467,7 @@ final class AppModel: ObservableObject {
     private let evaluator = Evaluator()
     let history: DocumentHistory
 
-    private(set) var activeSketch: Sketch?
+    var activeSketch: Sketch?
     private(set) var solvedSketch: SolvedSketch?
     /// Where a draw stroke begins *after* snapping to an existing point.
     private var strokeStart: Point2?
@@ -1191,6 +1230,10 @@ final class AppModel: ObservableObject {
         sketchSnapHighlight = nil
         draggedDimensionEntityID = nil
         dimensionDragMoved = false
+        pendingArc = nil
+        offsetSession = nil
+        typedStrokeLength = nil
+        lastStrokePoint = nil
         if selection.hasSketchItems { selection.clear() }
         resolvedSelectedRegions = []
         sketchSelectionOutlines = []
@@ -1894,6 +1937,7 @@ final class AppModel: ObservableObject {
             break
         }
         guard activeSketch != nil, toolMode != .none else { return }
+        lastStrokePoint = point
         strokeRawStart = point
         let start = snapped(point)
         strokeStart = start.position
@@ -1928,7 +1972,16 @@ final class AppModel: ObservableObject {
             return
         }
         guard strokeStart != nil else { return }
+        lastStrokePoint = point
         updateLivePreview(current: point)
+    }
+
+    /// Whether a pen stroke is being drawn right now.
+    var strokeInProgress: Bool { strokeStart != nil }
+
+    /// Redraws the stroke preview where it is (a length was typed).
+    func refreshLivePreview() {
+        if let lastStrokePoint, strokeStart != nil { updateLivePreview(current: lastStrokePoint) }
     }
 
     /// Repositions a line entity's dimension by resolving the touch into the
@@ -2003,10 +2056,35 @@ final class AppModel: ObservableObject {
             strokeStartSnap = nil
             strokeEndSnap = nil
             snapCandidatePointID = nil
+            typedStrokeLength = nil
+            lastStrokePoint = nil
         }
         guard let strokeStart, let strokeRawStart, var sketch = activeSketch, toolMode != .none else { return }
+        let isTap = strokeRawStart.distance(to: point) <= tapVsDragDistance
 
-        guard strokeRawStart.distance(to: point) > tapVsDragDistance else {
+        // ROADMAP.md Phase U9: tools that finish on this touch however it went.
+        switch toolMode {
+        case .point:
+            let at = snapped(point)
+            placePoint(at: at.position, snapped: at.pointID)
+            return
+        case .trim:
+            // Stays armed: trimming is usually several taps.
+            if isTap { trim(at: point) }
+            return
+        case .arc where pendingArc != nil, .arcCenter where pendingArc != nil:
+            let third = snapped(point)
+            let committed = commitArc(into: &sketch, third: third.position, snap: third.pointID)
+            pendingArc = nil
+            activeSketch = sketch
+            resolveActiveSketch()
+            if committed { toolMode = .none }
+            return
+        default:
+            break
+        }
+
+        guard !isTap else {
             // A tap with a pen armed selects, the same as in Select.
             sketchTapped(point)
             updateSketchRenderGeometry()
@@ -2015,7 +2093,13 @@ final class AppModel: ObservableObject {
 
         let end = snapped(point)
         strokeEndSnap = end.pointID
-        let committed = commitEntity(into: &sketch, start: strokeStart, end: end.position)
+        // An arc's first stroke: its third point comes with the next touch.
+        if toolMode == .arc || toolMode == .arcCenter {
+            pendingArc = PendingArc(first: strokeStart, second: end.position, firstSnap: strokeStartSnap, secondSnap: end.pointID)
+            updateSketchRenderGeometry()
+            return
+        }
+        let committed = commitEntity(into: &sketch, start: strokeStart, end: typedEnd(from: strokeStart, toward: end.position))
         activeSketch = sketch
         resolveActiveSketch()
         // ROADMAP.md Phase 5c: one-shot tools -- drawing a shape returns to
@@ -2118,7 +2202,7 @@ final class AppModel: ObservableObject {
     private func updatePreviewGeometry(overrides: [SketchPointID: Point2]) {
         guard let sketch = activeSketch, let datum = sketchDatum, var previewSolved = solvedSketch else { return }
         for (id, position) in overrides { previewSolved.points[id] = position }
-        let localPolylines = Self.committedPolylines(sketch: sketch, solved: previewSolved)
+        let localPolylines = Self.committedPolylines(sketch: sketch, solved: previewSolved, markSize: 5 * sketchPlaneUnitsPerPoint)
         sketchPolylines = localPolylines.map { polyline in
             polyline.map { local in
                 let world = datum.worldPoint(from: local)
@@ -2195,6 +2279,8 @@ final class AppModel: ObservableObject {
                 }
                 sketch.addConstraint(hint.constraint)
             }
+            // A typed length (U9) is a driving dimension straight away.
+            if let length = typedLengthValue { sketch.addConstraint(.distance(.point(p1), .point(p2), length)) }
             return true
 
         case .rectangle:
@@ -2222,11 +2308,31 @@ final class AppModel: ObservableObject {
             for hint in SketchInference.inferConstraints(for: entity, newEntityID: entityID, in: sketch) {
                 sketch.addConstraint(hint.constraint)
             }
+            if let radius = typedLengthValue { sketch.addConstraint(.radius(entityID, radius)) }
             return true
+
+        case .polygon:
+            guard start.distance(to: end) > 1e-6 else { return false }
+            let center = strokeStartSnap.flatMap { sketch.points[$0] } ?? start
+            SketchConstructionHelpers.polygon(in: &sketch, center: center, corner: end,
+                                              sides: polygonSides, circumscribed: polygonCircumscribed)
+            return true
+
+        case .arc, .arcCenter, .point, .trim:
+            return false // finished in `sketchTouchEnded`
         }
     }
 
-    private func resolveActiveSketch() {
+    /// Where a stroke ends once a typed length (U9 ⚠) has its say: that far
+    /// from the start, toward the finger.
+    private func typedEnd(from start: Point2, toward end: Point2) -> Point2 {
+        guard let length = typedLengthValue else { return end }
+        let d = start.distance(to: end)
+        guard d > 1e-9 else { return Point2(x: start.x + length, y: start.y) }
+        return Point2(x: start.x + (end.x - start.x) / d * length, y: start.y + (end.y - start.y) / d * length)
+    }
+
+    func resolveActiveSketch() {
         guard let sketch = activeSketch else { return }
         do {
             solvedSketch = try SketchSolver.solve(sketch)
@@ -2482,7 +2588,7 @@ final class AppModel: ObservableObject {
     /// Commits an edited sketch only if it still solves; otherwise keeps the
     /// sketch as it was and says why (a constraint that fights the others).
     @discardableResult
-    private func applySketchEdit(_ sketch: Sketch) -> Bool {
+    func applySketchEdit(_ sketch: Sketch) -> Bool {
         do {
             solvedSketch = try SketchSolver.solve(sketch)
             activeSketch = sketch
@@ -2539,6 +2645,14 @@ final class AppModel: ObservableObject {
         case .line: selectTool(.line)
         case .rectangle: selectTool(.rectangle)
         case .circle: selectTool(.circle)
+        case .arc: selectTool(.arc)
+        case .arcCenter: selectTool(.arcCenter)
+        case .polygon: selectTool(.polygon)
+        case .point: selectTool(.point)
+        case .trim: selectTool(.trim)
+        case .offset: offsetSelection()
+        case .project: projectEdges()
+        case .construction: toggleConstruction()
         case .extrude: sketchOpMode = .extrude
         case .revolve: sketchOpMode = .revolve
         case .dimension: seedDimensionValue()
@@ -2571,11 +2685,32 @@ final class AppModel: ObservableObject {
         case .line(let p1, let p2):
             guard let a = position(p1), let b = position(p2) else { return nil }
             return Self.distance(from: point, toSegment: a, b)
-        case .circle(let center, let radius), .arc(let center, let radius, _, _):
+        case .circle(let center, let radius):
             guard let c = position(center) else { return nil }
             return abs(point.distance(to: c) - (solvedSketch?.radii[id] ?? radius))
+        case .arc(let center, let radius, let s, let e):
+            // Only along its span; past an end, the distance to that end.
+            guard let c = position(center) else { return nil }
+            let r = solvedSketch?.radii[id] ?? radius
+            let angles = solvedSketch?.arcAngles[id]
+            let start = angles?.start ?? s, end = angles?.end ?? e
+            if SketchGeometry.ccwSweep(from: start, to: SketchGeometry.angle(of: point, around: c))
+                <= SketchGeometry.ccwSweep(from: start, to: end) {
+                return abs(point.distance(to: c) - r)
+            }
+            let ends = [start, end].map { Point2(x: c.x + r * cos($0), y: c.y + r * sin($0)) }
+            return ends.map { point.distance(to: $0) }.min()
         }
     }
+
+    /// The line, circle or arc under `point`, finger-sized.
+    func nearestSketchEntity(to point: Point2) -> SketchEntityID? { nearestEntity(to: point) }
+
+    /// The selected regions' outlines, as resolved against the current solve.
+    var resolvedRegionSegments: [[ProfileSegment]] { resolvedSelectedRegions.map(\.segments) }
+
+    /// The sketch plane (its local coordinates are the drawn plane's too).
+    var activeSketchTrueDatum: Datum? { activeSketchDatum }
 
     /// A tap on a constraint's glyph selects the constraint, alone -- Delete
     /// on the Smart menu then takes it off.
@@ -2621,11 +2756,15 @@ final class AppModel: ObservableObject {
         let end = snapped(rawCurrent)
         strokeEndSnap = end.pointID
         snapCandidatePointID = end.pointID ?? strokeStartSnap
-        let current = end.position
+        let current = typedEnd(from: strokeStart, toward: end.position)
         let preview: [Point2]
         switch toolMode {
-        case .none:
+        case .none, .point, .trim:
             preview = []
+        case .arc, .arcCenter:
+            preview = pendingArc != nil ? pendingArcPreview(to: current) : [strokeStart, current]
+        case .polygon:
+            preview = polygonPreview(center: strokeStart, corner: current)
         case .line:
             preview = [strokeStart, current]
         case .rectangle:
@@ -2665,7 +2804,7 @@ final class AppModel: ObservableObject {
                                        in: sketch, solved: solved, offset: 14 * sketchPlaneUnitsPerPoint)
     }
 
-    private func updateSketchRenderGeometry(previewPolyline: [Point2]? = nil, previewGlyphs: [ConstraintGlyphs.Glyph] = []) {
+    func updateSketchRenderGeometry(previewPolyline: [Point2]? = nil, previewGlyphs: [ConstraintGlyphs.Glyph] = []) {
         guard let sketch = activeSketch, let datum = sketchDatum else {
             sketchGlyphs = []
             sketchPolylines = []
@@ -2678,10 +2817,13 @@ final class AppModel: ObservableObject {
         }
         var localPolylines: [[Point2]] = []
         if let solvedSketch {
-            localPolylines += Self.committedPolylines(sketch: sketch, solved: solvedSketch)
+            localPolylines += Self.committedPolylines(sketch: sketch, solved: solvedSketch, markSize: 5 * sketchPlaneUnitsPerPoint)
         }
         if let previewPolyline {
             localPolylines.append(previewPolyline)
+        } else if let pendingArc {
+            // An arc's first stroke, waiting for its third point (U9).
+            localPolylines.append([pendingArc.first, pendingArc.second])
         }
         sketchPolylines = localPolylines.map { polyline in
             polyline.map { local in
@@ -2854,10 +2996,11 @@ final class AppModel: ObservableObject {
         for (id, entity) in sketch.entities where !points.isDisjoint(with: entity.pointIDs) { ids.insert(id) }
         for cid in selection.constraints { sketch.constraints[cid] = nil }
         sketch.removeEntities(ids)
+        sketch.removePoints(points) // placed points (U9) have no entity to take them
         for id in ids { dimensionPlacements.removeValue(forKey: id) }
         selection.clear()
         activeSketch = sketch
-        if sketch.entities.isEmpty {
+        if sketch.entities.isEmpty && sketch.points.isEmpty {
             solvedSketch = nil
             sketchErrorMessage = nil
             updateSketchRenderGeometry()
@@ -3070,6 +3213,11 @@ final class AppModel: ObservableObject {
             switch entity {
             case .line(let p1, let p2):
                 guard let a = solved.points[p1], let b = solved.points[p2] else { continue }
+                // Construction lines (U9) show a length only once it drives them.
+                if sketch.construction.contains(id), !sketch.constraints.values.contains(where: {
+                    if case .distance(.point(let x), .point(let y), _) = $0 { return Set([x, y]) == Set([p1, p2]) }
+                    return false
+                }) { continue }
                 let placement = dimensionPlacements[id] ?? .inline
                 let text = String(format: "%.1f", a.distance(to: b))
                 add(id, text, DimensionLayout.linear(
@@ -3165,22 +3313,59 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private static func committedPolylines(sketch: Sketch, solved: SolvedSketch) -> [[Point2]] {
+    /// Every entity as strokes -- construction geometry dashed (U9) -- and a
+    /// small cross (`markSize` across) at each placed point.
+    private static func committedPolylines(sketch: Sketch, solved: SolvedSketch, markSize: Double = 1.5) -> [[Point2]] {
         var result: [[Point2]] = []
         for (id, entity) in sketch.entities {
-            switch entity {
-            case .line(let p1, let p2):
-                guard let a = solved.points[p1], let b = solved.points[p2] else { continue }
-                result.append([a, b])
-            case .circle(let center, _):
-                guard let c = solved.points[center], let r = solved.radii[id] else { continue }
-                result.append(circlePolyline(center: c, radius: r))
-            case .arc(let center, _, _, _):
-                guard let c = solved.points[center], let r = solved.radii[id], let angles = solved.arcAngles[id] else { continue }
-                result.append(arcPolyline(center: c, radius: r, start: angles.start, end: angles.end))
+            guard let polyline = entityPolyline(id, sketch: sketch, solved: solved) else { continue }
+            if sketch.construction.contains(id) {
+                result += dashed(polyline, dash: markSize * 0.8)
+            } else {
+                result.append(polyline)
             }
         }
+        for id in sketch.standalonePoints {
+            guard let p = solved.points[id] else { continue }
+            let h = markSize / 2
+            result.append([Point2(x: p.x - h, y: p.y - h), Point2(x: p.x + h, y: p.y + h)])
+            result.append([Point2(x: p.x - h, y: p.y + h), Point2(x: p.x + h, y: p.y - h)])
+        }
         return result
+    }
+
+    /// A polyline as dashes `dash` long with equal gaps.
+    private static func dashed(_ polyline: [Point2], dash: Double) -> [[Point2]] {
+        guard dash > 0, polyline.count >= 2 else { return [polyline] }
+        var out: [[Point2]] = []
+        var current: [Point2] = []
+        var drawing = true
+        var left = dash
+        for i in 0..<(polyline.count - 1) {
+            var a = polyline[i]
+            let b = polyline[i + 1]
+            var segment = a.distance(to: b)
+            while segment > 1e-12 {
+                let step = min(left, segment)
+                let t = step / segment
+                let next = Point2(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                if drawing {
+                    if current.isEmpty { current.append(a) }
+                    current.append(next)
+                }
+                segment -= step
+                left -= step
+                a = next
+                if left <= 1e-12 {
+                    if drawing, current.count >= 2 { out.append(current) }
+                    current = []
+                    drawing.toggle()
+                    left = dash
+                }
+            }
+        }
+        if drawing, current.count >= 2 { out.append(current) }
+        return out
     }
 
     private static func circlePolyline(center: Point2, radius: Double, steps: Int = 32) -> [Point2] {
@@ -3190,7 +3375,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private static func arcPolyline(center: Point2, radius: Double, start: Double, end: Double, steps: Int = 24) -> [Point2] {
+    static func arcPolyline(center: Point2, radius: Double, start: Double, end: Double, steps: Int = 24) -> [Point2] {
         (0...steps).map { i in
             let t = start + (end - start) * Double(i) / Double(steps)
             return Point2(x: center.x + radius * cos(t), y: center.y + radius * sin(t))

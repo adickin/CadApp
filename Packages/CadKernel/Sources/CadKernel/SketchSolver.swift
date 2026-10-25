@@ -203,7 +203,18 @@ public enum SketchSolver {
             }
         }
 
-        for (_, constraint) in sketch.constraints {
+        func onEntity(_ id: SketchEntityID) throws -> (KOnEntityKind, UInt32) {
+            guard let entry = entityIndex[id] else {
+                throw SketchSolverError.bridgeFailure("point-on constraint references an unknown entity")
+            }
+            switch entry.kind {
+            case .line: return (K_ON_LINE, entry.index)
+            case .circle: return (K_ON_CIRCLE, entry.index)
+            case .arc: return (K_ON_ARC, entry.index)
+            }
+        }
+
+        for (_, constraint) in sketch.activeConstraints {
             switch constraint {
             case .coincident(let a, let b):
                 try check(k_sketch_add_constraint_coincident(sys, try resolvePointRef(a), try resolvePointRef(b)))
@@ -229,6 +240,12 @@ public enum SketchSolver {
                 try check(k_sketch_add_constraint_radius(sys, try radiusEntityRef(entity), value))
             case .pointLineDistance(let p, let line, let value):
                 try check(k_sketch_add_constraint_point_line_distance(sys, try resolvePointRef(p), try lineIndex(line), value))
+            case .fixed(let p):
+                guard let at = sketch.points[p] else { throw SketchSolverError.bridgeFailure("fixed point not in Sketch.points") }
+                try check(k_sketch_add_constraint_fixed(sys, try freePointRef(p), at.x, at.y))
+            case .pointOnEntity(let p, let entity):
+                let (kind, index) = try onEntity(entity)
+                try check(k_sketch_add_constraint_point_on(sys, try resolvePointRef(p), kind, index))
             }
         }
 

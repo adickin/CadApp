@@ -5,6 +5,25 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U9: More sketch tools
+
+### Added
+- Arc (three-point, centre), Polygon, Point and Trim pens; Offset,
+  Project and Construction tools. `SketchGeometry`, `SketchTrim`,
+  `SketchProjection`, `SketchConstructionHelpers.polygon` / `add(_:to:)`.
+- `Sketch.construction` (dashed, not regions), `Sketch.suppressed`,
+  `SketchConstraint.fixed` / `.pointOnEntity` (new bridge calls).
+- Constraints page in the sidebar while sketching.
+- ⚠ Typing a length on a hardware keyboard mid-stroke (`KeyCommands`).
+
+### Changed
+- Deleting entities keeps placed points; arc hit-testing follows the span.
+- Equal-length chains draw one glyph per entity; glyphs sit outside shapes.
+- Long rail flyouts use two columns.
+
+### Tests
+- Kernel 252 (35 new). UI: `SketchToolsUITests` (7).
+
 ## [Unreleased] — Phase U8: Handles for every number, rotate and copy
 
 ### Added

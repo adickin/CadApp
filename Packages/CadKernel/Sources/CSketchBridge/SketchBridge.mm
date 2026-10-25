@@ -380,6 +380,41 @@ KSketchResult k_sketch_add_constraint_radius(KSketchSystem* sys, KRadiusEntityRe
     return okResult();
 }
 
+KSketchResult k_sketch_add_constraint_fixed(KSketchSystem* sys, KPointRef pRef, double x, double y) {
+    GCS::Point p;
+    if (!resolvePoint(sys, pRef, p)) {
+        return errorResult("k_sketch_add_constraint_fixed: invalid point reference");
+    }
+    sys->sys.addConstraintCoordinateX(p, newConstant(sys, x));
+    sys->sys.addConstraintCoordinateY(p, newConstant(sys, y));
+    return okResult();
+}
+
+KSketchResult k_sketch_add_constraint_point_on(KSketchSystem* sys, KPointRef pRef, KOnEntityKind kind, uint32_t index) {
+    GCS::Point p;
+    if (!resolvePoint(sys, pRef, p)) {
+        return errorResult("k_sketch_add_constraint_point_on: invalid point reference");
+    }
+    switch (kind) {
+    case K_ON_LINE:
+        if (index >= sys->lines.size()) return errorResult("k_sketch_add_constraint_point_on: line index out of range");
+        sys->sys.addConstraintPointOnLine(p, sys->lines[index]);
+        return okResult();
+    case K_ON_CIRCLE:
+        if (index >= sys->circles.size()) return errorResult("k_sketch_add_constraint_point_on: circle index out of range");
+        sys->sys.addConstraintPointOnCircle(p, sys->circles[index]);
+        return okResult();
+    case K_ON_ARC:
+        if (index >= sys->arcs.size()) return errorResult("k_sketch_add_constraint_point_on: arc index out of range");
+        // On the arc's whole circle: a trimmed end sits exactly at the cut,
+        // and planegcs's on-arc form also limits it to the span, which fights
+        // an end that's meant to be the span's limit.
+        sys->sys.addConstraintPointOnCircle(p, sys->arcs[index]);
+        return okResult();
+    }
+    return errorResult("k_sketch_add_constraint_point_on: unknown entity kind");
+}
+
 KSketchResult k_sketch_solve(KSketchSystem* sys, bool isFine, int* outDOF, KSketchSolveStatus* outStatus) {
     sys->sys.declareUnknowns(sys->unknowns);
     sys->sys.initSolution();

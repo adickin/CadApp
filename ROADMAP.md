@@ -2129,24 +2129,69 @@ whichever side of its ring is in view.
 - [ ] Editing a Move step's X/Y/Z or angles from History doesn't rebase
   measurements picked on it (the Move tool's edits do).
 
-## Phase U9 — More sketch tools — STATUS: planned
+## Phase U9 — More sketch tools — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
-Doc SS5's tool list; today only Line, Rect, Circle.
+Doc SS5's tool list; before this only Line, Rect, Circle.
 
-1. [ ] **Arc** (three-point and centre-start-end) -- `SketchEntity.arc` and
-   the solver already support it; makes arc tangency reachable.
-2. [ ] **Trim** (tap a segment between intersections to delete it) and
-   **Offset** (a closed loop or chain by a distance) -- kernel 2D geometry,
-   heavily tested.
-3. [ ] **Polygon** (n sides, inscribed/circumscribed) and **Point**.
-4. [ ] **Project** a body's edges onto the sketch plane as construction
-   geometry to snap and dimension against.
-5. [ ] **Construction lines** (dashed, ignored by region detection).
-6. [ ] ⚠ **Typing a length mid-stroke** (doc SS5): numbers typed while a
-   line is being drawn fix its length -- prototype on iPad with a keyboard.
-7. [ ] Constraints panel (doc SS5: glyphs "in a panel on the right" as
-   well as on the geometry): list, select, delete, suppress.
+1. [x] **Arc**, three-point (a stroke for the ends, then a touch for the
+   point it passes through) and centre-start-end (a stroke from the centre
+   to the start, then a touch for the end); ends that snapped onto points
+   are joined to them. The chord shows between the two touches. Arc hits
+   now respect the arc's span (they were tested as full circles), so arcs
+   select, trim and tangency work on them. `SketchGeometry` (arcs, circle
+   through three points).
+2. [x] **Trim** (a pen: armed, each tap cuts the piece of a line, circle or
+   arc between its crossings; the piece that's left keeps the id and its
+   direction constraints, a middle cut makes two, a circle becomes an arc)
+   and **Offset** (Smart menu / rail: a selected region, a circle, or lines
+   and arcs joined end to end; outward for closed shapes, left of travel for
+   open ones; the new copy is selected and its distance stays editable while
+   it is). New ends are held on the curve that cut them by a new
+   `pointOnEntity` constraint. `SketchTrim`, `SketchGeometry.offset`
+   (neighbours re-joined at the crossing nearest the old corner, tangent
+   joints left alone, collapse detected).
+3. [x] **Polygon** (3-24 sides, to a corner or to the middle of a side): side
+   lines plus construction spokes to the centre, all spokes equal and all
+   sides equal -- stays regular while sized or turned. **Point**: tap to
+   place; placed points survive deleting entities (`removeEntities` only
+   orphans the removed entities' own points) and draw as small crosses.
+4. [x] **Project**: the edges of the body a face sketch sits on (all visible
+   bodies under a plane sketch) flattened onto the sketch as construction
+   geometry with fixed points -- lines, and circles/arcs recognised as such,
+   edges seen end-on dropped, coincident repeats merged
+   (`SketchProjection`). New `fixed` constraint (planegcs coordinate
+   constraints).
+5. [x] **Construction lines**: `Sketch.construction`, drawn dashed, never
+   part of a region, no length label unless one drives them; the
+   "Construction" tool toggles the selection.
+6. [x] ⚠ **Typing a length mid-stroke**: digit keys on a hardware keyboard
+   while a line (or circle) is being drawn fix its length (radius), shown in
+   the panel, committed as a driving dimension. Prototype -- needs an iPad
+   with a keyboard; no UI test (XCUITest can't type while a touch is down).
+7. [x] **Constraints panel**: a Constraints page in the sidebar while
+   sketching -- every constraint listed with its glyph; tap to select it on
+   the canvas, turn it off (`Sketch.suppressed`, left out of the solve) or
+   delete it.
    (Ellipse and spline stay in the backlog: the solver bridge has neither.)
+
+**Found while testing:** a hexagon's ten equal-length constraints drew
+twenty "=" glyphs over the shape, and a tap inside it to select the region
+hit one. Equal chains now mark each entity once, construction geometry
+carries no glyphs, and line glyphs sit on the side away from the drawing's
+middle (they were always on the left of the line -- inside an anticlockwise
+shape). Also: the sketch rail flyout grew to 11 rows, taller than a
+landscape phone, so long flyouts lay out in two columns.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device; typed lengths never tried with a keyboard.
+- [ ] Trim doesn't extend; a trimmed line's length dimension is dropped.
+- [ ] Offset of an open chain whose pieces cross after offsetting isn't
+  cleaned up (self-intersections are left).
+- [ ] Projected geometry is a snapshot: it doesn't follow the body if it
+  changes later.
+- [ ] Tapping near a polygon's centre picks a construction spoke before
+  the region.
 
 ## Phase U10 — Reach every tool: command search, hotkeys, selection filters — STATUS: planned
 

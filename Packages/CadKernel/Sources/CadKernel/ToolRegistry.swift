@@ -18,8 +18,10 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     case move, measure
     // Selection helpers
     case selectBody, hide, delete
-    // In a sketch: draw
-    case line, rectangle, circle
+    // In a sketch: draw (arc, arcCenter, polygon, point and trim since U9)
+    case line, rectangle, circle, arc, arcCenter, polygon, point, trim
+    // In a sketch: build from what's there (U9)
+    case offset, project, construction
     // In a sketch: act on the selection
     case extrude, revolve, dimension
     case horizontal, vertical, parallel, perpendicular, equal, tangent, coincident, concentric
@@ -173,6 +175,24 @@ public enum ToolRegistry {
                  accepts: [.nothing], priority: 85, isDefault: false, isModal: true),
         ToolSpec(id: .circle, title: "Circle", icon: "circle", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 80, isDefault: false, isModal: true),
+        ToolSpec(id: .arc, title: "Arc", icon: "arrow.uturn.up", context: .sketch, group: .sketch,
+                 accepts: [.nothing], priority: 78, isDefault: false, isModal: true),
+        ToolSpec(id: .arcCenter, title: "Centre Arc", icon: "arrow.counterclockwise", context: .sketch, group: .sketch,
+                 accepts: [.nothing], priority: 76, isDefault: false, isModal: true),
+        ToolSpec(id: .polygon, title: "Polygon", icon: "hexagon", context: .sketch, group: .sketch,
+                 accepts: [.nothing], priority: 74, isDefault: false, isModal: true),
+        ToolSpec(id: .point, title: "Point", icon: "circle.fill", context: .sketch, group: .sketch,
+                 accepts: [.nothing], priority: 70, isDefault: false, isModal: true),
+        ToolSpec(id: .trim, title: "Trim", icon: "scissors", context: .sketch, group: .sketch,
+                 accepts: [.nothing], priority: 68, isDefault: false, isModal: true),
+        ToolSpec(id: .project, title: "Project", icon: "square.stack.3d.down.right", context: .sketch, group: .sketch,
+                 accepts: [.nothing], priority: 60, isDefault: false, isModal: false),
+        ToolSpec(id: .offset, title: "Offset", icon: "square.dashed", context: .sketch, group: .sketch,
+                 accepts: [p([.region: .exactly(1)]), p([.line: .atLeast(1), .circle: .any]), p([.circle: .exactly(1)])],
+                 priority: 63, isDefault: false, isModal: false),
+        ToolSpec(id: .construction, title: "Construction", icon: "pencil.and.ruler", context: .sketch, group: nil,
+                 accepts: [p([.line: .atLeast(1), .circle: .any]), p([.circle: .atLeast(1)])],
+                 priority: 40, isDefault: false, isModal: false),
 
         // Sketch: act on the selection
         ToolSpec(id: .extrude, title: "Extrude", icon: "arrow.up.to.line", context: .sketch, group: .modify,

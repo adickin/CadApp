@@ -41,6 +41,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
+            KeyCommands(model: model)
             canvas
             GeometryReader { geo in
                 chrome(in: geo.size)

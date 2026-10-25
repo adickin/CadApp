@@ -90,6 +90,12 @@ public enum SketchConstraint: Codable, Hashable, Sendable {
     /// unbounded) -- the dimension between two parallel lines is one of
     /// these from the second line's start point.
     case pointLineDistance(SketchPointRef, SketchEntityID, Double)
+    /// ROADMAP.md Phase U9: a point held where it's stored (`Sketch.points`)
+    /// -- projected geometry doesn't move when the sketch solves.
+    case fixed(SketchPointID)
+    /// ROADMAP.md Phase U9: a point on a line (unbounded), circle, or an
+    /// arc's circle -- a trimmed end held on the curve that cut it.
+    case pointOnEntity(SketchPointRef, SketchEntityID)
 }
 
 /// A fuzzy reference to a planar face of an evaluated body -- which node
@@ -173,6 +179,12 @@ public struct Sketch: Codable, Hashable, Sendable {
     public var points: [SketchPointID: Point2]
     public var entities: [SketchEntityID: SketchEntity]
     public var constraints: [SketchConstraintID: SketchConstraint]
+    /// ROADMAP.md Phase U9: construction geometry -- drawn dashed, snapped
+    /// and dimensioned against, never part of a region. Absent in older files.
+    public var construction: Set<SketchEntityID> = []
+    /// ROADMAP.md Phase U9: constraints switched off without deleting them
+    /// (the Constraints panel); the solver leaves them out.
+    public var suppressed: Set<SketchConstraintID> = []
 
     public init(
         plane: SketchPlaneRef,
@@ -198,7 +210,7 @@ public struct Sketch: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case plane, datum, points, entities, constraints
+        case plane, datum, points, entities, constraints, construction, suppressed
     }
 
     /// Hand-written purely for backward compatibility: through Phase 6a a
@@ -216,6 +228,8 @@ public struct Sketch: Codable, Hashable, Sendable {
         points = try container.decode([SketchPointID: Point2].self, forKey: .points)
         entities = try container.decode([SketchEntityID: SketchEntity].self, forKey: .entities)
         constraints = try container.decode([SketchConstraintID: SketchConstraint].self, forKey: .constraints)
+        construction = try container.decodeIfPresent(Set<SketchEntityID>.self, forKey: .construction) ?? []
+        suppressed = try container.decodeIfPresent(Set<SketchConstraintID>.self, forKey: .suppressed) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -224,6 +238,8 @@ public struct Sketch: Codable, Hashable, Sendable {
         try container.encode(points, forKey: .points)
         try container.encode(entities, forKey: .entities)
         try container.encode(constraints, forKey: .constraints)
+        if !construction.isEmpty { try container.encode(construction, forKey: .construction) }
+        if !suppressed.isEmpty { try container.encode(suppressed, forKey: .suppressed) }
     }
 
     @discardableResult
@@ -314,8 +330,10 @@ extension SketchConstraint {
             return Set([a.entityID, b.entityID].compactMap { $0 })
         case .horizontal(let e), .vertical(let e), .radius(let e, _):
             return [e]
-        case .pointLineDistance(let p, let line, _):
+        case .pointLineDistance(let p, let line, _), .pointOnEntity(let p, let line):
             return Set([p.entityID, line].compactMap { $0 })
+        case .fixed:
+            return []
         case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b),
              .equalLength(let a, let b), .equalRadius(let a, let b), .angle(let a, let b, _):
             return [a, b]
@@ -327,8 +345,10 @@ extension SketchConstraint {
         switch self {
         case .coincident(let a, let b), .distance(let a, let b, _):
             return Set([a.pointID, b.pointID].compactMap { $0 })
-        case .pointLineDistance(let p, _, _):
+        case .pointLineDistance(let p, _, _), .pointOnEntity(let p, _):
             return Set([p.pointID].compactMap { $0 })
+        case .fixed(let p):
+            return [p]
         default:
             return []
         }
@@ -343,12 +363,115 @@ extension Sketch {
     /// its neighbours' corners where they were.
     public mutating func removeEntities(_ ids: Set<SketchEntityID>) {
         guard !ids.isEmpty else { return }
+        // Only the removed entities' own points can be orphaned: a point
+        // placed on its own (U9's Point tool) has no entity and stays.
+        let theirPoints = Set(ids.compactMap { entities[$0] }.flatMap(\.pointIDs))
         for id in ids { entities.removeValue(forKey: id) }
+        construction.subtract(ids)
         constraints = constraints.filter { $0.value.referencedEntityIDs.isDisjoint(with: ids) }
 
         let used = Set(entities.values.flatMap(\.pointIDs))
-        let orphans = Set(points.keys).subtracting(used)
+        let orphans = theirPoints.subtracting(used)
         constraints = constraints.filter { $0.value.referencedPointIDs.isDisjoint(with: orphans) }
         for id in orphans { points.removeValue(forKey: id) }
+        suppressed.formIntersection(constraints.keys)
+    }
+
+    /// Removes standalone points (no entity uses them) and what constrains them.
+    public mutating func removePoints(_ ids: Set<SketchPointID>) {
+        let used = Set(entities.values.flatMap(\.pointIDs))
+        let gone = ids.subtracting(used)
+        guard !gone.isEmpty else { return }
+        for id in gone { points.removeValue(forKey: id) }
+        constraints = constraints.filter { $0.value.referencedPointIDs.isDisjoint(with: gone) }
+        suppressed.formIntersection(constraints.keys)
+    }
+
+    /// Points no entity uses -- the Point tool's, drawn as small crosses.
+    public var standalonePoints: [SketchPointID] {
+        var used = Set(entities.values.flatMap(\.pointIDs))
+        // A joint where only arcs meet has no entity but isn't a placed point.
+        for case .coincident(let a, let b) in constraints.values {
+            switch (a, b) {
+            case (.point(let p), .arcStart), (.point(let p), .arcEnd), (.arcStart, .point(let p)), (.arcEnd, .point(let p)):
+                used.insert(p)
+            default: break
+            }
+        }
+        return points.keys.filter { !used.contains($0) }.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+    }
+
+    /// The constraints the solver uses: all but the suppressed ones.
+    public var activeConstraints: [SketchConstraintID: SketchConstraint] {
+        suppressed.isEmpty ? constraints : constraints.filter { !suppressed.contains($0.key) }
+    }
+}
+
+// MARK: - Building from pieces (ROADMAP.md Phase U9)
+
+extension SketchConstructionHelpers {
+    /// A regular polygon: `sides` lines around `center`, its first corner at
+    /// `corner` (`circumscribed` false), or the middle of its first side there
+    /// (true). It stays regular whatever is dragged: construction spokes from
+    /// the centre to every corner are all equal, and so are the sides -- size
+    /// and turn stay free. Returns the side lines.
+    @discardableResult
+    public static func polygon(in sketch: inout Sketch, center: Point2, corner: Point2, sides: Int,
+                               circumscribed: Bool = false) -> [SketchEntityID] {
+        let n = max(3, sides)
+        var r = center.distance(to: corner)
+        var a0 = atan2(corner.y - center.y, corner.x - center.x)
+        if circumscribed {
+            r /= cos(Double.pi / Double(n))
+            a0 -= Double.pi / Double(n)
+        }
+        let c = sketch.addPoint(center)
+        let corners = (0..<n).map { i -> SketchPointID in
+            let t = a0 + 2 * Double.pi * Double(i) / Double(n)
+            return sketch.addPoint(Point2(x: center.x + r * cos(t), y: center.y + r * sin(t)))
+        }
+        let lines = (0..<n).map { sketch.addEntity(.line(p1: corners[$0], p2: corners[($0 + 1) % n])) }
+        let spokes = corners.map { sketch.addEntity(.line(p1: c, p2: $0)) }
+        sketch.construction.formUnion(spokes)
+        for i in 1..<n {
+            sketch.addConstraint(.equalLength(lines[0], lines[i]))
+            sketch.addConstraint(.equalLength(spokes[0], spokes[i]))
+        }
+        return lines
+    }
+
+    /// Adds a chain of pieces (an offset's result) as entities: lines sharing
+    /// corner points, arcs with their ends joined to them, a circle alone.
+    /// Returns the new entities.
+    @discardableResult
+    public static func add(_ pieces: [SketchGeometry.Piece], to sketch: inout Sketch) -> [SketchEntityID] {
+        guard !pieces.isEmpty else { return [] }
+        if pieces.count == 1, case .circle(let c, let r) = pieces[0] {
+            return [sketch.addEntity(.circle(center: sketch.addPoint(c), radius: r))]
+        }
+        let closed = pieces.first!.start.distance(to: pieces.last!.end) < 1e-6
+        // One point per joint (and the two free ends of an open chain).
+        var joints = [sketch.addPoint(pieces[0].start)]
+        for (i, piece) in pieces.enumerated() {
+            if closed && i == pieces.count - 1 { joints.append(joints[0]) } else { joints.append(sketch.addPoint(piece.end)) }
+        }
+        var ids: [SketchEntityID] = []
+        for (i, piece) in pieces.enumerated() {
+            switch piece {
+            case .line:
+                ids.append(sketch.addEntity(.line(p1: joints[i], p2: joints[i + 1])))
+            case .arc(let c, let r, let from, let to, let ccw):
+                let a = SketchGeometry.angle(of: from, around: c), b = SketchGeometry.angle(of: to, around: c)
+                let id = sketch.addEntity(.arc(center: sketch.addPoint(c), radius: r,
+                                               startAngle: ccw ? a : b, endAngle: ccw ? b : a))
+                sketch.addConstraint(.coincident(ccw ? .arcStart(id) : .arcEnd(id), .point(joints[i])))
+                sketch.addConstraint(.coincident(ccw ? .arcEnd(id) : .arcStart(id), .point(joints[i + 1])))
+                ids.append(id)
+            case .circle(let c, let r):
+                ids.append(sketch.addEntity(.circle(center: sketch.addPoint(c), radius: r)))
+            }
+        }
+        // A joint only arcs meet at is a free point with no entity of its own.
+        return ids
     }
 }

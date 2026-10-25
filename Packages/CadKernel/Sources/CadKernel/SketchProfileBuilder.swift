@@ -72,7 +72,9 @@ public enum SketchProfileBuilder {
     /// well-defined regions, and silently ignoring the stray piece would
     /// hide a mistake.
     public static func buildRegions(sketch: Sketch, solved: SolvedSketch) throws -> [[ProfileSegment]] {
-        guard !sketch.entities.isEmpty else { throw SketchProfileError.emptySketch }
+        // Construction geometry (U9) is never part of a region.
+        let outline = sketch.entities.filter { !sketch.construction.contains($0.key) }
+        guard !outline.isEmpty else { throw SketchProfileError.emptySketch }
 
         struct Piece {
             var start: Point2
@@ -83,7 +85,7 @@ public enum SketchProfileBuilder {
         var regions: [[ProfileSegment]] = []
         var pieces: [Piece] = []
 
-        for (id, entity) in sketch.entities {
+        for (id, entity) in outline {
             switch entity {
             case .line(let p1, let p2):
                 guard let a = solved.points[p1], let b = solved.points[p2] else {

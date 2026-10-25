@@ -10,22 +10,27 @@ struct Sidebar: View {
     @Binding var page: SidebarPage
 
     enum SidebarPage: String, CaseIterable, Identifiable {
-        case outliner, history
+        /// Constraints only while a sketch is open (ROADMAP.md Phase U9).
+        case outliner, history, constraints
         var id: String { rawValue }
     }
 
     var body: some View {
+        let sketching = model.activeSketchIsPresent
+        let shown = page == .constraints && !sketching ? .outliner : page
         VStack(spacing: 0) {
             SegmentedButtons(
-                selection: $page,
-                options: [.init(value: .outliner, title: "Outliner"), .init(value: .history, title: "History")])
+                selection: Binding(get: { shown }, set: { page = $0 }),
+                options: [.init(value: .outliner, title: "Outliner"), .init(value: .history, title: "History")]
+                    + (sketching ? [.init(value: .constraints, title: "Constraints")] : []))
                 .padding(10)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    switch page {
+                    switch shown {
                     case .outliner: OutlinerView(model: model)
                     case .history: HistoryView(model: model)
+                    case .constraints: ConstraintsView(model: model)
                     }
                 }
                 .padding(12)
@@ -259,5 +264,47 @@ struct HistoryRowView: View {
         }
         .padding(4)
         .background(selected ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// The open sketch's constraints (ROADMAP.md Phase U9; UI design doc SS5:
+/// "Constraint glyphs show in a panel on the right and next to the
+/// geometry"): tap one to select it on the canvas, switch it off without
+/// losing it, or delete it.
+struct ConstraintsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        let rows = model.constraintRows
+        if rows.isEmpty {
+            Text("No constraints yet -- they're added as you draw, or from the Smart menu.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        ForEach(rows) { row in
+            let selected = model.selection.constraints.contains(row.id)
+            HStack(spacing: 8) {
+                Button { model.selectConstraint(row.id) } label: {
+                    HStack(spacing: 6) {
+                        Text(row.symbol).font(.system(size: 12, weight: .bold)).frame(width: 22)
+                        Text(row.title).font(.caption)
+                    }
+                    .opacity(row.suppressed ? 0.45 : 1)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(selected ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(row.title)
+                .accessibilityIdentifier("constraint.\(row.title)")
+                Spacer()
+                Button { model.toggleSuppressed(row.id) } label: {
+                    Image(systemName: row.suppressed ? "eye.slash" : "eye")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(row.suppressed ? "Turn on \(row.title)" : "Turn off \(row.title)")
+                Button(role: .destructive) { model.deleteConstraint(row.id) } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Delete \(row.title)")
+            }
+        }
     }
 }

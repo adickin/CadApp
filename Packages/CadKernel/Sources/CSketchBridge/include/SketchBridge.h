@@ -133,6 +133,19 @@ KSketchResult k_sketch_add_constraint_distance(KSketchSystem* sys, KPointRef p1,
 KSketchResult k_sketch_add_constraint_angle(KSketchSystem* sys, uint32_t line1Index, uint32_t line2Index, double angleRadians);
 KSketchResult k_sketch_add_constraint_radius(KSketchSystem* sys, KRadiusEntityRef entity, double radius);
 
+/// ROADMAP.md Phase U9: holds a point at (x, y) -- projected geometry, which
+/// must not move when the rest of the sketch solves.
+KSketchResult k_sketch_add_constraint_fixed(KSketchSystem* sys, KPointRef p, double x, double y);
+
+/// ROADMAP.md Phase U9: holds a point on a line (unbounded), circle or arc's
+/// circle -- a trimmed end stays on the curve that cut it.
+typedef enum {
+    K_ON_LINE = 0,
+    K_ON_CIRCLE = 1,
+    K_ON_ARC = 2,
+} KOnEntityKind;
+KSketchResult k_sketch_add_constraint_point_on(KSketchSystem* sys, KPointRef p, KOnEntityKind kind, uint32_t index);
+
 /// Runs GCS::System::declareUnknowns/initSolution/solve/applySolution in
 /// sequence (GCS.h SS -- solve() alone doesn't write results back through
 /// the original param pointers; applySolution() is a required separate

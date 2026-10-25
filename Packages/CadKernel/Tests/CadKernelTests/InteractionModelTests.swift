@@ -108,7 +108,8 @@ final class ToolRegistryTests: XCTestCase {
         XCTAssertTrue(lineTools.isSuperset(of: [.dimension, .parallel, .perpendicular, .equal]))
 
         let lineAndCircle = Selection([.sketchEntity(SketchEntityID(), .line), .sketchEntity(SketchEntityID(), .circle)])
-        XCTAssertEqual(ids(ToolRegistry.ranked(for: lineAndCircle, context: .sketch)), [.tangent, .deleteSketchItems])
+        XCTAssertEqual(ids(ToolRegistry.ranked(for: lineAndCircle, context: .sketch)),
+                       [.tangent, .offset, .construction, .deleteSketchItems])
 
         let region = Selection([.sketchRegion(SketchRegionRef(seedPoint: .zero))])
         XCTAssertEqual(ToolRegistry.defaultTool(for: region, context: .sketch), .extrude)
@@ -146,7 +147,8 @@ final class ToolRegistryTests: XCTestCase {
         for group in RailGroup.allCases {
             XCTAssertFalse(ToolRegistry.tools(in: group, context: .model).isEmpty, "\(group)")
         }
-        XCTAssertEqual(ids(ToolRegistry.tools(in: .sketch, context: .sketch)), [.line, .rectangle, .circle])
+        XCTAssertEqual(ids(ToolRegistry.tools(in: .sketch, context: .sketch)),
+                       [.line, .rectangle, .circle, .arc, .arcCenter, .polygon, .point, .trim, .offset, .project])
     }
 }
 

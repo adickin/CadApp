@@ -21,6 +21,8 @@ public enum ConstraintGlyphs {
         case equal = "="
         case coincident = "●"
         case concentric = "◎"
+        case fixed = "⚓︎"
+        case onCurve = "⦿"
     }
 
     public struct Glyph: Equatable, Sendable {
@@ -49,6 +51,8 @@ public enum ConstraintGlyphs {
                 }
             }
             return isCentre(a) && isCentre(b) ? .concentric : .coincident
+        case .fixed: return .fixed
+        case .pointOnEntity: return .onCurve
         case .distance, .angle, .radius, .pointLineDistance:
             return nil
         }
@@ -65,6 +69,11 @@ public enum ConstraintGlyphs {
         var result: [Glyph] = []
 
         func position(_ id: SketchPointID) -> Point2? { solved.points[id] ?? sketch.points[id] }
+        // Glyphs go on the outside of the drawing, where they don't sit
+        // on a shape's inside -- the place a tap to select it lands.
+        let all = Array(solved.points.values)
+        let middle = all.isEmpty ? Point2.zero
+            : Point2(x: all.map(\.x).reduce(0, +) / Double(all.count), y: all.map(\.y).reduce(0, +) / Double(all.count))
 
         /// Beside entity `id`, the `k`th glyph on it.
         func beside(_ id: SketchEntityID) -> Point2? {
@@ -76,9 +85,12 @@ public enum ConstraintGlyphs {
                 let len = a.distance(to: b)
                 guard len > 1e-9 else { return a }
                 let u = Point2(x: (b.x - a.x) / len, y: (b.y - a.y) / len)
-                let n = Point2(x: -u.y, y: u.x)
-                // Fan out from the middle: 0, +1, -1, +2, ...
-                let step = Double((k + 1) / 2) * (k % 2 == 0 ? -1 : 1) * 1.6 * offset
+                var n = Point2(x: -u.y, y: u.x)
+                let mid0 = Point2(x: (a.x + b.x) / 2 - middle.x, y: (a.y + b.y) / 2 - middle.y)
+                if mid0.x * n.x + mid0.y * n.y < 0 { n = Point2(x: -n.x, y: -n.y) }
+                // Clear of the middle, where the line's dimension label sits
+                // (also on the outside), then fanning out: +1, -1, +2, -2 ...
+                let step = (2.4 + Double(k / 2) * 1.6) * (k % 2 == 0 ? 1 : -1) * offset
                 let mid = Point2(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
                 return Point2(x: mid.x + n.x * offset + u.x * step, y: mid.y + n.y * offset + u.y * step)
             case .circle(let c, let r)?, .arc(let c, let r, _, _)?:
@@ -100,17 +112,26 @@ public enum ConstraintGlyphs {
             return Point2(x: p.x + cos(angle) * offset, y: p.y + sin(angle) * offset)
         }
 
+        // ROADMAP.md Phase U9: a chain of equals (a polygon's sides) marks
+        // each entity once, not once per constraint -- a hexagon's ten equal
+        // constraints drew twenty glyphs over it -- and construction geometry
+        // carries none.
+        var markedEqual: Set<SketchEntityID> = []
         for (id, constraint) in constraints {
             guard let symbol = symbol(for: constraint, in: sketch) else { continue }
             switch constraint {
             case .horizontal(let e), .vertical(let e):
+                guard !sketch.construction.contains(e) else { continue }
                 if let p = beside(e) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
-            case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b),
-                 .equalLength(let a, let b), .equalRadius(let a, let b):
-                for e in [a, b] {
+            case .equalLength(let a, let b), .equalRadius(let a, let b):
+                for e in [a, b] where !sketch.construction.contains(e) && markedEqual.insert(e).inserted {
                     if let p = beside(e) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
                 }
-            case .coincident(let a, _):
+            case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b):
+                for e in [a, b] where !sketch.construction.contains(e) {
+                    if let p = beside(e) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
+                }
+            case .coincident(let a, _), .pointOnEntity(let a, _):
                 if let p = besidePoint(a) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
             default:
                 break

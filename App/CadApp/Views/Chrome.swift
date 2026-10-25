@@ -219,20 +219,27 @@ struct RailFlyout: View {
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8).padding(.top, 4)
-            if group == .sketch, model.activeSketchIsPresent {
-                row(icon: "cursorarrow", title: "Select", id: "select", enabled: true, active: model.toolMode == .none) {
-                    model.selectTool(.none)
+            let tools = Self.tools(for: group, model: model)
+            let showsSelect = group == .sketch && model.activeSketchIsPresent
+            // A long list (the sketch tools, U9) goes in two columns: one
+            // column ran off the bottom of a landscape phone.
+            let columns = tools.count + (showsSelect ? 1 : 0) > 7 ? 2 : 1
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(164), spacing: 2), count: columns), alignment: .leading, spacing: 2) {
+                if showsSelect {
+                    row(icon: "cursorarrow", title: "Select", id: "select", enabled: true, active: model.toolMode == .none) {
+                        model.selectTool(.none)
+                    }
                 }
-            }
-            ForEach(Self.tools(for: group, model: model)) { tool in
-                row(icon: tool.icon, title: tool.title, id: tool.id.rawValue,
-                    enabled: model.canInvoke(tool.id), active: isActive(tool.id)) {
-                    model.invoke(tool.id)
+                ForEach(tools) { tool in
+                    row(icon: tool.icon, title: tool.title, id: tool.id.rawValue,
+                        enabled: model.canInvoke(tool.id), active: isActive(tool.id)) {
+                        model.invoke(tool.id)
+                    }
                 }
             }
         }
         .padding(6)
-        .frame(width: 176)
+        .fixedSize()
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.25)))
         .shadow(radius: 6)

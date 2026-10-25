@@ -364,10 +364,28 @@ struct ToolPanelContent: View {
     /// The open sketch (its Finish/Cancel are on the top bar since U2).
     @ViewBuilder
     private var sketchInspector: some View {
-        Text(Self.toolHint(model.toolMode))
+        Text(model.pendingArc != nil ? "Now touch the arc's third point." : Self.toolHint(model.toolMode))
             .font(.caption)
             .foregroundStyle(.secondary)
             .panelText()
+
+        // ROADMAP.md Phase U9: typing while drawing fixes the length (⚠).
+        if let typed = model.typedStrokeLength {
+            Text("\(model.toolMode == .circle ? "Radius" : "Length") \(typed) mm")
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .accessibilityIdentifier("typedLength")
+        }
+        if model.toolMode == .polygon {
+            Stepper("\(model.polygonSides) sides", value: $model.polygonSides, in: 3...24)
+                .font(.caption)
+            SegmentedButtons(selection: $model.polygonCircumscribed,
+                             options: [.init(value: false, title: "To corner"), .init(value: true, title: "To side")])
+        }
+        if model.offsetIsAdjustable {
+            NumericField(title: "Offset", value: Binding(get: { model.sketchOffsetDistance },
+                                                         set: { model.setOffsetDistance($0) }))
+            Text("Negative goes inward.").font(.caption2).foregroundStyle(.secondary).panelText()
+        }
 
         if let selection = model.sketchSelectionDescription {
             HStack {
@@ -433,6 +451,11 @@ struct ToolPanelContent: View {
         case .line: return "Line: drag from start to end. Ends snap to nearby points."
         case .rectangle: return "Rect: drag from one corner to the opposite. Corners snap to nearby points."
         case .circle: return "Circle: drag from the center outward. The center snaps to nearby points."
+        case .arc: return "Arc: drag from start to end, then touch where it should pass through."
+        case .arcCenter: return "Centre arc: drag from the centre to the start, then touch where it ends."
+        case .polygon: return "Polygon: drag from the centre to a corner (or the middle of a side)."
+        case .point: return "Point: tap to place one."
+        case .trim: return "Trim: tap a piece between crossings to remove it."
         }
     }
 
