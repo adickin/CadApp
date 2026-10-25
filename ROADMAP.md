@@ -5,6 +5,23 @@ that design into shippable phases. It supersedes the ordering in the design
 doc's §14 Milestones (M0–M7) but not the content — every M-number is folded
 into a phase below, just resequenced.
 
+## Where things stand (2026-10-25)
+
+- **Built:** Phases 0-5 and 5b-6l (kernel, document model, renderer,
+  sketching, operations, failure UX), the UI redesign U1-U7, and the rest of
+  the UI design doc, U8-U11 -- handles for every number, rotate and copy;
+  arc/polygon/point/trim/offset/project/construction/mirror sketch tools and
+  a Constraints panel; command search, hotkeys, selection filters and box
+  select; mirror, pattern, shell (limited), offset face, folders, section
+  and saved views.
+- **Tested:** 279 headless kernel tests (`swift test`) and 49 simulator UI
+  tests (iPhone 17 Pro), all passing at commit `681f4b5`.
+- **Not yet confirmed on a device -- any of U1-U11.** The U11 build was
+  installed on the iPhone 14 Pro on 2026-10-25. Phase D below is the pass
+  that closes that gap; Phase U12 collects what U8-U11 left open.
+- **Next after that:** Phase 6 (files, export, licences, Pencil Pro), then
+  the Phase 7 L-bracket acceptance test.
+
 ## Validation notes on the design doc
 
 The architecture holds up: document-as-source-of-truth, `JunctionRef` instead
@@ -2327,6 +2344,79 @@ tools into More -- it ranks above Plane now (priority 40).
 AR, desktop mouse/trackpad presets and menu bar, Sweep/Loft, more
 import/export formats.
 
+## Phase D — On-device pass for U1-U11 — STATUS: next (build installed on the iPhone 14 Pro, 2026-10-25)
+
+Every U-phase closed as "on-device confirmation pending". This is that
+pass, gathered in one place. Two devices, because they exercise different
+paths (Testing strategy below): the **iPhone 14 Pro** (finger only, bottom
+sheet) and the **iPad Pro 12.9" (6th gen) with a Pencil** (Touch + Pen,
+floating panel, Pencil hover, ideally a hardware keyboard). Results go in
+CHANGELOG as pass / fail / feel notes; failures become U12 items.
+
+**iPhone (finger only):**
+- [ ] U1-U3: tap selects and toggles, empty tap clears, Smart menu fits and
+  its More menu works, numpad and arithmetic, Move starting by itself on a
+  body isn't too eager (U3's open question).
+- [ ] U4-U5: double-tap a face to sketch on it; Line armed; drag glyphs --
+  placement off the face with big faces close up; join/cut by dragging.
+- [ ] U7: History edits, the relevance filter (keep it or drop it?).
+- [ ] U8: box/cylinder preview arrows; fillet glyph; **rotation knobs** (do
+  they reach and feel right?); **snapping speed** -- is 40 pt/s the right
+  hold-off?; Copy mode.
+- [ ] U9: arc's two-touch flow; polygon; trim taps; offset; project on a
+  face sketch; construction toggle; Constraints page.
+- [ ] U10: command search; filters; **finger box select** (hold 0.45 s then
+  drag -- does it fight orbit?).
+- [ ] U11: mirror, pattern, shell (and its refusal on a filleted body --
+  acceptable?), offset a hole's wall, folders, section view legibility,
+  saved views.
+- [ ] General: frame rate with several bodies, anything that crashes.
+
+**iPad + Pencil (+ keyboard if available):**
+- [ ] Touch + Pen preset switching on the first Pencil touch; Pencil draws,
+  fingers navigate.
+- [ ] **Pencil hover highlight** (U10 item 5 -- in code since Phase 3, never
+  seen).
+- [ ] **Pencil box select** on empty canvas.
+- [ ] Floating tool panel placement next to the work.
+- [ ] Keyboard: tool letters, **Esc** and **Cmd-K** (unverifiable in the
+  simulator, U10), Delete, typing digits into the numpad, **typing a length
+  mid-stroke** (U9 ⚠).
+
+## Phase U12 — Follow-ups from U8-U11 — STATUS: planned
+
+What U8-U11 left open, in rough order of value. Phase D findings go first.
+
+1. [ ] **Whatever Phase D finds** -- breaks before polish.
+2. [ ] **Esc / Cmd-K**, only if they fail on a real keyboard: a UIKit
+   `UIKeyCommand` (`wantsPriorityOverSystemBehavior`) owned by the hosting
+   controller rather than a first-responder canvas -- the canvas route was
+   tried in U10 and risked taking keys from text fields.
+3. [ ] **Replace Face** (UI doc SS6): move a face onto another face's
+   plane or surface. Offset Face (U11) only moves a face along its normal.
+4. [ ] **Snapping for every glyph**, not just Move arrows (extrude,
+   push/pull, sizes, fillet radius to round numbers); a **draggable pivot**
+   on the canvas.
+5. [ ] **Sketch follow-ups:** trim that extends to the next crossing; offset
+   of an open chain that self-intersects gets cleaned up; projected
+   geometry that re-projects when the body changes (a live reference
+   instead of a snapshot); tapping a polygon's middle picks the region
+   before a construction spoke.
+6. [ ] **Box select:** add to the selection (rather than replace), and pick
+   faces as well as bodies and edges.
+7. [ ] **Section view:** real capping geometry (back faces show through a
+   thin wall seen edge-on), "Section only" mode, silhouette lines on the cut
+   (UI doc SS8).
+8. [ ] **Pattern / mirror references:** circular patterns about a picked
+   edge or axis (only world axes through the origin today); a mirror plane
+   that follows the face it was picked from.
+9. [ ] **Folders** for sketches and planes, and nested folders.
+10. [ ] **Hotkey remapping** (UI doc SS12: "remappable later").
+11. [ ] Small ones: editing a Move step from History rebases measurements on
+    it (the Move tool's edits do); the all-edges fillet glyph sits on the
+    bounding-box corner, which isn't on the body after a turn; a dropped
+    trimmed-line length dimension could be kept when only one end moved.
+
 ## Phase 6 — Export, Files, polish (= M6, in full)
 
 STEP AP214 fallback writer, `UIDocumentBrowserViewController` + UTI
@@ -2361,15 +2451,21 @@ to clear.
 
 Everything the design doc's Non-Goals (§1) and §11/§12 explicitly push out:
 
-- Shell/`MakeThickSolid` research spike (§11 — high fragility, treat as a
-  spike with an explicit kill criterion, not a committed feature).
+- ~~Shell/`MakeThickSolid` research spike~~ -- **done in U11.** It holds up
+  for prismatic and revolved bodies open at a face and ships guarded; it
+  can't hollow a filleted body (every mode fails or returns wrong geometry --
+  refused) and a closed shell returns the cavity (refused). Still open:
+  shelling after a fillet, which may need a different approach (shell the
+  unfilleted body and re-apply fillets to both skins, or the SDF backend
+  below).
 - STEP import (§9 — read path is straightforward; the "imported body you
   can't edit parametrically" UX story is not).
 - 3MF export (§9).
 - IGES export (§9 — low priority, legacy).
 - Second backend research: Fidget (Rust, Apache-2.0, active successor to the
   now-dormant libfive) as an SDF backend for unfailing live-preview fillets,
-  per §12. Explicitly not v1; revisit only after Phase 7 ships.
+  per §12. Explicitly not v1; revisit only after Phase 7 ships. (Also the
+  likeliest route to a shell that survives fillets -- see above.)
 - ~~Sketch-on-face (§15 open question #5)~~ — **done in Phase 6b.** The
   stated reason for deferring it (topological naming) didn't survive contact:
   a face is named by a point plus a direction, re-resolved every evaluation,
@@ -2399,6 +2495,15 @@ Everything the design doc's Non-Goals (§1) and §11/§12 explicitly push out:
   automated suite passing. From Phase 4 on, "on which device" should cover
   both a Pencil-capable iPad and an iPhone/Pencil-less iPad — they exercise
   different code paths (§7.1 vs §7.6).
+- **UI tests (XCUITest), since U1:** `xcodebuild test -scheme CadApp
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+  -only-testing:CadAppUITests` -- 49 tests, about 17-35 minutes for the full
+  run. They drive the real app (taps, drags, the numpad, plain letter keys)
+  but can't type while a touch is held, and the simulator's synthesized Esc
+  never reaches the app (Cmd-K only sometimes) -- those stay on Phase D's
+  manual list. Element identifiers that a test taps must be unique on
+  screen: the Smart menu repeats tool names (U11's Mirror/Pattern/Shell
+  test bug).
 - **No CI is configured yet** — there's no remote to hang it off. Once one
   exists, the macOS/Catalyst-headless tests (document model, kernel bridge,
   planegcs) are the ones worth putting in CI; the manual checklists stay

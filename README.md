@@ -31,3 +31,25 @@ headlessly on macOS with no device/simulator needed:
 ```sh
 cd Packages/CadKernel && swift test
 ```
+
+UI tests drive the real app in the simulator (about 17-35 minutes for all 49):
+
+```sh
+xcodegen generate
+xcodebuild test -project CadApp.xcodeproj -scheme CadApp \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:CadAppUITests
+```
+
+## Status (2026-10-25)
+
+The kernel, document model, renderer, sketching and operations are in, and
+so is the whole touch-first UI from the UI design doc (phases U1-U11):
+select-then-act with a Smart menu, drag handles for every number, a Move
+gizmo with rotation and copy, a full set of sketch tools and constraints,
+command search and hotkeys, selection filters and box select, mirror,
+pattern, shell, offset face, folders, section and saved views. None of the
+U-phases is confirmed on a device yet -- that's the next step (Phase D in
+[`ROADMAP.md`](./ROADMAP.md)), followed by the U12 follow-ups, files and
+export polish (Phase 6) and the v1 acceptance test (Phase 7).
+[`CHANGELOG.md`](./CHANGELOG.md) has what changed, phase by phase.
+

@@ -5,6 +5,17 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — After U11: device install and next steps
+
+- Installed the U11 build (Debug, `681f4b5`) on the iPhone 14 Pro via
+  `devicectl`; it launches. Nothing tried on it yet.
+- ROADMAP: a "where things stand" summary at the top; **Phase D**, one
+  on-device checklist for everything U1-U11 left pending (iPhone and iPad +
+  Pencil + keyboard); **Phase U12**, the open items from U8-U11 in order;
+  the Shell backlog spike marked done with its limits; UI-test notes under
+  the testing strategy. README gains a status section and the UI-test command.
+- `Operation`'s doc comment no longer says shell is left out of the type.
+
 ## [Unreleased] — Phase U11: Modify tools and organisation
 
 ### Added
