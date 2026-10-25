@@ -332,6 +332,26 @@ KResult k_copy_shape(const KShape* shape, KShape** outShape);
 
 KResult k_make_compound(const KShape* const* shapes, uint32_t count, KShape** outShape);
 
+/// ROADMAP.md Phase U11 spike (cad-app-design.md SS11: MakeThickSolid is
+/// fragile): hollows `shape` to walls `thickness` thick (positive: the
+/// walls grow inward from the outer skin), opening the faces listed in
+/// `openFaces` (indices as k_face_count enumerates them). Validated by
+/// BRepCheck_Analyzer -- a shell that comes back but isn't a valid solid
+/// fails, rather than corrupting everything built on it.
+KResult k_shell(const KShape* shape, const uint32_t* openFaces, uint32_t openCount, double thickness, KShape** outShape);
+
+/// ROADMAP.md Phase U11: the solid between face `faceIndex` and the same
+/// face offset `distance` along its outward normal (negative: into the
+/// material), side walls joining their edges -- BRepOffset_MakeSimpleOffset
+/// with its solid flag. Unioned with or cut from the body it offsets that
+/// face; for a flat face it is push/pull's prism, for a curved face (a hole,
+/// a fillet) it follows the surface.
+KResult k_thicken_face(const KShape* shape, uint32_t faceIndex, double distance, KShape** outShape);
+
+/// ROADMAP.md Phase U11: the outward unit normal of face `faceIndex` at the
+/// point of it nearest (px,py,pz) -- flat or curved. `outNormal` is xyz.
+KResult k_face_normal_at(const KShape* shape, uint32_t faceIndex, double px, double py, double pz, double outNormal[3]);
+
 /// Writes `shape` to `path` as STEP AP242. cad-app-design.md SS9: this is a
 /// dumb solid (exact geometry, no feature history) -- expected and correct.
 KResult k_export_step(const KShape* shape, const char* path);

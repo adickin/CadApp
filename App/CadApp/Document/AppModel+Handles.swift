@@ -29,6 +29,7 @@ extension AppModel {
             snapGuideLines = []
         default: break
         }
+        endModifySessionsIfNeeded()
         switch tool {
         case .box?: startPrimitivePreview(.box)
         case .cylinder?: startPrimitivePreview(.cylinder)

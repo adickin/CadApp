@@ -55,6 +55,9 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <BRepOffset_MakeSimpleOffset.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -1553,6 +1556,185 @@ KResult k_extract_face(const KShape* shape, uint32_t faceIndex, KShape** outFace
         }
         // Keep the face's own orientation so its outward normal survives.
         *outFace = new KShape{faces[faceIndex]};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_shell(const KShape* shape, const uint32_t* openFaces, uint32_t openCount, double thickness, KShape** outShape) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outShape = nullptr;
+    if (shape == nullptr) {
+        setError(result, "k_shell: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        NCollection_List<TopoDS_Shape> closing;
+        for (uint32_t i = 0; i < openCount; ++i) {
+            if (openFaces[i] >= faces.size()) {
+                setError(result, "k_shell: face index is out of range for this shape");
+                return result;
+            }
+            closing.Append(faces[openFaces[i]]);
+        }
+        if (openCount == 0) {
+            // Measured (U11 spike): a closed shell comes back as the cavity
+            // alone, not the walls around it.
+            setError(result, "shell needs at least one open face");
+            return result;
+        }
+        GProp_GProps before;
+        BRepGProp::VolumeProperties(shape->shape, before);
+        // Walls meeting in the middle aren't a shell. (The spike found the
+        // ShapeFix rescue below will otherwise "succeed" at an impossible
+        // thickness.)
+        Bnd_Box bounds;
+        BRepBndLib::AddOptimal(shape->shape, bounds, false, false);
+        double x0, y0, z0, x1, y1, z1;
+        bounds.Get(x0, y0, z0, x1, y1, z1);
+        if (2 * thickness >= std::min({x1 - x0, y1 - y0, z1 - z0})) {
+            setError(result, "the walls would meet in the middle -- try a thinner shell");
+            return result;
+        }
+        // Intersection joins first (sharp outer corners stay sharp inside),
+        // then arc joins -- the spike found each rescuing cases the other
+        // fails. Negative offset: the walls grow inward from the outer skin,
+        // so the part keeps its outside size.
+        const char* lastError = "shell did not complete -- the walls may be thicker than a feature allows";
+        struct Attempt { GeomAbs_JoinType join; bool intersection; bool fix; };
+        const Attempt attempts[] = {
+            {GeomAbs_Intersection, true, false}, {GeomAbs_Arc, false, false}, {GeomAbs_Arc, true, false},
+            {GeomAbs_Arc, false, true}, {GeomAbs_Intersection, false, true},
+        };
+        for (const Attempt& attempt : attempts) {
+            BRepOffsetAPI_MakeThickSolid maker;
+            maker.MakeThickSolidByJoin(shape->shape, closing, -thickness, 1e-3, BRepOffset_Skin, attempt.intersection, false, attempt.join);
+            if (!maker.IsDone()) continue;
+            TopoDS_Shape shelled = maker.Shape();
+            if (attempt.fix) {
+                Handle(ShapeFix_Shape) fixer = new ShapeFix_Shape(shelled);
+                fixer->Perform();
+                shelled = fixer->Shape();
+            }
+            BRepCheck_Analyzer analyzer(shelled);
+            if (!analyzer.IsValid()) {
+                lastError = "shell produced an invalid solid -- try a thinner wall or fewer open faces";
+                continue;
+            }
+            // MakeThickSolid can report success having hollowed nothing (the
+            // spike's filleted box): the walls must have taken material out.
+            GProp_GProps after;
+            BRepGProp::VolumeProperties(shelled, after);
+            if (after.Mass() <= 0 || after.Mass() > before.Mass() * 0.98) {
+                lastError = "shell left the body solid -- OCCT couldn't offset one of its faces";
+                continue;
+            }
+            // A repaired result can be "valid" with ~1mm tolerances (the
+            // spike's filleted box): too loose for anything built on it.
+            KShape probe{shelled};
+            if (k_max_tolerance(&probe) > 0.01) {
+                lastError = "shell came out too inexact to build on -- OCCT couldn't hollow it cleanly";
+                continue;
+            }
+            // Walls grow inward: a result poking outside the body (the spike's
+            // repaired filleted box came back 1mm taller) is wrong, not a shell.
+            Bnd_Box outBounds;
+            BRepBndLib::AddOptimal(shelled, outBounds, false, false);
+            double a0, b0, c0, a1, b1, c1;
+            outBounds.Get(a0, b0, c0, a1, b1, c1);
+            const double slack = 1e-3 + thickness * 0.01;
+            if (a0 < x0 - slack || b0 < y0 - slack || c0 < z0 - slack || a1 > x1 + slack || b1 > y1 + slack || c1 > z1 + slack) {
+                lastError = "shell came out larger than the body -- OCCT couldn't hollow it cleanly";
+                continue;
+            }
+            *outShape = new KShape{shelled};
+            result.ok = true;
+            return result;
+        }
+        setError(result, lastError);
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_face_normal_at(const KShape* shape, uint32_t faceIndex, double px, double py, double pz, double outNormal[3]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_face_normal_at: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        if (faceIndex >= faces.size()) {
+            setError(result, "k_face_normal_at: face index is out of range for this shape");
+            return result;
+        }
+        const TopoDS_Face& face = faces[faceIndex];
+        GeomAPI_ProjectPointOnSurf projector(gp_Pnt(px, py, pz), BRep_Tool::Surface(face));
+        if (projector.NbPoints() == 0) {
+            setError(result, "k_face_normal_at: the point doesn't project onto the face");
+            return result;
+        }
+        double u, v;
+        projector.LowerDistanceParameters(u, v);
+        BRepAdaptor_Surface surface(face);
+        BRepLProp_SLProps props(surface, u, v, 1, 1e-6);
+        if (!props.IsNormalDefined()) {
+            setError(result, "k_face_normal_at: no normal there");
+            return result;
+        }
+        gp_Dir n = props.Normal();
+        if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+        outNormal[0] = n.X(); outNormal[1] = n.Y(); outNormal[2] = n.Z();
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_thicken_face(const KShape* shape, uint32_t faceIndex, double distance, KShape** outShape) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outShape = nullptr;
+    if (shape == nullptr) {
+        setError(result, "k_thicken_face: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        if (faceIndex >= faces.size()) {
+            setError(result, "k_thicken_face: face index is out of range for this shape");
+            return result;
+        }
+        BRepOffset_MakeSimpleOffset maker(faces[faceIndex], distance);
+        maker.SetBuildSolidFlag(true);
+        maker.Perform();
+        if (!maker.IsDone()) {
+            setError(result, "offsetting that face did not complete -- the distance may be larger than its curvature allows");
+            return result;
+        }
+        TopoDS_Shape solid = maker.GetResultShape();
+        // Measured (U11 spike): offsetting a flat face outward comes back
+        // inside out (negative volume); booleans need it the right way out.
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(solid, props);
+        if (props.Mass() < 0) solid.Reverse();
+        BRepCheck_Analyzer analyzer(solid);
+        if (!analyzer.IsValid()) {
+            setError(result, "offsetting that face produced an invalid solid");
+            return result;
+        }
+        *outShape = new KShape{solid};
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);

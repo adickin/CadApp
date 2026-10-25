@@ -5,6 +5,26 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U11: Modify tools and organisation
+
+### Added
+- `Operation.mirror`, `.pattern` (`PatternSpec`), `.shell` (`FacePoint`),
+  `.offsetFace`; Mirror, Pattern, Shell, Offset Face tools with live
+  session steps and glyphs. Sketch Mirror (`Sketch.mirrorEntities`).
+- Bridge: `k_shell` (guarded: validity, material removed, stays inside,
+  tolerance), `k_thicken_face`, `k_face_normal_at`.
+- Outliner folders (`Folder`, Group tool) and saved views (`SavedView`).
+- Section view: shader clip plane, section-coloured inside, X/Y/Z, flip,
+  offset arrow (`SectionPlane`).
+
+### Found
+- Shell spike: closed shells return the cavity; filleted bodies can't be
+  hollowed (refused). Shell, then fillet, works.
+
+### Tests
+- Kernel 279 (21 new: `ModifyToolsTests`, `ShellSpikeTests`). UI:
+  `ModifyUITests` (6).
+
 ## [Unreleased] — Phase U10: Reach every tool
 
 ### Added

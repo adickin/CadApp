@@ -9,7 +9,7 @@ final class LayoutUITests: XCTestCase {
     func testCanvasShareIsAtLeast85Percent() throws {
         let app = XCUIApplication.launchFresh()
         let screen = app.windows.firstMatch.frame
-        let chrome = ["chrome.topLeading", "chrome.topTrailing", "chrome.rail", "chrome.viewControls"]
+        let chrome = ["chrome.topLeading", "chrome.topTrailing", "chrome.rail", "chrome.viewControls", "chrome.viewOptions"]
             .map { app.descendants(matching: .any)[$0].firstMatch.frame }
         let badge = app.staticTexts["Units: millimetres"].frame
         let covered = (chrome + [badge]).reduce(0) { $0 + $1.width * $1.height }

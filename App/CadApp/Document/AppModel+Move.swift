@@ -160,6 +160,7 @@ extension AppModel {
             }
         }
         lines += snapGuideLines.map { GizmoLine(points: $0, tag: 4) }
+        if let outline = sectionOutline { lines.append(GizmoLine(points: outline, tag: 6)) }
         return lines
     }
 

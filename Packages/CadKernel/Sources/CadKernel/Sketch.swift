@@ -475,3 +475,63 @@ extension SketchConstructionHelpers {
         return ids
     }
 }
+
+// MARK: - Copying (ROADMAP.md Phase U11: Mirror in a sketch)
+
+extension Sketch {
+    /// Copies `ids` with every point moved by `transform` (from the solve on
+    /// screen). `mirrored` says the transform turns things inside out, which
+    /// flips which way an arc runs. Construction stays construction; the
+    /// copies share no points with the originals. Returns the copies.
+    @discardableResult
+    public mutating func copyEntities(_ ids: [SketchEntityID], solved: SolvedSketch, mirrored: Bool,
+                                      transform: (Point2) -> Point2) -> [SketchEntityID] {
+        var pointMap: [SketchPointID: SketchPointID] = [:]
+        func copied(_ p: SketchPointID) -> SketchPointID {
+            if let existing = pointMap[p] { return existing }
+            let id = addPoint(transform(solved.points[p] ?? points[p] ?? .zero))
+            pointMap[p] = id
+            return id
+        }
+        var result: [SketchEntityID] = []
+        for id in ids {
+            let new: SketchEntity
+            switch entities[id] {
+            case .line(let p1, let p2)?:
+                new = .line(p1: copied(p1), p2: copied(p2))
+            case .circle(let c, let r)?:
+                new = .circle(center: copied(c), radius: solved.radii[id] ?? r)
+            case .arc(let c, let r, let s, let e)?:
+                let radius = solved.radii[id] ?? r
+                let angles = solved.arcAngles[id]
+                let start = angles?.start ?? s, end = angles?.end ?? e
+                guard let centre = solved.points[c] ?? points[c] else { continue }
+                let a = transform(Point2(x: centre.x + radius * cos(start), y: centre.y + radius * sin(start)))
+                let b = transform(Point2(x: centre.x + radius * cos(end), y: centre.y + radius * sin(end)))
+                let tc = transform(centre)
+                let ta = atan2(a.y - tc.y, a.x - tc.x), tb = atan2(b.y - tc.y, b.x - tc.x)
+                new = .arc(center: copied(c), radius: radius, startAngle: mirrored ? tb : ta, endAngle: mirrored ? ta : tb)
+            case nil:
+                continue
+            }
+            let newID = addEntity(new)
+            if construction.contains(id) { construction.insert(newID) }
+            result.append(newID)
+        }
+        return result
+    }
+
+    /// Mirrors `ids` about the line through `a` and `b`.
+    @discardableResult
+    public mutating func mirrorEntities(_ ids: [SketchEntityID], solved: SolvedSketch, aboutLineThrough a: Point2, _ b: Point2)
+        -> [SketchEntityID] {
+        let len = a.distance(to: b)
+        guard len > 1e-9 else { return [] }
+        let ux = (b.x - a.x) / len, uy = (b.y - a.y) / len
+        return copyEntities(ids, solved: solved, mirrored: true) { p in
+            let t = (p.x - a.x) * ux + (p.y - a.y) * uy
+            let foot = Point2(x: a.x + ux * t, y: a.y + uy * t)
+            return Point2(x: 2 * foot.x - p.x, y: 2 * foot.y - p.y)
+        }
+    }
+}

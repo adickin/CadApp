@@ -294,6 +294,39 @@ private func evaluateOperation(
         let (result, _, fuzzy) = try Shape.boolean(distance > 0 ? .union : .subtract, target: base, tool: prism)
         let diagnostic = fuzzy > 0 ? "push/pull succeeded only after loosening tolerance to \(fuzzy)mm" : nil
         return (result, diagnostic)
+
+    case .mirror(let node, let origin, let normal, let keepOriginal):
+        let base = try shape(for: node)
+        let reflected = try base.transformed(by: .mirror(origin: origin, normal: normal))
+        guard keepOriginal else { return (reflected, nil) }
+        let (joined, _, fuzzy) = try Shape.boolean(.union, target: base, tool: reflected)
+        return (joined, fuzzy > 0 ? "mirror joined only after loosening tolerance to \(fuzzy)mm" : nil)
+
+    case .pattern(let node, let spec):
+        let base = try shape(for: node)
+        guard spec.count >= 2 else { return (base, nil) }
+        var result = base
+        var loosened = 0.0
+        for i in 1..<spec.count {
+            let copy = try base.transformed(by: spec.placement(i))
+            let (joined, _, fuzzy) = try Shape.boolean(.union, target: result, tool: copy)
+            result = joined
+            loosened = max(loosened, fuzzy)
+        }
+        return (result, loosened > 0 ? "pattern joined only after loosening tolerance to \(loosened)mm" : nil)
+
+    case .shell(let node, let openFaces, let thickness):
+        let base = try shape(for: node)
+        let indices = try openFaces.map { try base.faceIndex(nearestTo: $0.point, normal: $0.normal) }
+        return (try base.shelled(openFaces: indices, thickness: thickness), nil)
+
+    case .offsetFace(let node, let point, let normal, let distance):
+        let base = try shape(for: node)
+        guard abs(distance) > 1e-9 else { return (base, nil) }
+        let index = try base.faceIndex(nearestTo: point, normal: normal)
+        let slab = try base.thickenedFace(at: index, distance: distance)
+        let (result, _, fuzzy) = try Shape.boolean(distance > 0 ? .union : .subtract, target: base, tool: slab)
+        return (result, fuzzy > 0 ? "offset succeeded only after loosening tolerance to \(fuzzy)mm" : nil)
     }
 }
 

@@ -286,7 +286,6 @@ struct ViewControls: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            SelectionFilterButton(model: model)
             chromeButton("house", "Home") { model.goHome() }
             Menu {
                 ForEach(StandardView.allCases, id: \.self) { view in
@@ -308,6 +307,49 @@ struct ViewControls: View {
         .chromeCapsule()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chrome.viewControls")
+    }
+}
+
+/// Selection filter (U10) and section view (U11), above the view controls.
+struct ViewOptions: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 2) {
+            SelectionFilterButton(model: model)
+            chromeButton("square.split.diagonal", model.section == nil ? "Section" : "End section",
+                         active: model.section != nil) { model.toggleSection() }
+        }
+        .font(.system(size: 16, weight: .medium))
+        .chromeCapsule()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chrome.viewOptions")
+    }
+}
+
+/// While a section is on: which axis it cuts across and which side it keeps
+/// (ROADMAP.md Phase U11). Its offset is the arrow on the plane.
+struct SectionControls: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        if let section = model.section {
+            HStack(spacing: 2) {
+                Text("Section").font(.caption.weight(.semibold)).padding(.leading, 10)
+                ForEach(0..<3, id: \.self) { axis in
+                    Button { model.setSectionAxis(axis) } label: {
+                        Text(["X", "Y", "Z"][axis]).font(.caption.weight(.semibold)).frame(width: 30, height: 32)
+                            .foregroundStyle(section.axis == axis ? Color.white : Color.primary)
+                            .background(section.axis == axis ? Color.accentColor : .clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Section \(["X", "Y", "Z"][axis])")
+                }
+                chromeButton("arrow.left.arrow.right", "Flip section") { model.flipSection() }
+            }
+            .padding(.horizontal, 2)
+            .chromeCapsule()
+        }
     }
 }
 

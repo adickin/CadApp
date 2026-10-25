@@ -81,6 +81,8 @@ struct MetalView: UIViewRepresentable {
     var rotateRings: [AppModel.RotateRingGeometry] = []
     var onRingsProjected: (([Renderer.ProjectedRing]) -> Void)?
     var gizmoLines: [AppModel.GizmoLine] = []
+    /// The section view's cut (ROADMAP.md Phase U11), nil when off.
+    var sectionPlane: SIMD4<Float>?
     var measurementLines: [AppModel.MeasureLine] = []
     var measureLabels: [AppModel.MeasureLabelGeometry] = []
     var onMeasureLabelsProjected: (([Renderer.ProjectedMeasureLabel]) -> Void)?
@@ -218,6 +220,7 @@ struct MetalView: UIViewRepresentable {
             guard let coordinator, let cameraControl else { return }
             coordinator.perform(command, control: cameraControl)
         }
+        cameraControl.snapshot = { [weak coordinator = context.coordinator] in coordinator?.renderer?.camera }
         context.coordinator.onTap = onTap
         context.coordinator.onBoxChanged = onBoxChanged
         context.coordinator.boxCandidates = boxCandidates
@@ -259,6 +262,7 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.rotateRings = rotateRings
         context.coordinator.renderer?.onRingsProjected = onRingsProjected
         context.coordinator.renderer?.update(gizmoLines: gizmoLines)
+        context.coordinator.renderer?.sectionPlane = sectionPlane
         context.coordinator.renderer?.update(measurementLines: measurementLines)
         context.coordinator.renderer?.measureLabels = measureLabels
         context.coordinator.renderer?.onMeasureLabelsProjected = onMeasureLabelsProjected
@@ -428,6 +432,11 @@ struct MetalView: UIViewRepresentable {
                 renderer.cancelCameraAnimation()
                 renderer.camera.isOrthographic = orthographic
                 control.isOrthographic = orthographic
+            case .restore(let saved):
+                var destination = saved
+                destination.isOrthographic = saved.isOrthographic
+                renderer.animateCamera(to: destination)
+                control.isOrthographic = saved.isOrthographic
             case .lookAt(let point, let normal, let radius, let azimuthIfVertical):
                 let a = ViewMath.anglesLooking(along: normal, currentAzimuth: azimuthIfVertical ?? Double(current.azimuth))
                 var destination = Camera.framing(
@@ -855,6 +864,8 @@ enum CameraCommand {
     /// plane facing straight up or down, `azimuthIfVertical` sets the turn
     /// (else the current one is kept).
     case lookAt(point: Point3, normal: Vector3, radius: Double, azimuthIfVertical: Double? = nil)
+    /// Back to a saved camera (ROADMAP.md Phase U11: saved views).
+    case restore(Camera)
 }
 
 /// The camera's handle for SwiftUI and `AppModel` -- same plain-reference-box
@@ -864,4 +875,6 @@ enum CameraCommand {
 final class CameraControl: ObservableObject {
     @Published var isOrthographic = false
     var perform: ((CameraCommand) -> Void)?
+    /// The camera as it is now (saved views).
+    var snapshot: (() -> Camera?)?
 }

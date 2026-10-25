@@ -14,6 +14,8 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     case sketch
     // Modify
     case pushPull, fillet, chamfer, union, subtract, intersect
+    // Modify (U11)
+    case mirror, pattern, shell, offsetFace, group
     // Arrange
     case move, measure
     // Selection helpers
@@ -21,7 +23,7 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     // In a sketch: draw (arc, arcCenter, polygon, point and trim since U9)
     case line, rectangle, circle, arc, arcCenter, polygon, point, trim
     // In a sketch: build from what's there (U9)
-    case offset, project, construction
+    case offset, project, construction, mirrorSketch
     // In a sketch: act on the selection
     case extrude, revolve, dimension
     case horizontal, vertical, parallel, perpendicular, equal, tangent, coincident, concentric
@@ -152,6 +154,17 @@ public enum ToolRegistry {
         ToolSpec(id: .intersect, title: "Intersect", icon: "square.on.square.dashed", context: .model, group: .modify,
                  accepts: [p([.body: .atLeast(2)])], priority: 60, isDefault: false, isModal: false),
 
+        ToolSpec(id: .mirror, title: "Mirror", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right", context: .model,
+                 group: .modify, accepts: [p([.body: .exactly(1)])], priority: 55, isDefault: false, isModal: true),
+        ToolSpec(id: .pattern, title: "Pattern", icon: "square.grid.3x1.below.line.grid.1x2", context: .model, group: .modify,
+                 accepts: [p([.body: .exactly(1)])], priority: 50, isDefault: false, isModal: true),
+        ToolSpec(id: .shell, title: "Shell", icon: "shippingbox", context: .model, group: .modify,
+                 accepts: [p([.face: .atLeast(1)])], priority: 58, isDefault: false, isModal: true),
+        ToolSpec(id: .offsetFace, title: "Offset Face", icon: "square.on.square", context: .model, group: .modify,
+                 accepts: [p([.face: .exactly(1)])], priority: 72, isDefault: false, isModal: true),
+        ToolSpec(id: .group, title: "Group", icon: "folder.badge.plus", context: .model, group: nil,
+                 accepts: [p([.body: .atLeast(1)])], priority: 12, isDefault: false, isModal: false),
+
         // Arrange
         ToolSpec(id: .move, title: "Move", icon: "arrow.up.and.down.and.arrow.left.and.right", context: .model, group: .arrange,
                  accepts: [p([.body: .exactly(1)])], priority: 95, isDefault: true, isModal: true),
@@ -162,7 +175,9 @@ public enum ToolRegistry {
 
         // Selection helpers
         ToolSpec(id: .selectBody, title: "Select Body", icon: "cube.transparent", context: .model, group: nil,
-                 accepts: [p([.face: .any, .edge: .any])], priority: 20, isDefault: false, isModal: false),
+                 // 40 since U11: above Plane, so a face's top five keep it
+                 // now Offset Face and Shell also take a face.
+                 accepts: [p([.face: .any, .edge: .any])], priority: 40, isDefault: false, isModal: false),
         ToolSpec(id: .hide, title: "Hide", icon: "eye.slash", context: .model, group: nil,
                  accepts: [p([.body: .atLeast(1)])], priority: 15, isDefault: false, isModal: false),
         ToolSpec(id: .delete, title: "Delete", icon: "trash", context: .model, group: nil,
@@ -190,6 +205,10 @@ public enum ToolRegistry {
         ToolSpec(id: .offset, title: "Offset", icon: "square.dashed", context: .sketch, group: .sketch,
                  accepts: [p([.region: .exactly(1)]), p([.line: .atLeast(1), .circle: .any]), p([.circle: .exactly(1)])],
                  priority: 63, isDefault: false, isModal: false),
+        ToolSpec(id: .mirrorSketch, title: "Mirror", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                 context: .sketch, group: nil,
+                 accepts: [p([.line: .atLeast(2), .circle: .any]), p([.line: .exactly(1), .circle: .atLeast(1)])],
+                 priority: 45, isDefault: false, isModal: false),
         ToolSpec(id: .construction, title: "Construction", icon: "pencil.and.ruler", context: .sketch, group: nil,
                  accepts: [p([.line: .atLeast(1), .circle: .any]), p([.circle: .atLeast(1)])],
                  priority: 40, isDefault: false, isModal: false),

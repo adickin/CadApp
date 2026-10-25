@@ -96,6 +96,7 @@ extension AppModel {
         guard !activeSketchIsPresent else { return }
         if selectedExtrudeID != nil { selectExtrude(nil) }
         switch tool {
+        case .group: groupSelectedBodies()
         case .union: combineSelectedBodies(.union)
         case .subtract: combineSelectedBodies(.subtract)
         case .intersect: combineSelectedBodies(.intersect)
@@ -256,6 +257,8 @@ extension AppModel {
             selection.set([item])
         case .measure?:
             measureTap(item)
+        case .mirror?:
+            mirrorTap(item)
         case .fillet?, .chamfer?:
             // A fillet is one step on one body: an edge of another body
             // starts over there.
@@ -430,6 +433,7 @@ extension AppModel {
             refreshFilletSession()
         }
         endMoveCopySessionIfNeeded()
+        endModifySessionsIfNeeded()
         refreshSelectionHighlight()
         if selection.hasSketchItems || old.hasSketchItems {
             refreshSketchSelectionOutlines()

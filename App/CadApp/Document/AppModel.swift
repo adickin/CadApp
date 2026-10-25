@@ -210,6 +210,24 @@ final class AppModel: ObservableObject {
     @Published var historyFilterOn = UserDefaults.standard.bool(forKey: "historyFilter") {
         didSet { UserDefaults.standard.set(historyFilterOn, forKey: "historyFilter") }
     }
+    // Phase U11 -- see AppModel+Modify.swift.
+
+    @Published var mirrorPlane: MirrorPlane = .yz
+    @Published var mirrorKeepOriginal = true
+    @Published var patternKind: PatternKind = .linear { didSet { if patternKind != oldValue { refreshPatternSession() } } }
+    @Published var patternCount = 3 { didSet { if patternCount != oldValue { refreshPatternSession() } } }
+    @Published var patternSpacing: Double = 20 { didSet { if patternSpacing != oldValue { refreshPatternSession() } } }
+    @Published var patternAngle: Double = 360 { didSet { if patternAngle != oldValue { refreshPatternSession() } } }
+    @Published var patternAxis = 0 { didSet { if patternAxis != oldValue { refreshPatternSession() } } }
+    /// The Pattern / Shell / Offset Face step this tool session made, updated
+    /// in place while the tool stays open on it.
+    var patternSessionNode: NodeID?
+    var shellSessionNode: NodeID?
+    @Published var shellThickness: Double = 1
+    var offsetFaceNode: NodeID?
+    /// The section view's cut, nil when off (U11; view state, not the document).
+    @Published var section: SectionPlane?
+
     // Phase U10 -- see AppModel+Reach.swift.
 
     /// Command search is open (button, X, or Cmd-K).
@@ -1555,6 +1573,10 @@ final class AppModel: ObservableObject {
         case cylinderHeight
         /// The Plane tool's offset (U8).
         case planeOffset
+        /// A linear pattern's spacing, a face's offset, the section plane (U11).
+        case patternSpacing
+        case offsetFace
+        case sectionOffset
 
         /// The accessibility identifier of its arrow (`<id>.value` is its readout).
         var identifier: String {
@@ -1567,6 +1589,9 @@ final class AppModel: ObservableObject {
             case .cylinderRadius: return "cylinderArrow.radius"
             case .cylinderHeight: return "cylinderArrow.height"
             case .planeOffset: return "planeArrow"
+            case .patternSpacing: return "patternArrow"
+            case .offsetFace: return "offsetFaceArrow"
+            case .sectionOffset: return "sectionArrow"
             }
         }
 
@@ -1578,7 +1603,9 @@ final class AppModel: ObservableObject {
             case .boxSize(let axis): return ["Width (X)", "Depth (Y)", "Height (Z)"][axis]
             case .cylinderRadius: return "Radius"
             case .cylinderHeight: return "Height"
-            case .planeOffset: return "Offset"
+            case .planeOffset, .sectionOffset: return "Offset"
+            case .patternSpacing: return "Spacing"
+            case .offsetFace: return "Distance"
             }
         }
 
@@ -1586,7 +1613,7 @@ final class AppModel: ObservableObject {
         /// tool's own setting or an uncommitted preview.
         var editsDocument: Bool {
             switch self {
-            case .planeOffset: return false
+            case .planeOffset, .sectionOffset: return false
             default: return true
             }
         }
@@ -1610,12 +1637,19 @@ final class AppModel: ObservableObject {
     }
 
     var dragHandles: [DragHandleGeometry] {
-        if let face = pushPullFace, activeTool == .pushPull { return pushPullHandle(face).map { [$0] } ?? [] }
         if activeSketchIsPresent { return regionHandle.map { [$0] } ?? [] }
+        // The section plane's glyph (U11) rides along with whatever else shows.
+        return toolHandles + (sectionHandle.map { [$0] } ?? [])
+    }
+
+    private var toolHandles: [DragHandleGeometry] {
+        if let face = pushPullFace, activeTool == .pushPull { return pushPullHandle(face).map { [$0] } ?? [] }
         switch activeTool {
         case .fillet?, .chamfer?: return filletToolHandle.map { [$0] } ?? []
         case .box?, .cylinder?: return primitivePreviewHandles
         case .plane?: return planeOffsetHandle.map { [$0] } ?? []
+        case .pattern?: return patternSpacingHandle.map { [$0] } ?? []
+        case .offsetFace?: return offsetFaceHandle.map { [$0] } ?? []
         default: break
         }
         if let e = extrudeHandleGeometry {
@@ -1738,6 +1772,22 @@ final class AppModel: ObservableObject {
         case .planeOffset:
             newPlaneOffset = value
             return
+        case .sectionOffset:
+            section?.offset = value
+            return
+        case .patternSpacing:
+            doc = snapshot
+            if let node = patternSessionNode, snapshot.nodes[node] == nil { patternSessionNode = nil }
+            patternSpacing = value
+            if let node = patternSessionNode, case .pattern(let input, _)? = doc.nodes[node]?.operation {
+                doc.replaceOperation(of: node, with: .pattern(node: input, pattern: patternSpec))
+            } else if let body = modifyBody {
+                patternSessionNode = doc.appendStep(.pattern(node: body.head, pattern: patternSpec))
+            }
+        case .offsetFace:
+            doc = snapshot
+            if let node = offsetFaceNode, snapshot.nodes[node] == nil { offsetFaceNode = nil }
+            applyOffsetFace(value)
         }
         if primitivePreviewNode == nil { history.update(doc) }
         evaluateAndAutosave()
@@ -2671,6 +2721,7 @@ final class AppModel: ObservableObject {
         case .offset: offsetSelection()
         case .project: projectEdges()
         case .construction: toggleConstruction()
+        case .mirrorSketch: mirrorSketchSelection()
         case .extrude: sketchOpMode = .extrude
         case .revolve: sketchOpMode = .revolve
         case .dimension: seedDimensionValue()

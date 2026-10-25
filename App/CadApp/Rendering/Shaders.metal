@@ -16,7 +16,16 @@ struct Uniforms {
                           // (ROADMAP.md Phase 4's bool widened in Phase 5b,
                           // 5c added dimensions, 5e added the snap
                           // highlight)
+    float4 clipPlane;     // ROADMAP.md Phase U11 section view: xyz normal,
+                          // w offset -- fragments with dot(n, p) > w are cut
+                          // away; a zero normal means no section.
 };
+
+static bool sectionCuts(constant Uniforms& u, float3 p) {
+    return any(u.clipPlane.xyz != 0.0) && dot(u.clipPlane.xyz, p) > u.clipPlane.w;
+}
+
+constant float3 kSectionColor = float3(0.85, 0.45, 0.35);
 
 // Edge ids are flagged with the top bit so the same [[color(1)]] id-buffer
 // texel can hold either a face id or an edge id (cad-app-design.md SS6.2:
@@ -93,8 +102,18 @@ vertex FaceVertexOut vertex_main(FaceVertexIn in [[stage_in]],
 // same readability win, far less machinery. Worth revisiting only if manual
 // testing shows the rim reads as "shading," not "outline."
 fragment FaceFragmentOut fragment_main(FaceVertexOut in [[stage_in]],
+                                        bool frontFacing [[front_facing]],
                                         constant Uniforms& uniforms [[buffer(1)]],
                                         constant uint* selection [[buffer(2)]]) {
+    if (sectionCuts(uniforms, in.worldPosition)) discard_fragment();
+    // Under a section the inside of the part shows through the cut: its back
+    // faces, drawn flat in the section colour, read as the cut face.
+    if (!frontFacing) {
+        FaceFragmentOut cut;
+        cut.color = float4(kSectionColor, 1.0);
+        cut.id = in.faceId + 1;
+        return cut;
+    }
     float3 dx = dfdx(in.worldPosition);
     float3 dy = dfdy(in.worldPosition);
     float3 normal = normalize(cross(dx, dy));
@@ -146,6 +165,7 @@ struct EdgeVertexIn {
 
 struct EdgeVertexOut {
     float4 clipPosition [[position]];
+    float3 worldPosition;
     uint edgeId [[flat]];
 };
 
@@ -179,6 +199,7 @@ vertex EdgeVertexOut vertex_edge(EdgeVertexIn in [[stage_in]],
     // the depth test against the adjacent face triangles it's coincident
     // with -- otherwise it z-fights with the surface it's drawn on top of.
     out.clipPosition = float4(ndcPos * clipOwn.w, clipOwn.z - 0.0002 * clipOwn.w, clipOwn.w);
+    out.worldPosition = in.ownPosition;
     out.edgeId = in.edgeId;
     return out;
 }
@@ -266,6 +287,7 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
                      : in.edgeId == 2 ? float3(0.3, 0.85, 0.4)
                      : in.edgeId == 3 ? float3(0.35, 0.55, 1.0)
                      : in.edgeId == 4 ? float3(1.0, 0.35, 0.9)
+                     : in.edgeId == 6 ? kSectionColor
                                       : float3(1.0, 1.0, 1.0);
         out.color = float4(color, 1.0);
         out.id = 0;
@@ -292,6 +314,7 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
         return out;
     }
 
+    if (sectionCuts(uniforms, in.worldPosition)) discard_fragment();
     uint encodedId = kEdgeIdFlag | (in.edgeId + 1);
     bool highlighted = (uniforms.highlightId == encodedId);
     float3 color = highlighted ? float3(1.0, 0.65, 0.15)

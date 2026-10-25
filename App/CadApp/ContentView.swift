@@ -117,6 +117,7 @@ struct ContentView: View {
             rotateRings: model.rotateRingGeometries,
             onRingsProjected: { ringOverlay.rings = $0 },
             gizmoLines: model.gizmoLines,
+            sectionPlane: model.sectionClip,
             measurementLines: model.measurementLines,
             measureLabels: model.measurementLabels,
             onMeasureLabelsProjected: { measureOverlay.labels = $0 },
@@ -235,9 +236,17 @@ struct ContentView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
 
-            // View controls, bottom-trailing (left of the sidebar when open).
-            ViewControls(model: model, camera: model.camera)
-                .frame(width: size.width - sidebarSpace - m, height: size.height - m, alignment: .bottomTrailing)
+            // View controls, bottom-trailing (left of the sidebar when open),
+            // with the section controls above them while a section is on.
+            // The filter and section buttons (U10/U11) sit in their own small
+            // capsule above, keeping the bottom row as narrow as before: wider,
+            // it squeezed the iPhone tool sheet and the Smart menu.
+            VStack(alignment: .trailing, spacing: m) {
+                SectionControls(model: model)
+                ViewOptions(model: model)
+                ViewControls(model: model, camera: model.camera)
+            }
+            .frame(width: size.width - sidebarSpace - m, height: size.height - m, alignment: .bottomTrailing)
 
             ToolPanelContainer(model: model, style: style, anchor: panelAnchor, free: panelArea)
 

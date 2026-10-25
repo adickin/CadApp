@@ -24,6 +24,8 @@ struct Uniforms {
     /// point-drag snap highlight (0 = B-Rep edge, 1 = sketch stroke,
     /// 2 = datum grid/axis, 3 = dimension annotation, 4 = snap highlight).
     var lineKind: UInt32
+    /// ROADMAP.md Phase U11: the section cut (normal xyz, offset w); zero for none.
+    var clipPlane = SIMD4<Float>(0, 0, 0, 0)
 }
 
 /// One expanded vertex of a wide-line edge quad (cad-app-design.md SS6.2).
@@ -186,6 +188,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var highlight: PickResult?
     /// What's selected (ROADMAP.md Phase U1), drawn in the selection colour.
     var selectionHighlight = SelectionHighlight()
+    /// The section view's cut (ROADMAP.md Phase U11), nil when off.
+    var sectionPlane: SIMD4<Float>?
 
     /// `selectionHighlight` packed the way `Shaders.metal` reads it: two
     /// counts, then `maxSelectionRanges` face-id pairs, then as many
@@ -933,7 +937,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             viewportSize: SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height)),
             lineWidthPx: 2.0 * screenScale,
             highlightId: highlight?.encodedId ?? 0,
-            lineKind: 0
+            lineKind: 0,
+            clipPlane: sectionPlane ?? .zero
         )
 
         encoder.setDepthStencilState(depthState)
@@ -944,7 +949,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         if let vertexBuffer, let indexBuffer, indexCount > 0 {
             encoder.setRenderPipelineState(facePipelineState)
-            encoder.setCullMode(.back)
+            // A section shows the part's inside through the cut.
+            encoder.setCullMode(sectionPlane == nil ? .back : .none)
             encoder.setFrontFacing(.counterClockwise)
             encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)

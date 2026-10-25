@@ -76,7 +76,7 @@ final class ToolRegistryTests: XCTestCase {
 
         let twoBodies = Selection([.body(a), .body(b)])
         XCTAssertEqual(Set(ids(ToolRegistry.ranked(for: twoBodies, context: .model))),
-                       [.union, .subtract, .intersect, .measure, .hide, .delete])
+                       [.union, .subtract, .intersect, .measure, .hide, .delete, .group])
 
         let flatFace = Selection([.face(body: a, point: .zero, normal: up)])
         let faceTools = ids(ToolRegistry.ranked(for: flatFace, context: .model))
@@ -109,7 +109,7 @@ final class ToolRegistryTests: XCTestCase {
 
         let lineAndCircle = Selection([.sketchEntity(SketchEntityID(), .line), .sketchEntity(SketchEntityID(), .circle)])
         XCTAssertEqual(ids(ToolRegistry.ranked(for: lineAndCircle, context: .sketch)),
-                       [.tangent, .offset, .construction, .deleteSketchItems])
+                       [.tangent, .offset, .mirrorSketch, .construction, .deleteSketchItems])
 
         let region = Selection([.sketchRegion(SketchRegionRef(seedPoint: .zero))])
         XCTAssertEqual(ToolRegistry.defaultTool(for: region, context: .sketch), .extrude)
@@ -133,7 +133,7 @@ final class ToolRegistryTests: XCTestCase {
         let twoBodies = Selection([.body(a), .body(b)])
         let menu = ToolRegistry.smartMenu(for: twoBodies, context: .model, limit: 4)
         XCTAssertEqual(menu.shown.count, 4)
-        XCTAssertEqual(menu.shown.count + menu.more.count, 6)
+        XCTAssertEqual(menu.shown.count + menu.more.count, 7, "+ Group (U11)")
         XCTAssertTrue(ToolRegistry.smartMenu(for: Selection(), context: .model).shown.isEmpty)
     }
 

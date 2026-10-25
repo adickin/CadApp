@@ -57,7 +57,8 @@ extension Document {
         }
     }
 
-    public var visibleBodies: [BodySummary] { bodies.filter { !$0.isHidden } }
+    /// Bodies shown: not hidden themselves, nor by their folder (U11).
+    public var visibleBodies: [BodySummary] { bodies.filter { !$0.isHidden && !isHiddenByFolder($0) } }
 
     /// The primary chain leading to `head`, oldest first -- the generalised
     /// `FeatureTimeline.linearize`, which only ever walked `roots.first`.
@@ -214,7 +215,7 @@ extension Document {
     public mutating func removeStep(_ node: NodeID) {
         guard let operation = nodes[node]?.operation else { return }
         switch operation {
-        case .fillet, .chamfer, .transform, .pushPull:
+        case .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace:
             guard let input = FeatureTimeline.primaryInput(of: operation) else { return }
             splice(node, onto: input)
         case .boolean(_, let target, let tool):
@@ -296,6 +297,7 @@ extension Document {
         }
         sketchOrder = sketchOrder.filter { sketches[$0] != nil }
         measurements = measurements.filter { nodes[$0.value.a.node] != nil && nodes[$0.value.b.node] != nil }
+        pruneFolders()
     }
 
     /// Records `sketch` under `id`, keeping creation order.
@@ -376,6 +378,14 @@ extension Operation {
             return .transform(node: r(node), matrix: matrix)
         case .pushPull(let node, let point, let normal, let distance):
             return .pushPull(node: r(node), point: point, normal: normal, distance: distance)
+        case .mirror(let node, let origin, let normal, let keep):
+            return .mirror(node: r(node), origin: origin, normal: normal, keepOriginal: keep)
+        case .pattern(let node, let spec):
+            return .pattern(node: r(node), pattern: spec)
+        case .shell(let node, let faces, let t):
+            return .shell(node: r(node), openFaces: faces, thickness: t)
+        case .offsetFace(let node, let point, let normal, let d):
+            return .offsetFace(node: r(node), point: point, normal: normal, distance: d)
         }
     }
 }

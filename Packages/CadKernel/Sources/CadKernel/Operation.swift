@@ -44,6 +44,22 @@ public enum Operation: Codable, Hashable, Sendable {
     /// every evaluation, like `FaceRef` -- pushed out (`distance` > 0, adding
     /// material) or pulled in (< 0, removing it) along its own normal.
     case pushPull(node: NodeID, point: Point3, normal: Vector3, distance: Double)
+    /// ROADMAP.md Phase U11: `node` reflected in the plane through `origin`
+    /// square to `normal`; with `keepOriginal` the reflection joins the body
+    /// (a symmetric part from half of it), else the body is replaced by it.
+    case mirror(node: NodeID, origin: Point3, normal: Vector3, keepOriginal: Bool)
+    /// ROADMAP.md Phase U11: `node` repeated `pattern.count` times (the
+    /// original first), every copy joined into the body.
+    case pattern(node: NodeID, pattern: PatternSpec)
+    /// ROADMAP.md Phase U11 (spike, see `ShellSpikeTests`): `node` hollowed
+    /// to walls `thickness` thick, open where the faces at `openFaces` were
+    /// (each a face's centroid and outward normal, re-found every evaluation
+    /// like push/pull's face).
+    case shell(node: NodeID, openFaces: [FacePoint], thickness: Double)
+    /// ROADMAP.md Phase U11: the face of `node` at `point` -- flat (`normal`
+    /// given) or curved -- moved `distance` along its own normal, following
+    /// its curvature: out adds material, in removes it. Push/pull for any face.
+    case offsetFace(node: NodeID, point: Point3, normal: Vector3?, distance: Double)
 
     /// Every upstream `NodeID` this operation's evaluation depends on.
     /// `Node.inputs` is derived from this -- see the comment there for why
@@ -56,7 +72,7 @@ public enum Operation: Codable, Hashable, Sendable {
     /// never need it.
     var canInflateTolerance: Bool {
         switch self {
-        case .boolean, .fillet, .chamfer, .pushPull:
+        case .boolean, .fillet, .chamfer, .pushPull, .mirror, .pattern, .shell, .offsetFace:
             return true
         case .box, .cylinder, .extrude, .revolve, .transform:
             return false
@@ -71,7 +87,7 @@ public enum Operation: Codable, Hashable, Sendable {
         switch self {
         case .extrude(let sketch, _, _, _), .revolve(let sketch, _, _, _):
             return sketch
-        case .box, .cylinder, .boolean, .fillet, .chamfer, .transform, .pushPull:
+        case .box, .cylinder, .boolean, .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace:
             return nil
         }
     }
@@ -89,8 +105,50 @@ public enum Operation: Codable, Hashable, Sendable {
             case .selection(let node, _):
                 return [node]
             }
-        case .transform(let node, _), .pushPull(let node, _, _, _):
+        case .transform(let node, _), .pushPull(let node, _, _, _), .mirror(let node, _, _, _), .pattern(let node, _),
+             .shell(let node, _, _), .offsetFace(let node, _, _, _):
             return [node]
         }
+    }
+}
+
+/// How a Pattern repeats a body (ROADMAP.md Phase U11).
+public enum PatternSpec: Codable, Hashable, Sendable {
+    /// `count` copies `spacing` mm apart along `direction`.
+    case linear(direction: Vector3, spacing: Double, count: Int)
+    /// `count` copies turned about the axis through `origin` along `axis`,
+    /// spread evenly over `angle` degrees -- a full turn leaves no copy on
+    /// top of the first.
+    case circular(origin: Point3, axis: Vector3, count: Int, angle: Double)
+
+    public var count: Int {
+        switch self {
+        case .linear(_, _, let n), .circular(_, _, let n, _): return n
+        }
+    }
+
+    /// Where copy `i` (0 is the original) goes.
+    public func placement(_ i: Int) -> Matrix4 {
+        switch self {
+        case .linear(let d, let spacing, _):
+            let u = d.normalized
+            let t = spacing * Double(i)
+            return .translation(dx: u.x * t, dy: u.y * t, dz: u.z * t)
+        case .circular(let origin, let axis, let n, let angle):
+            let full = abs(abs(angle) - 360) < 1e-9
+            let step = n <= 1 ? 0 : angle / Double(full ? n : n - 1)
+            return .rotation(axis: axis, degrees: step * Double(i), about: origin)
+        }
+    }
+}
+
+/// A face named by a point on it and (for a flat face) its outward normal --
+/// what Shell remembers its open faces by.
+public struct FacePoint: Codable, Hashable, Sendable {
+    public var point: Point3
+    public var normal: Vector3?
+    public init(point: Point3, normal: Vector3?) {
+        self.point = point
+        self.normal = normal
     }
 }

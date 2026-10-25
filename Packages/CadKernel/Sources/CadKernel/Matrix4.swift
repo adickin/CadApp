@@ -182,6 +182,20 @@ extension Matrix4 {
             * .translation(dx: -pivot.x, dy: -pivot.y, dz: -pivot.z)
     }
 
+    /// A reflection in the plane through `origin` square to `normal`
+    /// (ROADMAP.md Phase U11: Mirror). Not rigid -- it turns a shape inside
+    /// out -- so it's never a Move.
+    public static func mirror(origin: Point3, normal: Vector3) -> Matrix4 {
+        let n = normal.normalized
+        let d = 2 * (origin.x * n.x + origin.y * n.y + origin.z * n.z)
+        return Matrix4(m: [
+            1 - 2 * n.x * n.x, -2 * n.x * n.y, -2 * n.x * n.z, d * n.x,
+            -2 * n.y * n.x, 1 - 2 * n.y * n.y, -2 * n.y * n.z, d * n.y,
+            -2 * n.z * n.x, -2 * n.z * n.y, 1 - 2 * n.z * n.z, d * n.z,
+            0, 0, 0, 1,
+        ])
+    }
+
     /// Where a Move takes `pivot`, relative to where it was -- the panel's X/Y/Z.
     public func offset(ofPivot pivot: Point3) -> Vector3 {
         let p = apply(pivot)

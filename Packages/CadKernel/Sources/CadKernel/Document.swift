@@ -102,6 +102,13 @@ public struct Document: Codable, Equatable, Sendable {
     /// order made, and their names.
     public var planeOrder: [DatumID]
     public var planeNames: [DatumID: String]
+    /// ROADMAP.md Phase U11: Outliner folders (see `Folders.swift`) -- each
+    /// folder, their order, and which folder each body (by base) is in.
+    public var folders: [FolderID: Folder] = [:]
+    public var folderOrder: [FolderID] = []
+    public var bodyFolder: [NodeID: FolderID] = [:]
+    /// ROADMAP.md Phase U11: named camera positions with their section state.
+    public var savedViews: [SavedView] = []
 
     public init(
         formatVersion: Int = Document.currentFormatVersion,
@@ -145,6 +152,10 @@ public struct Document: Codable, Equatable, Sendable {
         sketchOrder = try c.decodeIfPresent([SketchID].self, forKey: .sketchOrder) ?? []
         planeOrder = try c.decodeIfPresent([DatumID].self, forKey: .planeOrder) ?? []
         planeNames = try c.decodeIfPresent([DatumID: String].self, forKey: .planeNames) ?? [:]
+        folders = try c.decodeIfPresent([FolderID: Folder].self, forKey: .folders) ?? [:]
+        folderOrder = try c.decodeIfPresent([FolderID].self, forKey: .folderOrder) ?? []
+        bodyFolder = try c.decodeIfPresent([NodeID: FolderID].self, forKey: .bodyFolder) ?? [:]
+        savedViews = try c.decodeIfPresent([SavedView].self, forKey: .savedViews) ?? []
         if formatVersion < 2 { migrateFromSingleTip() }
     }
 

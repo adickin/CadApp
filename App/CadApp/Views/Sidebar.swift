@@ -52,10 +52,14 @@ struct OutlinerView: View {
     enum RenameTarget: Identifiable {
         case body(BodySummary)
         case plane(DatumID)
+        case folder(FolderID)
+        case view(UUID)
         var id: String {
             switch self {
             case .body(let b): return "b" + b.base.uuid.uuidString
             case .plane(let p): return "p" + p.uuid.uuidString
+            case .folder(let f): return "f" + f.uuid.uuidString
+            case .view(let v): return "v" + v.uuidString
             }
         }
     }
@@ -65,8 +69,12 @@ struct OutlinerView: View {
             if model.bodies.isEmpty {
                 empty("No bodies yet -- Create a Box or Cylinder, or Sketch and extrude.")
             }
-            ForEach(model.bodies) { body in
+            ForEach(model.doc.bodies(inFolder: nil)) { body in
                 bodyRow(body)
+            }
+            // ROADMAP.md Phase U11: folders -- informal sub-assemblies.
+            ForEach(model.doc.orderedFolders, id: \.self) { id in
+                if let folder = model.doc.folders[id] { folderRows(id, folder) }
             }
         }
         section("Sketches") {
@@ -94,6 +102,27 @@ struct OutlinerView: View {
                     }
                 }
             }
+        }
+        section("Views") {
+            // ROADMAP.md Phase U11: saved views (camera + section).
+            ForEach(model.doc.savedViews) { view in
+                HStack {
+                    Button { model.restoreView(view.id) } label: {
+                        Label(view.name, systemImage: view.section == nil ? "camera" : "camera.metering.partial")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("view.\(view.name)")
+                    Spacer()
+                    Menu {
+                        Button("Rename") { renameText = view.name; renaming = .view(view.id) }
+                        Button("Delete", role: .destructive) { model.deleteView(view.id) }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("\(view.name) options")
+                }
+            }
+            Button { model.saveCurrentView() } label: { Label("Save Current View", systemImage: "plus").font(.caption) }
+                .buttonStyle(.borderless)
         }
         section("Planes") {
             ForEach(model.planeRows) { row in
@@ -125,6 +154,8 @@ struct OutlinerView: View {
                 switch renaming {
                 case .body(let b)?: model.rename(b, to: renameText)
                 case .plane(let p)?: model.renamePlane(p, to: renameText)
+                case .folder(let f)?: model.renameFolder(f, to: renameText)
+                case .view(let v)?: model.renameView(v, to: renameText)
                 case nil: break
                 }
                 renaming = nil
@@ -157,9 +188,40 @@ struct OutlinerView: View {
             Menu {
                 Button("Zoom To") { model.zoomTo(body) }
                 Button("Rename") { renameText = body.name; renaming = .body(body) }
+                if !model.doc.orderedFolders.isEmpty {
+                    Menu("Move to Folder") {
+                        Button("No Folder") { model.move(body, toFolder: nil) }
+                        ForEach(model.doc.orderedFolders, id: \.self) { id in
+                            Button(model.doc.folders[id]?.name ?? "Folder") { model.move(body, toFolder: id) }
+                        }
+                    }
+                }
                 Button("Delete", role: .destructive) { model.deleteBody(body) }
             } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("\(body.name) options")
+        }
+    }
+
+    @ViewBuilder
+    private func folderRows(_ id: FolderID, _ folder: Folder) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder").foregroundStyle(folder.isHidden ? .secondary : .primary)
+            Text(folder.name).font(.caption.weight(.semibold)).foregroundStyle(folder.isHidden ? .secondary : .primary)
+                .accessibilityIdentifier("folder.\(folder.name)")
+            Spacer()
+            Button { model.setFolderHidden(!folder.isHidden, id) } label: {
+                Image(systemName: folder.isHidden ? "eye.slash" : "eye")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(folder.isHidden ? "Show \(folder.name)" : "Hide \(folder.name)")
+            Menu {
+                Button("Rename") { renameText = folder.name; renaming = .folder(id) }
+                Button("Delete Folder", role: .destructive) { model.deleteFolder(id) }
+            } label: { Image(systemName: "ellipsis.circle") }
+                .accessibilityLabel("\(folder.name) options")
+        }
+        ForEach(model.doc.bodies(inFolder: id)) { body in
+            bodyRow(body).padding(.leading, 18).opacity(folder.isHidden ? 0.5 : 1)
         }
     }
 

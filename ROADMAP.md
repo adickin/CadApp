@@ -2061,7 +2061,7 @@ of recomputed on every view update.
 - [ ] A step whose edit makes a later one fail shows the failure on that
   later step (as before), with no undo prompt.
 
-## UI doc remainder — Phases U8–U11 — STATUS: in progress (2026-10-25)
+## UI doc remainder — Phases U8–U11 — STATUS: implemented, on-device confirmation pending (2026-10-25)
 
 What's still missing from the UI design doc after U1–U7, measured against its
 SS12 must-have checklist and the rest of the doc. Same rules as U1–U7: pure
@@ -2246,16 +2246,82 @@ with a real keyboard is an on-device check.
   selection rather than adding to it.
 - [ ] Pen hover (item 5).
 
-## Phase U11 — Modify tools and organisation — STATUS: planned
+## Phase U11 — Modify tools and organisation — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
-1. [ ] **Mirror** (body or sketch entities about a plane/line) and
-   **Pattern** (linear and circular, count + spacing) -- kernel ops + tests.
-2. [ ] **Shell** -- the backlog's research spike (MakeThickSolid fragility,
-   cad-app-design SS11); only if the spike holds up.
-3. [ ] **Offset / Replace Face** for curved faces (push/pull is flat-only).
-4. [ ] **Outliner folders** (informal sub-assemblies): group bodies,
-   show/hide a folder.
-5. [ ] **Section view** and **saved views** (doc SS8), deferred from U2.
+1. [x] **Mirror** -- `Operation.mirror(node, origin, normal, keepOriginal)`:
+   reflect a body in YZ / XZ / XY (through the origin) or a tapped flat
+   face or plane (drawn while the tool is open), joining both halves or
+   keeping only the reflection. `Matrix4.mirror`; the reflection goes
+   through OCCT the right way out (measured: volume positive, faces
+   intact). In a sketch, **Mirror** copies the selected lines, circles and
+   arcs about the last selected line (`Sketch.mirrorEntities` /
+   `copyEntities`, arcs re-oriented). **Pattern** --
+   `Operation.pattern(node, PatternSpec)`: linear (count, spacing, X/Y/Z) or
+   circular (count over an angle about a world axis through the origin; a
+   full turn spaces evenly, a partial one includes both ends), every copy
+   unioned in. One step per tool session that follows every setting, and a
+   spacing arrow (U8's glyphs). 13 kernel tests (`ModifyToolsTests`).
+2. [x] ⚠ **Shell** -- the spike held up for prismatic and revolved bodies
+   and is shipped with its limits stated: `Operation.shell(node,
+   openFaces, thickness)`, walls grow inward, open faces re-found by point
+   and normal. **Negative results** (`ShellSpikeTests`, 8 tests):
+   - a box or cylinder open at the top hollows to the exact volume;
+   - a *closed* shell came back as the cavity alone (volume 2592 for a
+     20x20x10 box, not 1408) -- refused;
+   - a *filleted* box can't be hollowed by any MakeThickSolid mode tried --
+     intersection joins return it unhollowed, arc joins return an invalid
+     solid, and ShapeFix "repairs" pass validity with ~1 mm tolerances and
+     poke outside the body. All refused with a clear message; the bridge
+     checks validity, that material was actually removed, that the result
+     stays inside the body, and tolerance <= 0.01 mm. **Shell then fillet**
+     works (tested) -- the panel says so.
+   - walls meeting in the middle (2x thickness >= the body's smallest
+     extent) are refused up front.
+3. [x] **Offset Face** for any face, flat or curved:
+   `Operation.offsetFace(node, point, normal?, distance)` -- the solid
+   between the face and its offset (`BRepOffset_MakeSimpleOffset` with its
+   solid flag; flat faces came back inside out and are turned round)
+   unioned or cut. A hole's wall offset into the material makes the hole
+   bigger by exactly that (tested). An arrow along the face's real normal
+   at the picked point (new `k_face_normal_at`), typed distance, one step
+   per session. **Replace Face is not built** (below).
+4. [x] **Outliner folders**: `Document.folders` / `folderOrder` /
+   `bodyFolder` (by base, so steps don't move a body out); Group (Smart
+   menu, More) puts the selected bodies in a new folder; folders show,
+   hide (hiding every body in them), rename, delete (bodies stay); a body's
+   menu moves it between folders; a copy lands in its original's folder;
+   deleted bodies leave. Older files decode with none.
+5. [x] **Section view** (view controls): cuts square to X/Y/Z through the
+   model's middle, flip side, offset by an arrow on the plane; a clip plane
+   in the face and edge shaders, back faces drawn flat in a section colour
+   so the cut reads as solid; picking goes through the cut. **Saved
+   views** (Outliner > Views): camera (target, angles, distance, ortho)
+   plus section state, stored in the document (`SavedView`), restored with
+   the camera animation; rename, delete.
+
+**Found while testing:** UI tests tapping `buttons["Mirror"].firstMatch`
+hit the Smart menu's Mirror (which puts the tool down) rather than the
+panel's action; the panel buttons have their own identifiers now. The full
+suite then caught two regressions of this phase: (1) widening the view
+controls for the filter and section buttons squeezed the iPhone tool sheet
+(its Extrude button scrolled out of reach) and pushed the centred Smart menu
+under the sidebar -- those two buttons now sit in their own capsule above
+the view controls, which kept their width; (2) with Offset Face and Shell
+also taking a face, Select Body fell out of a face's top five Smart-menu
+tools into More -- it ranks above Plane now (priority 40).
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device.
+- [ ] Replace Face (move a face onto another surface) isn't built; Offset
+  Face covers moving one along its own normal.
+- [ ] Shell can't follow a fillet (OCCT); circular patterns only turn about
+  world axes through the origin; mirror planes from faces are fixed where
+  the face was when picked.
+- [ ] The section has no "Section only" mode and no silhouette lines on the
+  cut; caps are back faces, not true capping geometry (a thin wall seen
+  edge-on shows through).
+- [ ] Folders hold bodies only (not sketches or planes), one level deep.
 
 **Still out of scope** (unchanged): Visualization and Drawings workspaces,
 AR, desktop mouse/trackpad presets and menu bar, Sweep/Loft, more

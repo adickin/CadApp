@@ -290,6 +290,51 @@ public final class Shape {
         return Shape(handle: outHandle)
     }
 
+    /// The face nearest `point`: a flat one facing `normal` when given (as
+    /// `planarFace(nearestTo:facing:)`), else the curved face whose centroid
+    /// is nearest (ROADMAP.md Phase U11: offsetting a curved face).
+    public func faceIndex(nearestTo point: Point3, normal: Vector3?) throws -> Int {
+        if let normal { return try planarFace(nearestTo: point, facing: normal).faceIndex }
+        var best: (index: Int, distance: Double)?
+        for i in 0..<faceCount where (try? planarFace(at: i)) == nil {
+            let c = try faceCentroid(at: i)
+            let d = (c.x - point.x) * (c.x - point.x) + (c.y - point.y) * (c.y - point.y) + (c.z - point.z) * (c.z - point.z)
+            if best == nil || d < best!.distance { best = (i, d) }
+        }
+        guard let best else { throw KernelError(message: "no curved face left near the one picked") }
+        return best.index
+    }
+
+    /// Face `index`'s outward normal at the point of it nearest `point`.
+    public func faceNormal(at index: Int, near point: Point3) throws -> Vector3 {
+        var n = [0.0, 0.0, 0.0]
+        try n.withUnsafeMutableBufferPointer { buffer in
+            try check(k_face_normal_at(handle, UInt32(index), point.x, point.y, point.z, buffer.baseAddress))
+        }
+        return Vector3(x: n[0], y: n[1], z: n[2])
+    }
+
+    /// Hollowed to `thickness` walls with `openFaces` removed (ROADMAP.md
+    /// Phase U11 spike).
+    public func shelled(openFaces: [Int], thickness: Double) throws -> Shape {
+        var outHandle: OpaquePointer?
+        let indices = openFaces.map(UInt32.init)
+        let result = indices.withUnsafeBufferPointer { buffer in
+            k_shell(handle, buffer.baseAddress, UInt32(buffer.count), thickness, &outHandle)
+        }
+        try check(result)
+        guard let outHandle else { throw KernelError(message: "k_shell reported success but returned no shape") }
+        return Shape(handle: outHandle)
+    }
+
+    /// The solid between face `index` and its offset (ROADMAP.md Phase U11).
+    public func thickenedFace(at index: Int, distance: Double) throws -> Shape {
+        var outHandle: OpaquePointer?
+        try check(k_thicken_face(handle, UInt32(index), distance, &outHandle))
+        guard let outHandle else { throw KernelError(message: "k_thicken_face reported success but returned no shape") }
+        return Shape(handle: outHandle)
+    }
+
     /// Centre of mass of face `index`, planar or curved (ROADMAP.md Phase U1).
     public func faceCentroid(at index: Int) throws -> Point3 {
         var p = [0.0, 0.0, 0.0]

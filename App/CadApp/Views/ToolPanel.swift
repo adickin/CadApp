@@ -33,6 +33,10 @@ struct ToolPanelContent: View {
                 case .move?: moveInspector
                 case .measure?: measureInspector
                 case .pushPull?: pushPullInspector
+                case .mirror?: mirrorInspector
+                case .pattern?: patternInspector
+                case .shell?: shellInspector
+                case .offsetFace?: offsetFaceInspector
                 default:
                     if model.selectedExtrude != nil { extrudeEditor } else if let step = model.editingStep { stepInspector(step) }
                 }
@@ -112,6 +116,23 @@ struct ToolPanelContent: View {
         case .pushPull(let node, let point, let normal, let distance):
             stepField("Distance", distance) { model.updateStep(.pushPull(node: node, point: point, normal: normal, distance: $0)) }
             Text("Out adds material, negative cuts it away.").font(.caption2).foregroundStyle(.secondary).panelText()
+        case .mirror(let node, let origin, let normal, let keep):
+            SegmentedButtons(
+                selection: Binding(get: { keep }, set: { model.updateStep(.mirror(node: node, origin: origin, normal: normal, keepOriginal: $0)) }),
+                options: [.init(value: true, title: "Join both"), .init(value: false, title: "Reflection only")])
+        case .pattern(let node, let spec):
+            switch spec {
+            case .linear(let d, let spacing, let n):
+                stepField("Count", Double(n), unit: "") { model.updateStep(.pattern(node: node, pattern: .linear(direction: d, spacing: spacing, count: max(1, Int($0))))) }
+                stepField("Spacing", spacing) { model.updateStep(.pattern(node: node, pattern: .linear(direction: d, spacing: $0, count: n))) }
+            case .circular(let o, let a, let n, let angle):
+                stepField("Count", Double(n), unit: "") { model.updateStep(.pattern(node: node, pattern: .circular(origin: o, axis: a, count: max(1, Int($0)), angle: angle))) }
+                stepField("Angle", angle, unit: "°") { model.updateStep(.pattern(node: node, pattern: .circular(origin: o, axis: a, count: n, angle: $0))) }
+            }
+        case .shell(let node, let faces, let t):
+            stepField("Thickness", t) { model.updateStep(.shell(node: node, openFaces: faces, thickness: $0)) }
+        case .offsetFace(let node, let point, let normal, let d):
+            stepField("Distance", d) { model.updateStep(.offsetFace(node: node, point: point, normal: normal, distance: $0)) }
         case .extrude:
             EmptyView()
         }
@@ -148,6 +169,82 @@ struct ToolPanelContent: View {
                 .font(.caption).foregroundStyle(.secondary).panelText()
         } else {
             Text("Tap a flat face.").font(.caption).foregroundStyle(.secondary).panelText()
+        }
+    }
+
+    // MARK: - Modify tools (ROADMAP.md Phase U11)
+
+    @ViewBuilder
+    private var mirrorInspector: some View {
+        toolHeader("Mirror")
+        Text(model.modifyBody.map { "\($0.name): reflect it in a world plane, or tap a flat face or a plane." } ?? "Tap a body.")
+            .font(.caption).foregroundStyle(.secondary).panelText()
+        SegmentedButtons(selection: Binding(get: { model.mirrorPlane }, set: { model.mirrorPlane = $0 }),
+                         options: [.init(value: .yz, title: "YZ"), .init(value: .xz, title: "XZ"), .init(value: .xy, title: "XY")]
+                            + (Self.isPicked(model.mirrorPlane) ? [.init(value: model.mirrorPlane, title: "Picked")] : []))
+        SegmentedButtons(selection: $model.mirrorKeepOriginal,
+                         options: [.init(value: true, title: "Join both"), .init(value: false, title: "Reflection only")])
+        Button("Mirror") { model.applyMirror() }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("mirror.apply")
+            .disabled(model.modifyBody == nil)
+    }
+
+    private static func isPicked(_ plane: MirrorPlane) -> Bool {
+        if case .picked = plane { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var patternInspector: some View {
+        toolHeader("Pattern")
+        SegmentedButtons(selection: $model.patternKind,
+                         options: [.init(value: .linear, title: "Linear"), .init(value: .circular, title: "Circular")])
+        SegmentedButtons(selection: $model.patternAxis,
+                         options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z")])
+        Stepper("\(model.patternCount) copies", value: $model.patternCount, in: 2...50).font(.caption)
+        if model.patternKind == .linear {
+            NumericField(title: "Spacing", value: $model.patternSpacing)
+        } else {
+            NumericField(title: "Angle", value: $model.patternAngle, unit: "°")
+            Text("About the world axis through the origin.").font(.caption2).foregroundStyle(.secondary).panelText()
+        }
+        if model.hasPatternSession {
+            Text("Applied -- change any setting and it follows.").font(.caption2).foregroundStyle(.secondary).panelText()
+        } else {
+            Button("Pattern") { model.applyPattern() }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("pattern.apply")
+                .disabled(model.modifyBody == nil)
+        }
+    }
+
+    @ViewBuilder
+    private var shellInspector: some View {
+        toolHeader("Shell")
+        Text(model.selection.faces.isEmpty ? "Tap the faces to leave open." : "\(model.selection.faces.count) open face(s). Walls grow inward.")
+            .font(.caption).foregroundStyle(.secondary).panelText()
+        NumericField(title: "Thickness", value: $model.shellThickness) {
+            if model.hasShellSession { model.applyShell() }
+        }
+        if !model.hasShellSession {
+            Button("Shell") { model.applyShell() }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("shell.apply")
+                .disabled(model.selection.faces.isEmpty)
+        }
+        Text("⚠ Shell before filleting: OCCT can't hollow a filleted body.").font(.caption2).foregroundStyle(.orange).panelText()
+    }
+
+    @ViewBuilder
+    private var offsetFaceInspector: some View {
+        toolHeader("Offset Face")
+        if model.offsetFaceTarget != nil {
+            NumericField(title: "Distance", value: Binding(get: { model.offsetFaceDistance },
+                                                          set: { model.setDragHandleValue(.offsetFace, $0) }))
+            Text("Flat or curved: out adds material, in removes it.").font(.caption).foregroundStyle(.secondary).panelText()
+        } else {
+            Text("Tap a face.").font(.caption).foregroundStyle(.secondary).panelText()
         }
     }
 

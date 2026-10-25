@@ -90,6 +90,9 @@ extension Document {
         roots.append(newHead)
         let base = chain(endingAt: newHead).first ?? newHead
         bodyInfo[base] = BodyInfo(name: name ?? nextBodyName())
+        // The copy goes in the original's folder (U11).
+        let originalBase = chain(endingAt: head).first ?? head
+        if let folder = bodyFolder[originalBase] { bodyFolder[base] = folder }
         return newHead
     }
 }
