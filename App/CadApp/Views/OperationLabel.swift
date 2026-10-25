@@ -18,8 +18,9 @@ enum OperationLabel {
             return "Fillet r=\(radius)"
         case .chamfer(_, let distance, _):
             return "Chamfer d=\(distance)"
-        case .transform:
-            return "Transform"
+        case .transform(_, let matrix):
+            // A Move may turn the body too since U8.
+            return matrix.pureTranslation != nil ? "Move" : matrix.isRigid ? "Move and turn" : "Transform"
         case .pushPull(_, _, _, let distance):
             return distance >= 0 ? "Push face \(distance)" : "Pull face \(-distance)"
         }

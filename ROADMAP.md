@@ -2061,35 +2061,73 @@ of recomputed on every view update.
 - [ ] A step whose edit makes a later one fail shows the failure on that
   later step (as before), with no undo prompt.
 
-## UI doc remainder — Phases U8–U11 — STATUS: planned (2026-10-25)
+## UI doc remainder — Phases U8–U11 — STATUS: in progress (2026-10-25)
 
 What's still missing from the UI design doc after U1–U7, measured against its
 SS12 must-have checklist and the rest of the doc. Same rules as U1–U7: pure
 logic in `CadKernel` with tests, UI tests where gestures allow, each phase
 committed on its own. Ordered by value for Adam's daily use; U8 first.
 
-## Phase U8 — Handles for every number, rotate and copy — STATUS: planned
+## Phase U8 — Handles for every number, rotate and copy — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
 
 Finishes doc SS7 ("on-canvas handles for every numeric setting, with the
 readout next to the pointer"; gizmo with rotation rings; copy mode).
 
-1. [ ] **Fillet/Chamfer radius handle** (doc SS6: "drag a radius handle or
-   type a value"): a drag glyph on the first selected edge, perpendicular to
-   it, radius live; previews by re-applying from a snapshot like U5.
-2. [ ] **Handles for primitives and planes:** box W/D/H and cylinder r/h
-   arrows while Box/Cylinder is open (and when their History step is open,
-   U7); plane offset arrow for the Plane tool.
-3. [ ] **Rotate** (⚠ doc: prototype the rings first): three rings on the
-   Move gizmo about a **movable centre** (default the body's bounds centre),
-   15° snapping, typed angle in the panel. Kernel: `Matrix4` rotation
-   helpers + a Move step that composes translation and rotation (tests);
-   measurement rebasing extended to rotations.
-4. [ ] **Copy mode** (doc SS7): a toggle in the Move panel -- the move/rotate
-   acts on a copy, added as a new body. Kernel: duplicate a body's chain as a
-   new body (`Document.duplicateBody`), tested.
-5. [ ] **Snapping while dragging handles** (doc SS7): Move snaps to other
-   bodies' vertices, edge midpoints and the grid step, with a dotted guide
-   line to what it snapped to; hold-off by dragging slower (prototype).
+1. [x] **Fillet/Chamfer radius handle:** a glyph on the first selected edge,
+   pointing square to it, away from the body's middle (on the body's top
+   corner when filleting every edge). Dragging it, or typing in its readout
+   or the panel, makes the fillet step live and then updates *that* step --
+   one step per Fillet session; tapping more edges re-rounds the new set,
+   picking another body ends the session. Picking edges first now sets "Tap
+   to select" on its own. A fillet/chamfer step open in History has the
+   same glyph.
+2. [x] **Handles for primitives and planes:** the Box/Cylinder tool shows its
+   body before Add -- a live preview in the document, kept out of the undo
+   history (`reevaluate` commits around it, autosave skips it) -- with W/D/H
+   or radius/height arrows; Add keeps it, Cancel (or ending the tool any
+   other way, or undo) drops it. A box/cylinder step open in History gets
+   the same arrows, placed where the body is now (after any Move). The Plane
+   tool draws its plane-to-be with an offset arrow. One generic
+   `DragHandleKind`/`DragHandleGeometry`, several glyphs at once.
+3. [x] **Rotate:** three rings on the Move gizmo about a **movable pivot**
+   (default the body's middle; "Pick Pivot" then tap a face or edge;
+   "Centre Pivot"), each with a knob to drag round it, 15° steps. Typed
+   angles in the panel (Rotate X/Y/Z, applied X then Y then Z about the
+   world axes). Kernel: `Matrix4` products, rotations, rigid inverse, Euler
+   angles, `Matrix4.move(pivot:offset:rotation:)`; `Document.setMove` --
+   the trailing Move is one rigid matrix, updated in place, rebasing the
+   measurements and face sketches recorded on that node; `MeasurementResolver`
+   composes matrices, so a measurement follows a turned body, normals
+   included. The pivot is UI state only (in the body's own coordinates): the
+   document stores just the matrix, and X/Y/Z reads "how far the pivot
+   travelled". History shows "Move" or "Move and turn", with X/Y/Z and
+   angles editable there too.
+4. [x] **Copy mode:** Move / Copy in the Move panel -- the first move or turn
+   duplicates the body (`Document.duplicateBody`: its whole tree with fresh
+   ids, the sketches it builds from copied and re-seated on the copy) and
+   moves the copy, which becomes the selection; further moves in the session
+   move the same copy, "New Copy" starts another.
+5. [x] **Snapping while dragging Move arrows:** the body's near side, middle
+   or far side lines up with other bodies' vertices and edge midpoints (and
+   the origin) within 10pt on screen, with a dotted magenta guide line to
+   what it snapped to; else its near side snaps to 10 mm grid steps.
+   ⚠ Hold-off prototype: dragging slower than 40 pt/s turns snapping (and
+   the rings' 15° steps) off. The snap rule is `CadKernel.MoveSnap` (6 tests).
+
+**Found while testing:** on the phone the rings are larger than the screen
+close up, so two of the three knobs sat off-screen; each knob now takes
+whichever side of its ring is in view.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device -- especially the hold-off speed (40 pt/s
+  is a guess) and the ring knobs' feel.
+- [ ] The pivot can't be dragged on the canvas, only picked or typed.
+- [ ] Only Move arrows snap; extrude/push-pull/size glyphs don't.
+- [ ] A fillet glyph with every edge selected sits on the bounding box's
+  corner, which after a turn isn't on the body.
+- [ ] Editing a Move step's X/Y/Z or angles from History doesn't rebase
+  measurements picked on it (the Move tool's edits do).
 
 ## Phase U9 — More sketch tools — STATUS: planned
 

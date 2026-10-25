@@ -99,10 +99,15 @@ struct ToolPanelContent: View {
                 options: [.init(value: .union, title: "Union"), .init(value: .subtract, title: "Subtract"),
                           .init(value: .intersect, title: "Intersect")])
         case .transform(let node, let matrix):
-            if let t = matrix.pureTranslation {
-                stepField("X", t.x) { model.updateStep(.transform(node: node, matrix: .translation(dx: $0, dy: t.y, dz: t.z))) }
-                stepField("Y", t.y) { model.updateStep(.transform(node: node, matrix: .translation(dx: t.x, dy: $0, dz: t.z))) }
-                stepField("Z", t.z) { model.updateStep(.transform(node: node, matrix: .translation(dx: t.x, dy: t.y, dz: $0))) }
+            // A Move: its translation and its turn about the origin (U8).
+            if matrix.isRigid {
+                let t = matrix.translationPart, e = matrix.eulerDegrees
+                stepField("X", t.x) { model.updateStep(Self.moved(node, matrix, Vector3(x: $0, y: t.y, z: t.z))) }
+                stepField("Y", t.y) { model.updateStep(Self.moved(node, matrix, Vector3(x: t.x, y: $0, z: t.z))) }
+                stepField("Z", t.z) { model.updateStep(Self.moved(node, matrix, Vector3(x: t.x, y: t.y, z: $0))) }
+                stepField("Rotate X", e.x, unit: "°") { model.updateStep(Self.turned(node, matrix, Vector3(x: $0, y: e.y, z: e.z))) }
+                stepField("Rotate Y", e.y, unit: "°") { model.updateStep(Self.turned(node, matrix, Vector3(x: e.x, y: $0, z: e.z))) }
+                stepField("Rotate Z", e.z, unit: "°") { model.updateStep(Self.turned(node, matrix, Vector3(x: e.x, y: e.y, z: $0))) }
             }
         case .pushPull(let node, let point, let normal, let distance):
             stepField("Distance", distance) { model.updateStep(.pushPull(node: node, point: point, normal: normal, distance: $0)) }
@@ -111,6 +116,17 @@ struct ToolPanelContent: View {
             EmptyView()
         }
         Text("Later steps rebuild from this one.").font(.caption2).foregroundStyle(.secondary).panelText()
+    }
+
+    /// A Move step with its translation replaced, its turn kept.
+    private static func moved(_ node: NodeID, _ matrix: Matrix4, _ t: Vector3) -> CadKernel.Operation {
+        .transform(node: node, matrix: .translation(dx: t.x, dy: t.y, dz: t.z) * matrix.rotationPart)
+    }
+
+    /// A Move step with its turn replaced, its translation kept.
+    private static func turned(_ node: NodeID, _ matrix: Matrix4, _ angles: Vector3) -> CadKernel.Operation {
+        let t = matrix.translationPart
+        return .transform(node: node, matrix: .translation(dx: t.x, dy: t.y, dz: t.z) * .rotation(eulerDegrees: angles))
     }
 
     private func stepField(_ title: String, _ value: Double, unit: String = "mm", set: @escaping (Double) -> Void) -> some View {
@@ -127,7 +143,7 @@ struct ToolPanelContent: View {
         toolHeader("Push/Pull")
         if model.pushPullFace != nil {
             NumericField(title: "Distance", value: Binding(get: { model.pushPullDistance },
-                                                          set: { model.setDragHandleValue($0) }))
+                                                          set: { model.setDragHandleValue(.pushPull, $0) }))
             Text("Drag the arrow: out adds material, in cuts it away.")
                 .font(.caption).foregroundStyle(.secondary).panelText()
         } else {
@@ -145,6 +161,7 @@ struct ToolPanelContent: View {
             .foregroundStyle(.secondary)
             .panelText()
         labeledField("Offset", value: $model.newPlaneOffset)
+        Text("Or drag the arrow.").font(.caption2).foregroundStyle(.secondary).panelText()
         Button("Add Plane") { model.addConstructionPlane() }
             .buttonStyle(.borderedProminent)
     }
@@ -182,14 +199,23 @@ struct ToolPanelContent: View {
         }
     }
 
+    /// Move and rotate (ROADMAP.md Phase 6i, U8): X/Y/Z is how far the pivot
+    /// has travelled, the angles the turn about it; Copy moves a copy instead.
     @ViewBuilder
     private var moveInspector: some View {
         toolHeader("Move")
         if let target = model.moveTargetDescription {
-            Text("\(target) selected. Drag an arrow in the view, or type an exact offset (mm).")
+            SegmentedButtons(selection: $model.moveCopyMode,
+                             options: [.init(value: false, title: "Move"), .init(value: true, title: "Copy")])
+            Text(model.isMovingACopy ? "Moving a copy of \(model.moveCopySourceName ?? "the body")."
+                 : model.moveCopyMode ? "The next move or turn makes a copy of \(target)."
+                 : "\(target): drag an arrow or a ring's knob, or type.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .panelText()
+            if model.isMovingACopy {
+                Button("New Copy") { model.startNewCopy() }.buttonStyle(.bordered)
+            }
             let offset = model.moveOffset
             NumericField(title: "X", value: Binding(get: { offset.x }, set: {
                 model.setMoveOffset(Vector3(x: $0, y: offset.y, z: offset.z)) }))
@@ -197,7 +223,21 @@ struct ToolPanelContent: View {
                 model.setMoveOffset(Vector3(x: offset.x, y: $0, z: offset.z)) }))
             NumericField(title: "Z", value: Binding(get: { offset.z }, set: {
                 model.setMoveOffset(Vector3(x: offset.x, y: offset.y, z: $0)) }))
-            Button("Reset position") { model.setMoveOffset(.zero) }
+            let turn = model.moveRotation
+            NumericField(title: "Rotate X", value: Binding(get: { turn.x }, set: {
+                model.setMoveRotation(Vector3(x: $0, y: turn.y, z: turn.z)) }), unit: "°")
+            NumericField(title: "Rotate Y", value: Binding(get: { turn.y }, set: {
+                model.setMoveRotation(Vector3(x: turn.x, y: $0, z: turn.z)) }), unit: "°")
+            NumericField(title: "Rotate Z", value: Binding(get: { turn.z }, set: {
+                model.setMoveRotation(Vector3(x: turn.x, y: turn.y, z: $0)) }), unit: "°")
+            HStack(spacing: 6) {
+                Button(model.pickingMovePivot ? "Tap a face or edge…" : "Pick Pivot") { model.pickingMovePivot.toggle() }
+                    .accessibilityIdentifier("move.pickPivot")
+                Button("Centre Pivot") { model.resetMovePivot() }
+            }
+            .buttonStyle(.bordered)
+            .font(.caption)
+            Button("Reset position") { model.resetMove() }
                 .buttonStyle(.bordered)
         } else {
             Text("Tap a body to select it.")
@@ -273,21 +313,40 @@ struct ToolPanelContent: View {
         .font(.caption)
     }
 
+    /// A Create tool's title with Cancel, which drops its preview (U8).
+    @ViewBuilder
+    private func previewHeader(_ title: String) -> some View {
+        if isSheet {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Button("Cancel", role: .cancel) { model.endTool() }.font(.caption)
+            }
+        } else {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                Button("Cancel", role: .cancel) { model.endTool() }.font(.caption)
+            }
+        }
+    }
+
     @ViewBuilder
     private var boxInspector: some View {
-        toolHeader("Box")
+        previewHeader("Box")
         labeledField("Width (X)", value: $model.newBoxSize.x)
         labeledField("Depth (Y)", value: $model.newBoxSize.y)
         labeledField("Height (Z)", value: $model.newBoxSize.z)
+        Text("Or drag the arrows on the box.").font(.caption2).foregroundStyle(.secondary).panelText()
         Button("Add Box") { model.addPrimitive(.box) }
             .buttonStyle(.borderedProminent)
     }
 
     @ViewBuilder
     private var cylinderInspector: some View {
-        toolHeader("Cylinder")
+        previewHeader("Cylinder")
         labeledField("Radius", value: $model.newCylinderRadius)
         labeledField("Height", value: $model.newCylinderHeight)
+        Text("Or drag the arrows on the cylinder.").font(.caption2).foregroundStyle(.secondary).panelText()
         Button("Add Cylinder") { model.addPrimitive(.cylinder) }
             .buttonStyle(.borderedProminent)
     }
@@ -468,7 +527,10 @@ struct ToolPanelContent: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
-        labeledField(model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue)
+        labeledField(model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue) {
+            // With a step already made, a typed value changes it (U8).
+            if model.hasFilletSession { model.applyFilletOrChamfer() }
+        }
 
         SegmentedButtons(
             selection: $model.edgeSelectionMode,
@@ -481,8 +543,14 @@ struct ToolPanelContent: View {
                 .foregroundStyle(model.pickedEdgePoints.isEmpty ? .secondary : .primary)
         }
 
-        Button("Apply") { model.applyFilletOrChamfer() }
-            .disabled(model.filletTarget == nil || (model.edgeSelectionMode == .tapToSelect && model.pickedEdgePoints.isEmpty))
+        if model.hasFilletSession {
+            Text("Applied -- drag the arrow or type to change it, tap more edges to add them.")
+                .font(.caption2).foregroundStyle(.secondary).panelText()
+        } else {
+            Text("Drag the arrow, or type and Apply.").font(.caption2).foregroundStyle(.secondary).panelText()
+            Button("Apply") { model.applyFilletOrChamfer() }
+                .disabled(model.filletTarget == nil || (model.edgeSelectionMode == .tapToSelect && model.pickedEdgePoints.isEmpty))
+        }
     }
 
 

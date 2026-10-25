@@ -87,15 +87,15 @@ public enum MeasurementResolver {
             .min { $0.uuid.uuidString < $1.uuid.uuidString }
     }
 
-    /// Total translation applied between `node` and its head.
-    static func offset(of node: NodeID, in document: Document) -> Vector3 {
-        var total = Vector3.zero
+    /// Every Move applied between `node` and its head, composed (ROADMAP.md
+    /// Phase U8: a Move can rotate, so this is a matrix, not a summed offset).
+    public static func placement(of node: NodeID, in document: Document) -> Matrix4 {
+        var total = Matrix4.identity
         var current = node
         var seen: Set<NodeID> = [node]
         while let next = successor(of: current, in: document), seen.insert(next).inserted {
-            if case .transform(_, let matrix) = document.nodes[next]?.operation,
-               let t = matrix.pureTranslation {
-                total = Vector3(x: total.x + t.x, y: total.y + t.y, z: total.z + t.z)
+            if case .transform(_, let matrix) = document.nodes[next]?.operation, matrix.isRigid {
+                total = matrix * total
             }
             current = next
         }
@@ -104,8 +104,12 @@ public enum MeasurementResolver {
 
     /// The reference's spot in world space, following any moves of its body.
     public static func worldPoint(_ ref: MeasureRef, in document: Document) -> Point3 {
-        let o = offset(of: ref.node, in: document)
-        return Point3(x: ref.point.x + o.x, y: ref.point.y + o.y, z: ref.point.z + o.z)
+        placement(of: ref.node, in: document).apply(ref.point)
+    }
+
+    /// The reference's face normal in world space, turned with its body.
+    static func worldNormal(_ ref: MeasureRef, in document: Document) -> Vector3? {
+        ref.normal.map { placement(of: ref.node, in: document).applyDirection($0) }
     }
 
     public static func resolve(_ m: ModelMeasurement, in document: Document) -> ResolvedMeasurement? {
@@ -116,13 +120,15 @@ public enum MeasurementResolver {
         // Two faces count only if parallel; otherwise fall back to the plain
         // distance between the picked points.
         var axis: Vector3?
-        if let na = m.a.normal?.normalized, m.a.kind == .face {
-            if m.b.kind == .face, let nb = m.b.normal?.normalized {
+        let normalA = worldNormal(m.a, in: document)?.normalized
+        let normalB = worldNormal(m.b, in: document)?.normalized
+        if let na = normalA, m.a.kind == .face {
+            if m.b.kind == .face, let nb = normalB {
                 axis = abs(na.dot(nb)) > 0.999 ? na : nil
             } else {
                 axis = na
             }
-        } else if m.b.kind == .face, let nb = m.b.normal?.normalized {
+        } else if m.b.kind == .face, let nb = normalB {
             axis = nb
         }
 
@@ -153,5 +159,25 @@ public enum MeasurementResolver {
         let change = newValue - resolved.value
         let u = resolved.direction
         return (resolved.bodyB, Vector3(x: u.x * change, y: u.y * change, z: u.z * change))
+    }
+}
+
+extension Document {
+    /// A Move on `node` changed in place from `old` to `new`: references
+    /// recorded in that node's own (moved) coordinates move with it, or the
+    /// measurement would keep pointing where the body used to be.
+    public mutating func rebaseMeasurements(onNode node: NodeID, from old: Matrix4, to new: Matrix4) {
+        guard let inverse = old.rigidInverse, !old.isClose(to: new) else { return }
+        let delta = new * inverse
+        func shifted(_ ref: MeasureRef) -> MeasureRef {
+            guard ref.node == node else { return ref }
+            var r = ref
+            r.point = delta.apply(ref.point)
+            r.normal = ref.normal.map { delta.applyDirection($0) }
+            return r
+        }
+        for (id, m) in measurements {
+            measurements[id] = ModelMeasurement(id: m.id, a: shifted(m.a), b: shifted(m.b))
+        }
     }
 }

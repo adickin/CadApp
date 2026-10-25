@@ -73,9 +73,14 @@ struct MetalView: UIViewRepresentable {
     /// orbiting). `radius` is the finger-sized hit distance in mm.
     var selectionHitTest: ((Point2, Double) -> Bool)?
     var onLabelsProjected: (([Renderer.ProjectedLabel]) -> Void)?
-    /// The selected extrusion's drag arrow (ROADMAP.md Phase 6e).
-    var dragHandle: AppModel.DragHandleGeometry?
-    var onHandleProjected: ((Renderer.ProjectedHandle?) -> Void)?
+    /// The drag glyphs (ROADMAP.md Phase 6e, U5, U8).
+    var dragHandles: [AppModel.DragHandleGeometry] = []
+    var onHandlesProjected: (([Renderer.ProjectedHandle]) -> Void)?
+    /// The Move gizmo's rotation rings (ROADMAP.md Phase U8) and the lines
+    /// drawn over the model with them (rings, pivot, snap guides).
+    var rotateRings: [AppModel.RotateRingGeometry] = []
+    var onRingsProjected: (([Renderer.ProjectedRing]) -> Void)?
+    var gizmoLines: [AppModel.GizmoLine] = []
     var measurementLines: [AppModel.MeasureLine] = []
     var measureLabels: [AppModel.MeasureLabelGeometry] = []
     var onMeasureLabelsProjected: (([Renderer.ProjectedMeasureLabel]) -> Void)?
@@ -230,8 +235,11 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.selectionHitTest = selectionHitTest
         context.coordinator.renderer?.sketchDimensionLabels = sketchDimensionLabels
         context.coordinator.renderer?.onLabelsProjected = onLabelsProjected
-        context.coordinator.renderer?.dragHandle = dragHandle
-        context.coordinator.renderer?.onHandleProjected = onHandleProjected
+        context.coordinator.renderer?.dragHandles = dragHandles
+        context.coordinator.renderer?.onHandlesProjected = onHandlesProjected
+        context.coordinator.renderer?.rotateRings = rotateRings
+        context.coordinator.renderer?.onRingsProjected = onRingsProjected
+        context.coordinator.renderer?.update(gizmoLines: gizmoLines)
         context.coordinator.renderer?.update(measurementLines: measurementLines)
         context.coordinator.renderer?.measureLabels = measureLabels
         context.coordinator.renderer?.onMeasureLabelsProjected = onMeasureLabelsProjected

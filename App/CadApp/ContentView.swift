@@ -9,8 +9,9 @@ import CadKernel
 struct ContentView: View {
     @StateObject private var model = AppModel()
     @StateObject private var labelOverlay = SketchLabelOverlay()
-    @StateObject private var handleOverlay = ExtrudeHandleOverlay()
+    @StateObject private var handleOverlay = DragHandleOverlay()
     @StateObject private var moveOverlay = MoveHandleOverlay()
+    @StateObject private var ringOverlay = RotateRingOverlay()
     @StateObject private var measureOverlay = MeasureLabelOverlay()
     @StateObject private var anchorOverlay = SelectionAnchorOverlay()
     @StateObject private var glyphOverlay = GlyphOverlay()
@@ -109,8 +110,11 @@ struct ContentView: View {
             onSketchScaleChanged: { model.sketchPlaneUnitsPerPoint = $0 },
             selectionHitTest: { model.isPointOnSketchSelection($0, radius: $1) },
             onLabelsProjected: { labelOverlay.labels = $0 },
-            dragHandle: model.dragHandle,
-            onHandleProjected: { handleOverlay.handle = $0 },
+            dragHandles: model.dragHandles,
+            onHandlesProjected: { handleOverlay.handles = $0 },
+            rotateRings: model.rotateRingGeometries,
+            onRingsProjected: { ringOverlay.rings = $0 },
+            gizmoLines: model.gizmoLines,
             measurementLines: model.measurementLines,
             measureLabels: model.measurementLabels,
             onMeasureLabelsProjected: { measureOverlay.labels = $0 },
@@ -143,7 +147,7 @@ struct ContentView: View {
             }
 
             GlyphLayer(overlay: glyphOverlay, model: model)
-            ExtrudeHandleLayer(overlay: handleOverlay, model: model, unprojector: unprojector)
+            DragHandleLayer(overlay: handleOverlay, model: model, unprojector: unprojector)
                 .environment(\.canvasChromeInsets, EdgeInsets(
                     // Top bar, plus the Smart menu under it with the iPhone sheet.
                     top: panelStyle.resolved == .bottomSheet ? 110 : 60, leading: 130,
@@ -151,6 +155,7 @@ struct ContentView: View {
                     bottom: panelStyle.resolved == .bottomSheet && ToolPanelContent.isShowing(model) ? 170 : 60,
                     trailing: sidebarOpen ? 360 : 80))
             MoveHandleLayer(overlay: moveOverlay, model: model, unprojector: unprojector)
+            RotateRingLayer(overlay: ringOverlay, model: model, unprojector: unprojector)
             MeasureLabelLayer(overlay: measureOverlay, model: model)
         }
         // ROADMAP.md Phase 5i -- **must stay below `.overlay`**, not

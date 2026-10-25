@@ -1,0 +1,139 @@
+import XCTest
+
+/// ROADMAP.md Phase U8: handles for every number, rotate and copy.
+final class HandlesUITests: XCTestCase {
+    /// Types a value on the numpad that's open.
+    @MainActor
+    private func type(_ keys: [String], in app: XCUIApplication) {
+        for key in keys { app.buttons["key.\(key)"].tap() }
+        app.buttons["numpad.set"].tap(); sleep(2)
+    }
+
+    /// The Box tool shows the box before Add, with an arrow per size; the
+    /// arrow's readout sets that size, and Add keeps it.
+    @MainActor
+    func testBoxToolArrowsSizeThePreview() throws {
+        let app = XCUIApplication.launchFresh()
+        app.useTool("box", in: "create")
+        for id in ["boxArrow.x", "boxArrow.y", "boxArrow.z"] {
+            XCTAssertTrue(app.descendants(matching: .any)[id].exists, "\(id) on the preview")
+        }
+        app.buttons["boxArrow.z.value"].tap(); sleep(1)
+        type(["3", "5"], in: app)
+        XCTAssertEqual(app.buttons["field.Height (Z)"].value as? String, "35", "the arrow and the field are one value")
+        app.buttons["Add Box"].tap(); sleep(2)
+        app.showSidebar("History")
+        XCTAssertTrue(app.staticTexts["Box 40×30×35"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "Remove step").count, 1)
+    }
+
+    /// Cancel drops the preview: nothing is added, and there's nothing to undo.
+    @MainActor
+    func testCancellingTheBoxToolAddsNothing() throws {
+        let app = XCUIApplication.launchFresh()
+        app.useTool("box", in: "create")
+        XCTAssertTrue(app.descendants(matching: .any)["boxArrow.x"].exists)
+        app.buttons["Cancel"].tap(); sleep(1)
+        XCTAssertFalse(app.descendants(matching: .any)["boxArrow.x"].exists)
+        app.showSidebar("Outliner")
+        XCTAssertFalse(app.buttons["Body 1"].exists)
+        XCTAssertFalse(app.buttons["Undo"].isEnabled)
+    }
+
+    /// A box step open in History has the same arrows, editing the step.
+    @MainActor
+    func testHistoryBoxStepHasArrows() throws {
+        let app = XCUIApplication.launchFresh()
+        app.addBox()
+        app.showSidebar("History")
+        app.buttons["history.step.1"].tap(); sleep(1)
+        XCTAssertTrue(app.descendants(matching: .any)["boxArrow.x"].exists)
+        app.buttons["boxArrow.x.value"].tap(); sleep(1)
+        type(["5", "0"], in: app)
+        XCTAssertTrue(app.staticTexts["Box 50×30×20"].exists)
+    }
+
+    /// Fillet with no edges picked: the radius glyph sits on a corner, and
+    /// dragging it fillets every edge -- one step, updated by later drags.
+    @MainActor
+    func testFilletRadiusGlyph() throws {
+        let app = XCUIApplication.launchFresh()
+        app.addBox()
+        app.useTool("fillet", in: "modify")
+        let arrow = app.descendants(matching: .any)["filletArrow"]
+        XCTAssertTrue(arrow.exists)
+        app.buttons["filletArrow.value"].tap(); sleep(1)
+        type(["2"], in: app)
+        app.showSidebar("History")
+        XCTAssertTrue(app.staticTexts["Fillet r=2.0"].exists)
+        app.buttons["filletArrow.value"].tap(); sleep(1)
+        type(["4"], in: app)
+        XCTAssertTrue(app.staticTexts["Fillet r=4.0"].exists, "the same step, changed")
+        XCTAssertEqual(app.buttons.matching(identifier: "Remove step").count, 2)
+    }
+
+    /// The Plane tool's offset arrow, then Add.
+    @MainActor
+    func testPlaneOffsetArrow() throws {
+        let app = XCUIApplication.launchFresh()
+        app.useTool("plane", in: "create")
+        XCTAssertTrue(app.descendants(matching: .any)["planeArrow"].exists)
+        app.buttons["planeArrow.value"].tap(); sleep(1)
+        type(["2", "5"], in: app)
+        XCTAssertEqual(app.buttons["field.Offset"].value as? String, "25")
+        app.buttons["Add Plane"].tap(); sleep(1)
+        app.showSidebar("Outliner")
+        XCTAssertTrue(app.buttons["plane.Plane 1"].exists)
+    }
+
+    /// Typing an angle turns the body about its middle: rings with knobs
+    /// on the gizmo, and the Move step reads as a turn.
+    @MainActor
+    func testRotateByTypedAngle() throws {
+        let app = XCUIApplication.launchFresh()
+        app.addBox() // selected: Move starts
+        for id in ["rotateKnob.x", "rotateKnob.y", "rotateKnob.z"] {
+            XCTAssertTrue(app.descendants(matching: .any)[id].exists, "\(id) on the gizmo")
+        }
+        app.buttons["field.Rotate Z"].tap(); sleep(1)
+        type(["4", "5"], in: app)
+        XCTAssertEqual(app.buttons["field.Rotate Z"].value as? String, "45")
+        XCTAssertEqual(app.buttons["field.X"].value as? String, "0", "turned about its own middle, which stays put")
+        app.showSidebar("History")
+        XCTAssertTrue(app.staticTexts["Move and turn"].exists)
+    }
+
+    /// Dragging a ring's knob turns the body in 15 degree steps.
+    @MainActor
+    func testDraggingARingKnob() throws {
+        let app = XCUIApplication.launchFresh()
+        app.addBox()
+        let knob = app.descendants(matching: .any)["rotateKnob.z"]
+        XCTAssertTrue(knob.exists)
+        let start = knob.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 60, dy: 60)), withVelocity: .fast,
+                    thenHoldForDuration: 0.1); sleep(2)
+        let angle = Double(app.buttons["field.Rotate Z"].value as? String ?? "0") ?? 0
+        XCTAssertNotEqual(angle, 0, "the knob turned the body")
+        XCTAssertEqual(angle.truncatingRemainder(dividingBy: 15), 0, accuracy: 1e-9, "in 15 degree steps")
+    }
+
+    /// Copy mode: the move makes Body 2 and moves it; Body 1 stays.
+    @MainActor
+    func testCopyMode() throws {
+        let app = XCUIApplication.launchFresh()
+        app.addBox()
+        app.buttons["Copy"].tap(); sleep(1)
+        app.buttons["field.X"].tap(); sleep(1)
+        type(["6", "0"], in: app)
+        XCTAssertTrue(app.staticTexts["Moving a copy of Body 1."].exists)
+        app.showSidebar("Outliner")
+        XCTAssertTrue(app.buttons["Body 1"].exists)
+        XCTAssertTrue(app.buttons["Body 2"].exists)
+        XCTAssertTrue(app.buttons["Body 2"].isSelected, "the copy is what's selected and moving")
+        // A second move in the session moves the same copy.
+        app.buttons["field.Y"].tap(); sleep(1)
+        type(["1", "0"], in: app)
+        XCTAssertFalse(app.buttons["Body 3"].exists)
+    }
+}

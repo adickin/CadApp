@@ -257,6 +257,21 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
         return out;
     }
 
+    // The Move gizmo and snap guides (ROADMAP.md Phase U8), drawn over the
+    // model: `in.edgeId` 1/2/3 = the X/Y/Z rotation ring (the axis colours),
+    // 4 = a dotted snap guide (bright magenta), 5 = the pivot (white).
+    if (uniforms.lineKind == 9) {
+        EdgeFragmentOut out;
+        float3 color = in.edgeId == 1 ? float3(0.95, 0.3, 0.3)
+                     : in.edgeId == 2 ? float3(0.3, 0.85, 0.4)
+                     : in.edgeId == 3 ? float3(0.35, 0.55, 1.0)
+                     : in.edgeId == 4 ? float3(1.0, 0.35, 0.9)
+                                      : float3(1.0, 1.0, 1.0);
+        out.color = float4(color, 1.0);
+        out.id = 0;
+        return out;
+    }
+
     // Snap-candidate highlight while dragging an existing sketch point
     // (ROADMAP.md Phase 5e) -- bright cyan, distinct from every other kind.
     if (uniforms.lineKind == 4) {

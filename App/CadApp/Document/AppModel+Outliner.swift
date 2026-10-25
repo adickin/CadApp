@@ -105,15 +105,7 @@ extension AppModel {
     /// Adds a plane parallel to the selected flat face or plane (else world
     /// XY), `newPlaneOffset` mm along its normal.
     func addConstructionPlane() {
-        let base: Datum
-        if let face = selectedFace {
-            base = Datum(origin: face.point, normal: face.normal)
-        } else if let id = selection.planes.first, let datum = doc.datums[id] {
-            base = datum
-        } else {
-            base = doc.datums[BuiltInDatum.worldXY] ?? BuiltInDatum.all[BuiltInDatum.worldXY]!
-        }
-        let id = doc.addPlane(base.offsetAlongNormal(by: newPlaneOffset))
+        let id = doc.addPlane(planeToolBase.offsetAlongNormal(by: newPlaneOffset))
         selection.set([.plane(id)])
         interaction.send(.endTool)
         reevaluate()
@@ -143,8 +135,10 @@ extension AppModel {
     static let planeDisplayHalfSize: Double = 30
 
     /// Each user plane as a closed world-space square, for the renderer.
-    var constructionPlaneOutlines: [(id: DatumID, outline: [SIMD3<Float>], selected: Bool)] {
-        doc.userPlanes.compactMap { id in
+    var constructionPlaneOutlines: [(id: DatumID?, outline: [SIMD3<Float>], selected: Bool)] {
+        // The Plane tool's plane-to-be (U8), drawn as selected.
+        let preview = planePreviewOutline.map { [(id: DatumID?.none, outline: $0, selected: true)] } ?? []
+        return preview + doc.userPlanes.compactMap { id in
             guard let datum = doc.datums[id] else { return nil }
             let h = Self.planeDisplayHalfSize
             let corners = [Point2(x: -h, y: -h), Point2(x: h, y: -h), Point2(x: h, y: h), Point2(x: -h, y: h), Point2(x: -h, y: -h)]

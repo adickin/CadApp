@@ -123,6 +123,8 @@ extension AppModel {
             if measureToolActive { measureSelectionIfComplete() }
         case .fillet, .chamfer:
             filletChamferKind = tool == .fillet ? .fillet : .chamfer
+            // Edges already picked are what it rounds (U8); none, every edge.
+            edgeSelectionMode = selection.edges.isEmpty ? .all : .tapToSelect
             interaction.send(.invoke(tool))
         default:
             interaction.send(.invoke(tool))
@@ -234,6 +236,8 @@ extension AppModel {
 
     private func selectFromTap(_ item: SelectionItem) {
         switch activeTool {
+        case .move? where pickingMovePivot:
+            pickMovePivot(item)
         case .move? where autoStartedTool != .move:
             // Move acts on whole bodies.
             if let body = item.body { selection.set([.body(body)]) }
@@ -411,6 +415,11 @@ extension AppModel {
         interaction.send(.selectionChanged(isEmpty: selection.isEmpty))
         autoStartDefaultTool()
         endPushPullSessionIfNeeded()
+        if activeTool == .fillet || activeTool == .chamfer {
+            if !selection.edges.isEmpty { edgeSelectionMode = .tapToSelect }
+            refreshFilletSession()
+        }
+        endMoveCopySessionIfNeeded()
         refreshSelectionHighlight()
         if selection.hasSketchItems || old.hasSketchItems {
             refreshSketchSelectionOutlines()
@@ -471,7 +480,7 @@ extension AppModel {
             guard !points.isEmpty else { return nil }
             return points.reduce(SIMD3<Float>.zero, +) / Float(points.count)
         }
-        if let handle = dragHandle, selection.isEmpty { return handle.anchor }
+        if let handle = dragHandles.first, selection.isEmpty { return handle.anchor }
         guard let item = selection.items.last else { return nil }
         switch item {
         case .face(_, let p, _), .edge(_, let p): return f(p)

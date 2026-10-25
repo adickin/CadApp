@@ -156,7 +156,9 @@ final class AppModel: ObservableObject {
     @Published var selection = Selection() {
         didSet { if selection != oldValue { selectionDidChange(from: oldValue) } }
     }
-    @Published var interaction = InteractionMachine()
+    @Published var interaction = InteractionMachine() {
+        didSet { if interaction != oldValue { interactionDidChange(from: oldValue) } }
+    }
     /// Input preset (UI design doc SS2; ROADMAP.md deviation 1), persisted.
     @Published var inputPresetSetting: InputPresetSetting = AppModel.storedPresetSetting {
         didSet { UserDefaults.standard.set(inputPresetSetting.rawValue, forKey: "inputPreset") }
@@ -185,6 +187,31 @@ final class AppModel: ObservableObject {
     /// The modal tool that started by itself for the selection (U3), if the
     /// active tool is one -- see `autoStartDefaultTool`.
     var autoStartedTool: ToolID?
+    // Phase U8 sessions -- see AppModel+Handles.swift and AppModel+Move.swift.
+
+    /// The Box/Cylinder tool's live body: in `doc` but not in the undo history
+    /// -- Add commits it, ending the tool any other way drops it.
+    var primitivePreviewNode: NodeID?
+    /// The fillet/chamfer step this Fillet session made (by a radius drag or
+    /// Apply), updated in place while the tool stays open on that body.
+    var filletSessionNode: NodeID?
+    /// Each body's Move pivot (keyed by base), in the body's own unmoved
+    /// coordinates, so it travels with the body.
+    var movePivots: [NodeID: Point3] = [:]
+    /// Move acts on a copy (U8 Copy mode).
+    @Published var moveCopyMode = false {
+        didSet { if !moveCopyMode { moveCopySession = nil } }
+    }
+    /// The body this Copy-mode session copied and the copy (both bases), once
+    /// it has: further moves in the session move that copy, not another.
+    var moveCopySession: (source: NodeID, copy: NodeID)?
+    /// The next face or edge tapped sets the Move pivot instead of selecting.
+    @Published var pickingMovePivot = false
+    /// What a handle drag has snapped to, drawn dotted (U8).
+    @Published var snapGuideLines: [[SIMD3<Float>]] = []
+    /// A Move arrow or ring drag in flight.
+    var moveDrag: MoveDragState?
+
     /// The body a datum-plane sketch's Join/Cut acts on: whatever body was
     /// selected when the sketch opened (the sketch itself clears the selection).
     var sketchTargetBody: NodeID?
@@ -218,9 +245,15 @@ final class AppModel: ObservableObject {
 
     // MARK: - Phase 5: add body / boolean / fillet-chamfer UI state
 
-    @Published var newBoxSize = Vector3(x: 40, y: 30, z: 20)
-    @Published var newCylinderRadius: Double = 5
-    @Published var newCylinderHeight: Double = 20
+    @Published var newBoxSize = Vector3(x: 40, y: 30, z: 20) {
+        didSet { if newBoxSize != oldValue { updatePrimitivePreview() } }
+    }
+    @Published var newCylinderRadius: Double = 5 {
+        didSet { if newCylinderRadius != oldValue { updatePrimitivePreview() } }
+    }
+    @Published var newCylinderHeight: Double = 20 {
+        didSet { if newCylinderHeight != oldValue { updatePrimitivePreview() } }
+    }
 
     @Published var sketchOpMode: SketchOpMode = .extrude
 
@@ -393,10 +426,10 @@ final class AppModel: ObservableObject {
     }
     private(set) var bodyRanges: [BodyRange] = []
     private let evaluator = Evaluator()
-    private let history: DocumentHistory
+    let history: DocumentHistory
 
-    private var activeSketch: Sketch?
-    private var solvedSketch: SolvedSketch?
+    private(set) var activeSketch: Sketch?
+    private(set) var solvedSketch: SolvedSketch?
     /// Where a draw stroke begins *after* snapping to an existing point.
     private var strokeStart: Point2?
     /// Where the finger actually went down -- tap-vs-drag is judged against
@@ -607,7 +640,15 @@ final class AppModel: ObservableObject {
     /// entry -- cad-app-design.md SS10's drag-coalescing is about
     /// gesture-driven params, handled separately.
     func reevaluate() {
-        history.commit(doc)
+        // A live Box/Cylinder preview rides along in `doc` but stays out of
+        // the history until the tool commits it.
+        if let preview = primitivePreviewNode {
+            var committed = doc
+            committed.deleteBody(head: preview)
+            history.commit(committed)
+        } else {
+            history.commit(doc)
+        }
         canUndo = history.canUndo
         canRedo = history.canRedo
         evaluateAndAutosave()
@@ -640,6 +681,12 @@ final class AppModel: ObservableObject {
 
     private func syncFromHistory() {
         doc = history.current
+        // Undo/redo replaces the document the preview lived in.
+        if primitivePreviewNode != nil {
+            primitivePreviewNode = nil
+            if activeTool == .box || activeTool == .cylinder { interaction.send(.endTool) }
+        }
+        if let node = filletSessionNode, doc.nodes[node] == nil { filletSessionNode = nil }
         if let id = editingStepID, doc.nodes[id] == nil { editingStepID = nil }
         if let selectedExtrudeID, doc.nodes[selectedExtrudeID] == nil { selectExtrude(nil) }
         reconcileOpenSketchWithHistory()
@@ -689,9 +736,10 @@ final class AppModel: ObservableObject {
     /// deleting the last body, while a tessellation was in flight).
     private var displayGeneration = 0
 
-    private func evaluateAndAutosave() {
+    func evaluateAndAutosave() {
         displayGeneration &+= 1
-        Self.autosave(doc)
+        // An uncommitted Box/Cylinder preview isn't part of the document yet.
+        Self.autosave(primitivePreviewNode == nil ? doc : history.current)
 
         // Every visible body is drawn; a hidden one is still evaluated if a
         // visible one depends on it (the evaluator walks dependencies), but
@@ -877,14 +925,16 @@ final class AppModel: ObservableObject {
 
     /// Adds a fresh box/cylinder as a body of its own.
     func addPrimitive(_ kind: PrimitiveKind) {
-        let operation: CadKernel.Operation
-        switch kind {
-        case .box:
-            operation = .box(origin: .zero, size: newBoxSize, datum: BuiltInDatum.worldXY)
-        case .cylinder:
-            operation = .cylinder(base: .zero, axis: Vector3(x: 0, y: 0, z: 1), radius: newCylinderRadius, height: newCylinderHeight)
+        // The tool's live preview becomes the body; without one (the tool
+        // never opened), a fresh one is made.
+        let id: NodeID
+        if let preview = primitivePreviewNode, doc.nodes[preview] != nil {
+            doc.replaceOperation(of: preview, with: primitiveOperation(kind))
+            id = preview
+        } else {
+            id = doc.addBody(primitiveOperation(kind))
         }
-        let id = doc.addBody(operation)
+        primitivePreviewNode = nil
         // End Box/Cylinder first: the new body is then selected with nothing
         // running, and its default (Move) starts (U3).
         interaction.send(.endTool)
@@ -950,32 +1000,22 @@ final class AppModel: ObservableObject {
     /// (selected whole, or through its edges).
     var filletTarget: BodySummary? { activeBody }
 
-    /// Appends a fillet/chamfer to the target body, over all its edges or the
-    /// edges tapped in `.tapToSelect` mode (`handlePick`/`pickedEdgePoints`).
+    /// Applies the Fillet tool's radius to the target body, over all its
+    /// edges or the selected ones: this session's step updated in place, or
+    /// a new one (ROADMAP.md Phase U8: the radius glyph and the field drive
+    /// the same step).
     func applyFilletOrChamfer() {
-        guard let body = filletTarget else { return }
-
-        let junction: JunctionRef
-        switch edgeSelectionMode {
-        case .all:
-            junction = .selection(node: body.head, filter: .all)
-        case .tapToSelect:
-            guard !pickedEdgePoints.isEmpty else { return }
-            junction = .selection(node: body.head, filter: pickedEdgePoints.count == 1
-                ? .nearPoint(pickedEdgePoints[0], tolerance: 1.0)
-                : .nearPoints(pickedEdgePoints))
+        if let node = filletSessionNode, doc.nodes[node] != nil,
+           let input = FeatureTimeline.primaryInput(of: doc.nodes[node]!.operation),
+           let operation = filletOperation(on: input, value: filletChamferValue) {
+            guard operation != doc.nodes[node]?.operation else { return }
+            doc.replaceOperation(of: node, with: operation)
+            reevaluate()
+            return
         }
-
-        let operation: CadKernel.Operation
-        switch filletChamferKind {
-        case .fillet:
-            operation = .fillet(junction: junction, radius: filletChamferValue)
-        case .chamfer:
-            operation = .chamfer(junction: junction, distance: filletChamferValue, angle: nil)
-        }
-
-        guard doc.appendStep(operation) != nil else { return }
-        selection.set([.body(body.base)])
+        guard let body = filletTarget, let operation = filletOperation(on: body.head, value: filletChamferValue),
+              let id = doc.appendStep(operation) else { return }
+        filletSessionNode = id
         reevaluate()
     }
 
@@ -1430,131 +1470,65 @@ final class AppModel: ObservableObject {
         guard value.isFinite, let m = measurements[id],
               let edit = MeasurementResolver.edit(m, to: value, in: doc),
               let body = bodies.first(where: { $0.head == edit.body }) else { return }
-        let current = offset(of: body)
-        guard applyMoveOffset(Vector3(x: current.x + edit.delta.x, y: current.y + edit.delta.y, z: current.z + edit.delta.z),
-                              to: body) else { return }
+        let move = Matrix4.translation(dx: edit.delta.x, dy: edit.delta.y, dz: edit.delta.z) * doc.trailingMove(of: body.head)
+        guard doc.setMove(move, onBody: body.head) != nil else { return }
         reevaluate()
     }
 
-    // MARK: - Moving a body (ROADMAP.md Phase 6i, any body since U6)
+    // MARK: - Drag glyphs (ROADMAP.md Phase U5, every number since U8)
 
-    private var lastMoveBounds: (min: SIMD3<Float>, max: SIMD3<Float>)?
-
-    /// One drag arrow per world axis (0 = X, 1 = Y, 2 = Z), at the body's
-    /// bounding-box face along that axis.
-    struct MoveHandleGeometry: Equatable, Identifiable {
-        let axis: Int
-        let anchor: SIMD3<Float>
-        let direction: SIMD3<Float>
-        var id: Int { axis }
-    }
-
-    /// The body the Move tool acts on: the one selected whole.
-    private var moveBody: BodySummary? {
-        let chosen = selection.wholeBodies
-        guard chosen.count == 1 else { return nil }
-        return bodies.first { $0.base == chosen[0] }
-    }
-
-    var moveTargetDescription: String? { moveBody?.name }
-
-    /// How far a body has been moved, by its trailing translation step.
-    private func offset(of body: BodySummary) -> Vector3 {
-        if case .transform(_, let matrix)? = doc.nodes[body.head]?.operation, let t = matrix.pureTranslation { return t }
-        return .zero
-    }
-
-    /// How far the selected body has been moved from where it was built.
-    var moveOffset: Vector3 { moveBody.map(offset(of:)) ?? .zero }
-
-    var moveHandleGeometries: [MoveHandleGeometry] {
-        guard moveToolActive, let body = moveBody, let mesh else { return [] }
-        if let range = bodyRanges.first(where: { $0.nodeID == body.head })?.faces {
-            var lo = SIMD3<Float>(repeating: .infinity), hi = SIMD3<Float>(repeating: -.infinity)
-            for v in 0..<mesh.vertexCount where range.contains(Int(mesh.faceIds[v])) {
-                let p = SIMD3<Float>(mesh.vertices[v * 3], mesh.vertices[v * 3 + 1], mesh.vertices[v * 3 + 2])
-                lo = simd_min(lo, p); hi = simd_max(hi, p)
-            }
-            if lo.x <= hi.x { lastMoveBounds = (lo, hi) }
-        }
-        guard let b = lastMoveBounds else { return [] }
-        let centre = (b.min + b.max) / 2, half = (b.max - b.min) / 2
-        return (0..<3).map { axis in
-            var dir = SIMD3<Float>.zero
-            dir[axis] = 1
-            return MoveHandleGeometry(axis: axis, anchor: centre + dir * half[axis], direction: dir)
-        }
-    }
-
-    /// Sets `body`'s absolute displacement. Updating its trailing
-    /// pure-translation step in place (rather than stacking another) keeps
-    /// repeated moves to one node.
-    @discardableResult
-    private func applyMoveOffset(_ offset: Vector3, to body: BodySummary) -> Bool {
-        let matrix = Matrix4.translation(dx: offset.x, dy: offset.y, dz: offset.z)
-        if case .transform(let node, let m)? = doc.nodes[body.head]?.operation, let old = m.pureTranslation {
-            rebaseMeasurements(onNode: body.head, by: Vector3(x: offset.x - old.x, y: offset.y - old.y, z: offset.z - old.z))
-            doc.replaceOperation(of: body.head, with: .transform(node: node, matrix: matrix))
-            return true
-        }
-        return doc.appendStep(.transform(node: body.head, matrix: matrix)) != nil
-    }
-
-    /// A measurement reference is recorded in the coordinates of the node it was
-    /// picked on. Editing that very node's translation in place moves those
-    /// coordinates, so the references move with it -- otherwise the measurement
-    /// would keep pointing at where the body *used* to be.
-    private func rebaseMeasurements(onNode node: NodeID, by delta: Vector3) {
-        guard delta.x != 0 || delta.y != 0 || delta.z != 0 else { return }
-        func shifted(_ ref: MeasureRef) -> MeasureRef {
-            guard ref.node == node else { return ref }
-            var r = ref
-            r.point = Point3(x: ref.point.x + delta.x, y: ref.point.y + delta.y, z: ref.point.z + delta.z)
-            return r
-        }
-        for (id, m) in measurements {
-            doc.measurements[id] = ModelMeasurement(id: m.id, a: shifted(m.a), b: shifted(m.b))
-        }
-    }
-
-    /// Typed offset -- one undo step.
-    func setMoveOffset(_ offset: Vector3) {
-        guard offset.x.isFinite, offset.y.isFinite, offset.z.isFinite,
-              let body = moveBody, applyMoveOffset(offset, to: body) else { return }
-        reevaluate()
-    }
-
-    func beginMoveDrag() { history.beginCoalescing() }
-
-    func updateMoveDrag(axis: Int, value: Double) {
-        guard let body = moveBody else { return }
-        var offset = offset(of: body)
-        switch axis {
-        case 0: offset.x = value
-        case 1: offset.y = value
-        default: offset.z = value
-        }
-        guard applyMoveOffset(offset, to: body) else { return }
-        history.update(doc)
-        evaluateAndAutosave()
-    }
-
-    func endMoveDrag() {
-        history.endCoalescing()
-        canUndo = history.canUndo
-        canRedo = history.canRedo
-    }
-
-    // MARK: - Drag glyphs (ROADMAP.md Phase U5)
-
-    /// What the drag glyph drives.
-    enum DragHandleKind: Equatable {
+    /// What a drag glyph drives.
+    enum DragHandleKind: Hashable {
         /// The selected extrusion's length (Phase 6e).
         case extrudeEdit
         /// The one selected region of the open sketch, not yet extruded.
         case regionExtrude
         /// The selected flat face, pushed or pulled (Push/Pull tool).
         case pushPull
+        /// A fillet's radius or a chamfer's distance (U8).
+        case filletRadius
+        /// A box's width (0), depth (1) or height (2) -- the Box tool's
+        /// preview, or a box step open in History (U8).
+        case boxSize(axis: Int)
+        case cylinderRadius
+        case cylinderHeight
+        /// The Plane tool's offset (U8).
+        case planeOffset
+
+        /// The accessibility identifier of its arrow (`<id>.value` is its readout).
+        var identifier: String {
+            switch self {
+            case .extrudeEdit: return "extrudeArrow"
+            case .regionExtrude: return "regionArrow"
+            case .pushPull: return "pushPullArrow"
+            case .filletRadius: return "filletArrow"
+            case .boxSize(let axis): return "boxArrow.\(["x", "y", "z"][axis])"
+            case .cylinderRadius: return "cylinderArrow.radius"
+            case .cylinderHeight: return "cylinderArrow.height"
+            case .planeOffset: return "planeArrow"
+            }
+        }
+
+        /// What its readout's numpad is titled.
+        var title: String {
+            switch self {
+            case .extrudeEdit, .regionExtrude, .pushPull: return "Distance"
+            case .filletRadius: return "Radius"
+            case .boxSize(let axis): return ["Width (X)", "Depth (Y)", "Height (Z)"][axis]
+            case .cylinderRadius: return "Radius"
+            case .cylinderHeight: return "Height"
+            case .planeOffset: return "Offset"
+            }
+        }
+
+        /// Whether a drag edits the document (one undo step) rather than a
+        /// tool's own setting or an uncommitted preview.
+        var editsDocument: Bool {
+            switch self {
+            case .planeOffset: return false
+            default: return true
+            }
+        }
     }
 
     /// One glyph on the canvas: dragged along `axis` it sets `value` (mm).
@@ -1570,17 +1544,29 @@ final class AppModel: ObservableObject {
         /// Signed for push/pull and region extrude (out positive), a length
         /// for an extrusion being edited.
         let value: Double
+        /// The smallest value a drag may set, if any (a size can't go negative).
+        var minimum: Double? = nil
     }
 
-    var dragHandle: DragHandleGeometry? {
-        if let face = pushPullFace, activeTool == .pushPull { return pushPullHandle(face) }
-        if activeSketchIsPresent { return regionHandle }
-        guard let e = extrudeHandleGeometry else { return nil }
-        return DragHandleGeometry(kind: .extrudeEdit, anchor: e.anchor, axis: e.axis, symmetric: e.symmetric,
-                                  outline: extrudeEndOutline ?? [], value: extrudeEditDistance)
+    var dragHandles: [DragHandleGeometry] {
+        if let face = pushPullFace, activeTool == .pushPull { return pushPullHandle(face).map { [$0] } ?? [] }
+        if activeSketchIsPresent { return regionHandle.map { [$0] } ?? [] }
+        switch activeTool {
+        case .fillet?, .chamfer?: return filletToolHandle.map { [$0] } ?? []
+        case .box?, .cylinder?: return primitivePreviewHandles
+        case .plane?: return planeOffsetHandle.map { [$0] } ?? []
+        default: break
+        }
+        if let e = extrudeHandleGeometry {
+            return [DragHandleGeometry(kind: .extrudeEdit, anchor: e.anchor, axis: e.axis, symmetric: e.symmetric,
+                                       outline: extrudeEndOutline ?? [], value: extrudeEditDistance)]
+        }
+        return editingStepHandles
     }
 
-    private func f(_ p: Point3) -> SIMD3<Float> { SIMD3<Float>(Float(p.x), Float(p.y), Float(p.z)) }
+    func dragHandle(_ kind: DragHandleKind) -> DragHandleGeometry? {
+        dragHandles.first { $0.kind == kind }
+    }
 
     // Region extrude
 
@@ -1659,17 +1645,18 @@ final class AppModel: ObservableObject {
     /// Starts a glyph drag: the document as it is now is the base every
     /// update re-applies from, so a drag that crosses zero (join turning into
     /// cut, push into pull) is just a different result, not an edit of one.
-    func beginDragHandle() {
-        guard let handle = dragHandle else { return }
+    func beginDragHandle(_ kind: DragHandleKind) {
+        guard dragHandle(kind) != nil else { return }
         dragSnapshot = doc
-        if handle.kind == .regionExtrude { regionDragSketchID = editingSketchID ?? SketchID() }
-        history.beginCoalescing()
+        if kind == .regionExtrude { regionDragSketchID = editingSketchID ?? SketchID() }
+        if kind.editsDocument && primitivePreviewNode == nil { history.beginCoalescing() }
         interaction.send(.beginHandleDrag(.extrude))
     }
 
-    func updateDragHandle(value: Double) {
-        guard let handle = dragHandle, let snapshot = dragSnapshot else { return }
-        switch handle.kind {
+    func updateDragHandle(_ kind: DragHandleKind, value rawValue: Double) {
+        guard let handle = dragHandle(kind), let snapshot = dragSnapshot else { return }
+        let value = handle.minimum.map { max($0, rawValue) } ?? rawValue
+        switch kind {
         case .extrudeEdit:
             let clamped = max(Self.minExtrudeDistance, value)
             guard mutateSelectedExtrude({ d, _ in d = clamped }) else { return }
@@ -1682,28 +1669,37 @@ final class AppModel: ObservableObject {
             doc = snapshot
             if let node = pushPullNode, snapshot.nodes[node] == nil { pushPullNode = nil }
             applyPushPull(value)
+        case .filletRadius:
+            doc = snapshot
+            applyFilletHandle(value)
+        case .boxSize, .cylinderRadius, .cylinderHeight:
+            applySizeHandle(kind, value: value)
+        case .planeOffset:
+            newPlaneOffset = value
+            return
         }
-        history.update(doc)
+        if primitivePreviewNode == nil { history.update(doc) }
         evaluateAndAutosave()
     }
 
-    func endDragHandle() {
+    func endDragHandle(_ kind: DragHandleKind) {
         guard dragSnapshot != nil else { return }
-        let kind = dragHandle?.kind
         dragSnapshot = nil
-        history.endCoalescing()
-        canUndo = history.canUndo
-        canRedo = history.canRedo
+        if kind.editsDocument && primitivePreviewNode == nil {
+            history.endCoalescing()
+            canUndo = history.canUndo
+            canRedo = history.canRedo
+        }
         if interaction.isDraggingHandle { interaction.send(.endHandleDrag) }
         if kind == .regionExtrude { finishRegionDrag() }
     }
 
     /// A typed value for the glyph -- one undo step.
-    func setDragHandleValue(_ value: Double) {
-        guard value.isFinite, dragHandle != nil else { return }
-        beginDragHandle()
-        updateDragHandle(value: value)
-        endDragHandle()
+    func setDragHandleValue(_ kind: DragHandleKind, _ value: Double) {
+        guard value.isFinite, dragHandle(kind) != nil else { return }
+        beginDragHandle(kind)
+        updateDragHandle(kind, value: value)
+        endDragHandle(kind)
     }
 
     private func applyRegionExtrude(_ value: Double) {
@@ -1839,7 +1835,7 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    private static let minExtrudeDistance = 0.1
+    static let minExtrudeDistance = 0.1
 
     /// Typed distance -- one undo step.
     func applyExtrudeDistance(_ distance: Double) {

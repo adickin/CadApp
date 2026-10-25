@@ -5,6 +5,28 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U8: Handles for every number, rotate and copy
+
+### Added
+- Fillet/chamfer radius glyph; one fillet step per session, updated by
+  drags, typing and more edges. Also on a fillet step open in History.
+- Box/Cylinder tools preview the body (outside the undo history) with size
+  arrows; Add keeps it, Cancel drops it. Box/cylinder steps in History get
+  the arrows too. Plane tool: preview outline and offset arrow.
+- Rotate: rings with knobs on the Move gizmo, 15° steps, a pickable pivot,
+  typed Rotate X/Y/Z. `Matrix4` rotation/product/inverse/Euler helpers,
+  `Document.setMove`, rotation-aware measurements.
+- Copy mode in the Move panel (`Document.duplicateBody`).
+- Move arrows snap to other bodies' vertices/midpoints (dotted guide) and
+  10 mm grid steps; slow drags hold snapping off (⚠ prototype). `MoveSnap`.
+
+### Changed
+- Drag glyphs are a list keyed by `DragHandleKind` (several at once).
+- History names Moves "Move" / "Move and turn" (was "Transform").
+
+### Tests
+- Kernel 217 (19 new: `MoveTests`, `MoveSnapTests`). UI: `HandlesUITests` (8).
+
 ## [Unreleased] — Phase U7: History sidebar
 
 ### Added

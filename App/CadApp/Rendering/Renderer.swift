@@ -152,6 +152,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var planeIndexCount = 0
     private var lastPlaneSignature: [Float] = []
 
+    /// The Move gizmo's rings and pivot, and dotted snap guides (ROADMAP.md
+    /// Phase U8), `Uniforms.lineKind == 9`, drawn over everything;
+    /// `EdgeVertex.edgeId` carries the colour tag (`AppModel.GizmoLine`).
+    private var gizmoVertexBuffer: MTLBuffer?
+    private var gizmoIndexBuffer: MTLBuffer?
+    private var gizmoIndexCount = 0
+    private var lastGizmoSignature: [Float] = []
+    private var alwaysDepthState: MTLDepthStencilState!
+
     private var datumVertexBuffer: MTLBuffer?
     private var datumIndexBuffer: MTLBuffer?
     private var datumIndexCount = 0
@@ -226,11 +235,26 @@ final class Renderer: NSObject, MTKViewDelegate {
         let viewSize: CGSize
     }
 
-    /// The drag glyph (ROADMAP.md Phase 6e, generalised in U5); `nil` when
-    /// there's nothing to drag.
-    var dragHandle: AppModel.DragHandleGeometry?
-    var onHandleProjected: ((ProjectedHandle?) -> Void)?
-    private var lastProjectedHandle: ProjectedHandle?
+    /// The drag glyphs (ROADMAP.md Phase 6e, generalised in U5, several at
+    /// once since U8 -- a box's three sizes).
+    var dragHandles: [AppModel.DragHandleGeometry] = []
+    var onHandlesProjected: (([ProjectedHandle]) -> Void)?
+    private var lastProjectedHandles: [ProjectedHandle] = []
+
+    /// A Move rotation ring on screen (ROADMAP.md Phase U8): its centre, where
+    /// its knob sits (the point of the ring widest on screen), and `facing`,
+    /// +1 when its axis points at the viewer -- a turn that looks
+    /// anticlockwise on screen is then positive about the axis.
+    struct ProjectedRing: Equatable, Identifiable {
+        let axis: Int
+        let centre: CGPoint
+        let knob: CGPoint
+        let facing: CGFloat
+        var id: Int { axis }
+    }
+    var rotateRings: [AppModel.RotateRingGeometry] = []
+    var onRingsProjected: (([ProjectedRing]) -> Void)?
+    private var lastProjectedRings: [ProjectedRing] = []
 
     /// The Move tool's three axis arrows (ROADMAP.md Phase 6i), projected the
     /// same way as the extrude arrow.
@@ -367,6 +391,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             fatalError("Renderer: could not create coincident-overlay depth stencil state")
         }
         self.coincidentDepthState = coincidentDepthState
+
+        // Gizmo rings and snap guides read over the model, as a manipulator does.
+        depthDescriptor.depthCompareFunction = .always
+        depthDescriptor.isDepthWriteEnabled = false
+        alwaysDepthState = device.makeDepthStencilState(descriptor: depthDescriptor)
 
         super.init()
     }
@@ -626,6 +655,36 @@ final class Renderer: NSObject, MTKViewDelegate {
         planeIndexBuffer = device.makeBuffer(
             bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
         planeIndexCount = indices.count
+    }
+
+    func update(gizmoLines: [AppModel.GizmoLine]) {
+        let signature = gizmoLines.flatMap { line in line.points.flatMap { [$0.x, $0.y, $0.z] } + [Float(line.tag), -.greatestFiniteMagnitude] }
+        guard signature != lastGizmoSignature else { return }
+        lastGizmoSignature = signature
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        for line in gizmoLines where line.points.count >= 2 {
+            for i in 0..<(line.points.count - 1) {
+                let p0 = line.points[i], p1 = line.points[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: line.tag))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: line.tag))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: line.tag))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: line.tag))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            gizmoVertexBuffer = nil
+            gizmoIndexBuffer = nil
+            gizmoIndexCount = 0
+            return
+        }
+        gizmoVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        gizmoIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        gizmoIndexCount = indices.count
     }
 
     func update(sketchDatum: Datum?) {
@@ -981,6 +1040,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                 indexBuffer: selectedRegionIndexBuffer, indexBufferOffset: 0)
         }
 
+        if let gizmoVertexBuffer, let gizmoIndexBuffer, gizmoIndexCount > 0 {
+            uniforms.lineKind = 9
+            uniforms.lineWidthPx = 2.5 * screenScale
+            encoder.setDepthStencilState(alwaysDepthState)
+            encoder.setRenderPipelineState(overlayPipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(gizmoVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: gizmoIndexCount, indexType: .uint32,
+                indexBuffer: gizmoIndexBuffer, indexBufferOffset: 0)
+        }
+
         encoder.endEncoding()
 
         idTextureReady = false
@@ -1014,15 +1087,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             onLabelsProjected?(projected)
         }
 
-        // Same per-frame projection for the extrude arrow, published only
-        // when it actually moved (a camera that's sitting still shouldn't
+        // Same per-frame projection for the drag glyphs, published only
+        // when they actually moved (a camera that's sitting still shouldn't
         // re-render SwiftUI sixty times a second).
-        if onHandleProjected != nil {
+        if let onHandlesProjected {
             let viewSize = view.bounds.size
-            var projected: ProjectedHandle?
-            if let handle = dragHandle,
-               let a = project(handle.anchor, viewSize: viewSize),
-               let b = project(handle.anchor + handle.axis * 10, viewSize: viewSize) {
+            let projected: [ProjectedHandle] = dragHandles.compactMap { handle in
+                guard let a = project(handle.anchor, viewSize: viewSize),
+                      let b = project(handle.anchor + handle.axis * 10, viewSize: viewSize) else { return nil }
                 let dx = b.x - a.x, dy = b.y - a.y
                 let length = (dx * dx + dy * dy).squareRoot()
                 var clearance: CGFloat = 0
@@ -1030,17 +1102,46 @@ final class Renderer: NSObject, MTKViewDelegate {
                     if let s = project(p, viewSize: viewSize) { clearance = max(clearance, hypot(s.x - a.x, s.y - a.y)) }
                 }
                 clearance = clearance.rounded()
+                let position = CGPoint(x: a.x.rounded(), y: a.y.rounded())
                 // Axis pointing at the camera: no meaningful screen direction,
                 // so fall back to dragging vertically at a fixed rate.
-                projected = length > 1
-                    ? ProjectedHandle(kind: handle.kind, screenPosition: a, screenDirection: CGVector(dx: dx / length, dy: dy / length),
+                return length > 1
+                    ? ProjectedHandle(kind: handle.kind, screenPosition: position,
+                                      screenDirection: CGVector(dx: (dx / length * 100).rounded() / 100, dy: (dy / length * 100).rounded() / 100),
                                       pointsPerMM: length / 10, clearance: clearance, viewSize: viewSize)
-                    : ProjectedHandle(kind: handle.kind, screenPosition: a, screenDirection: CGVector(dx: 0, dy: -1),
+                    : ProjectedHandle(kind: handle.kind, screenPosition: position, screenDirection: CGVector(dx: 0, dy: -1),
                                       pointsPerMM: 2, clearance: clearance, viewSize: viewSize)
             }
-            if projected != lastProjectedHandle {
-                lastProjectedHandle = projected
-                onHandleProjected?(projected)
+            if projected != lastProjectedHandles {
+                lastProjectedHandles = projected
+                onHandlesProjected(projected)
+            }
+        }
+        if let onRingsProjected {
+            let viewSize = view.bounds.size
+            let toEye = camera.eye - camera.target
+            let projected: [ProjectedRing] = rotateRings.compactMap { ring in
+                let viewDir = camera.isOrthographic ? simd_normalize(toEye) : simd_normalize(camera.eye - ring.centre)
+                var u = simd_cross(ring.direction, viewDir)
+                if simd_length(u) < 1e-3 {
+                    u = simd_cross(ring.direction, abs(ring.direction.x) < 0.9 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0))
+                }
+                // The knob goes where the ring is widest on screen -- on
+                // whichever side is inside the view (a big ring close up runs
+                // off it), preferring a different side per axis so the three
+                // don't stack.
+                let inside = CGRect(origin: .zero, size: viewSize).insetBy(dx: 40, dy: 40)
+                let sides: [Float] = ring.axis == 1 ? [-1, 1] : [1, -1]
+                let candidates = sides.compactMap { project(ring.centre + simd_normalize(u) * ring.radius * $0, viewSize: viewSize) }
+                guard let c = project(ring.centre, viewSize: viewSize),
+                      let k = candidates.first(where: { inside.contains($0) }) ?? candidates.first else { return nil }
+                return ProjectedRing(axis: ring.axis, centre: CGPoint(x: c.x.rounded(), y: c.y.rounded()),
+                                     knob: CGPoint(x: k.x.rounded(), y: k.y.rounded()),
+                                     facing: simd_dot(ring.direction, viewDir) >= 0 ? 1 : -1)
+            }
+            if projected != lastProjectedRings {
+                lastProjectedRings = projected
+                onRingsProjected(projected)
             }
         }
         if let onGlyphsProjected {

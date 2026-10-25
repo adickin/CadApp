@@ -105,20 +105,23 @@ struct SketchDimensionLabelButton: View {
     }
 }
 
-/// Holds the latest projected extrude arrow -- like `SketchLabelOverlay`,
+/// Holds the latest projected drag glyphs -- like `SketchLabelOverlay`,
 /// kept out of `AppModel` since it republishes as the camera moves.
-final class ExtrudeHandleOverlay: ObservableObject {
-    @Published var handle: Renderer.ProjectedHandle?
+final class DragHandleOverlay: ObservableObject {
+    @Published var handles: [Renderer.ProjectedHandle] = []
 }
 
-struct ExtrudeHandleLayer: View {
-    @ObservedObject var overlay: ExtrudeHandleOverlay
+struct DragHandleLayer: View {
+    @ObservedObject var overlay: DragHandleOverlay
     @ObservedObject var model: AppModel
     let unprojector: SketchPlaneUnprojector
 
     var body: some View {
-        if let handle = overlay.handle, let geometry = model.dragHandle, geometry.kind == handle.kind {
-            DragHandleView(handle: handle, geometry: geometry, model: model, unprojector: unprojector)
+        let geometries = model.dragHandles
+        ForEach(overlay.handles, id: \.kind) { handle in
+            if let geometry = geometries.first(where: { $0.kind == handle.kind }) {
+                DragHandleView(handle: handle, geometry: geometry, model: model, unprojector: unprojector)
+            }
         }
     }
 }
@@ -171,13 +174,7 @@ struct DragHandleView: View {
         return CGPoint(x: min(max(p.x, bounds.minX), bounds.maxX), y: min(max(p.y, bounds.minY), bounds.maxY))
     }
 
-    private var identifier: String {
-        switch handle.kind {
-        case .extrudeEdit: return "extrudeArrow"
-        case .regionExtrude: return "regionArrow"
-        case .pushPull: return "pushPullArrow"
-        }
-    }
+    private var identifier: String { handle.kind.identifier }
 
     var body: some View {
         let angle = Angle(radians: Double(atan2(handle.screenDirection.dy, handle.screenDirection.dx)) + .pi / 2)
@@ -198,7 +195,7 @@ struct DragHandleView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("\(identifier).value")
             .popover(isPresented: $editing) {
-                NumpadView(title: "Distance", initial: geometry.value) { model.setDragHandleValue($0) }
+                NumpadView(title: handle.kind.title, initial: geometry.value) { model.setDragHandleValue(handle.kind, $0) }
                     .presentationCompactAdaptation(.popover)
             }
             .position(x: position.x, y: position.y + 40)
@@ -226,20 +223,20 @@ struct DragHandleView: View {
                         guard hypot(value.translation.width, value.translation.height) > Self.dragThreshold else { return }
                         dragStart = DragStart(value: geometry.value, direction: handle.screenDirection,
                                               pointsPerMM: max(handle.pointsPerMM, 0.2), symmetric: geometry.symmetric)
-                        model.beginDragHandle()
+                        model.beginDragHandle(handle.kind)
                     }
                     guard let start = dragStart else { return }
                     let along = value.translation.width * start.direction.dx + value.translation.height * start.direction.dy
                     // A symmetric extrusion's far end only travels half the change.
                     let mm = Double(along / start.pointsPerMM) * (start.symmetric ? 2 : 1)
-                    model.updateDragHandle(value: ((start.value + mm) * 10).rounded() / 10)
+                    model.updateDragHandle(handle.kind, value: ((start.value + mm) * 10).rounded() / 10)
                 }
                 .onEnded { _ in
                     guard dragStart != nil else {
                         unprojector.tap?(position) // never moved: a tap on what's underneath
                         return
                     }
-                    model.endDragHandle()
+                    model.endDragHandle(handle.kind)
                     dragStart = nil
                 }
         )
@@ -349,7 +346,10 @@ struct MoveHandleView: View {
                     guard let start = dragStart else { return }
                     let along = drag.translation.width * start.direction.dx + drag.translation.height * start.direction.dy
                     let mm = Double(along / start.pointsPerMM)
-                    model.updateMoveDrag(axis: handle.axis, value: ((start.value + mm) * 10).rounded() / 10)
+                    // How fast the finger is going decides whether it snaps (U8).
+                    let speed = Double(hypot(drag.velocity.width, drag.velocity.height))
+                    model.updateMoveDrag(axis: handle.axis, value: ((start.value + mm) * 10).rounded() / 10,
+                                         speed: speed, pointsPerMM: Double(start.pointsPerMM))
                 }
                 .onEnded { _ in
                     guard dragStart != nil else {
@@ -360,6 +360,115 @@ struct MoveHandleView: View {
                     dragStart = nil
                 }
         )
+    }
+}
+
+/// The Move gizmo's projected rotation rings (ROADMAP.md Phase U8).
+final class RotateRingOverlay: ObservableObject {
+    @Published var rings: [Renderer.ProjectedRing] = []
+}
+
+struct RotateRingLayer: View {
+    @ObservedObject var overlay: RotateRingOverlay
+    let model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    var body: some View {
+        if model.moveToolActive, model.moveTargetDescription != nil {
+            ForEach(overlay.rings) { ring in
+                RotateKnobView(ring: ring, model: model, unprojector: unprojector)
+            }
+        }
+    }
+}
+
+/// A rotation ring's knob: drag it round the ring to turn the body about that
+/// axis through the pivot, in 15 degree steps -- dragging slowly holds the
+/// steps off (⚠ prototype). The angle so far reads next to it. The rings
+/// themselves are drawn by the renderer (`AppModel.gizmoLines`).
+struct RotateKnobView: View {
+    let ring: Renderer.ProjectedRing
+    let model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    private struct DragState {
+        let knob: CGPoint
+        let centre: CGPoint
+        let facing: CGFloat
+        var lastAngle: Double
+        var turned: Double = 0
+    }
+    @State private var drag: DragState?
+    @State private var applied: Double = 0
+
+    private static let dragThreshold: CGFloat = 4
+    private static let colors: [Color] = [.red, .green, .blue]
+    private static let names = ["x", "y", "z"]
+
+    var body: some View {
+        ZStack {
+            Circle().fill(Self.colors[ring.axis])
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: 34, height: 34)
+        .overlay(Circle().strokeBorder(.white.opacity(drag == nil ? 0.6 : 1), lineWidth: drag == nil ? 1 : 3))
+        .shadow(radius: 3)
+        .overlay(alignment: .bottom) {
+            if drag != nil {
+                Text(String(format: "%.0f°", applied))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.background, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Self.colors[ring.axis].opacity(0.7)))
+                    .fixedSize()
+                    .offset(y: 30)
+            }
+        }
+        .contentShape(Circle())
+        .accessibilityIdentifier("rotateKnob.\(Self.names[ring.axis])")
+        .position(ring.knob)
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    if drag == nil {
+                        guard hypot(value.translation.width, value.translation.height) > Self.dragThreshold else { return }
+                        drag = DragState(knob: ring.knob, centre: ring.centre, facing: ring.facing,
+                                         lastAngle: Self.angle(of: ring.knob, around: ring.centre))
+                        applied = 0
+                        model.beginRotateDrag()
+                    }
+                    guard var state = drag else { return }
+                    let p = CGPoint(x: state.knob.x + value.translation.width, y: state.knob.y + value.translation.height)
+                    let a = Self.angle(of: p, around: state.centre)
+                    var step = a - state.lastAngle
+                    while step > .pi { step -= 2 * .pi }
+                    while step < -.pi { step += 2 * .pi }
+                    state.turned += step
+                    state.lastAngle = a
+                    drag = state
+                    // Screen y points down: a turn that looks anticlockwise
+                    // reads as a negative screen angle, and is positive about
+                    // an axis pointing at the viewer.
+                    let degrees = -Double(state.facing) * state.turned * 180 / .pi
+                    let speed = Double(hypot(value.velocity.width, value.velocity.height))
+                    applied = model.updateRotateDrag(axis: ring.axis, degrees: degrees,
+                                                     holdOff: speed < AppModel.moveSnapHoldOffSpeed)
+                }
+                .onEnded { _ in
+                    guard drag != nil else {
+                        unprojector.tap?(ring.knob) // never moved: a tap on what's underneath
+                        return
+                    }
+                    model.endRotateDrag()
+                    drag = nil
+                }
+        )
+    }
+
+    private static func angle(of p: CGPoint, around c: CGPoint) -> Double {
+        atan2(Double(p.y - c.y), Double(p.x - c.x))
     }
 }
 
