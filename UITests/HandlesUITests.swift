@@ -40,6 +40,20 @@ final class HandlesUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
     }
 
+    /// Moving on from the Box tool without Add -- here, picking the preview's
+    /// top face and sketching on it -- keeps the box: it used to vanish.
+    @MainActor
+    func testSketchingOnTheBoxPreviewKeepsTheBox() throws {
+        let app = XCUIApplication.launchFresh()
+        app.useTool("box", in: "create")
+        app.centre.tap(); sleep(1) // the preview's top face
+        app.useTool("sketch", in: "sketch")
+        XCTAssertTrue(app.buttons["Finish Sketch"].exists, "a sketch should be open on the box's top face")
+        app.showSidebar("Outliner")
+        XCTAssertTrue(app.buttons["Body 1"].exists, "the box should still be there")
+        XCTAssertTrue(app.buttons["Undo"].isEnabled, "the box is an undoable step")
+    }
+
     /// A box step open in History has the same arrows, editing the step.
     @MainActor
     func testHistoryBoxStepHasArrows() throws {

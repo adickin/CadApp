@@ -20,7 +20,12 @@ extension AppModel {
     func interactionDidChange(from old: InteractionMachine) {
         let tool = activeTool
         guard tool != old.activeTool else { return }
-        if primitivePreviewNode != nil, tool != .box, tool != .cylinder { discardPrimitivePreview() }
+        if primitivePreviewNode != nil, tool != .box, tool != .cylinder {
+            // Cancel/Done (or the tool tapped again) drops the preview; moving
+            // on to another tool or a sketch -- say, sketching on the preview's
+            // top face -- keeps it: the box on screen is the box the user made.
+            if tool == nil && !interaction.isSketching { discardPrimitivePreview() } else { commitPrimitivePreview() }
+        }
         switch old.activeTool {
         case .fillet?, .chamfer?: filletSessionNode = nil
         case .move?:
@@ -61,6 +66,13 @@ extension AppModel {
         let kind: PrimitiveKind = activeTool == .cylinder ? .cylinder : .box
         doc.replaceOperation(of: node, with: primitiveOperation(kind))
         evaluateAndAutosave()
+    }
+
+    /// The preview becomes a body as it stands, as if Add had been pressed.
+    private func commitPrimitivePreview() {
+        guard let node = primitivePreviewNode, doc.nodes[node] != nil else { return }
+        primitivePreviewNode = nil
+        reevaluate()
     }
 
     private func discardPrimitivePreview() {
