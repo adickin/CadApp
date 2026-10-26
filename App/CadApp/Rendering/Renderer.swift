@@ -190,6 +190,20 @@ final class Renderer: NSObject, MTKViewDelegate {
     var selectionHighlight = SelectionHighlight()
     /// The section view's cut (ROADMAP.md Phase U11), nil when off.
     var sectionPlane: SIMD4<Float>?
+    /// U12: show only the cut faces, not the bodies.
+    var sectionOnly = false
+
+    /// The section's true cut faces (ROADMAP.md U12, `lineKind` 10 on the face
+    /// pipeline) and their outlines (`lineKind` 11) -- real capping geometry,
+    /// where U11 drew the part's back faces in the section colour (which
+    /// showed through a thin wall seen edge-on).
+    private var capVertexBuffer: MTLBuffer?
+    private var capIndexBuffer: MTLBuffer?
+    private var capIndexCount = 0
+    private var capEdgeVertexBuffer: MTLBuffer?
+    private var capEdgeIndexBuffer: MTLBuffer?
+    private var capEdgeIndexCount = 0
+    private var lastCapGeneration: Int?
 
     /// `selectionHighlight` packed the way `Shaders.metal` reads it: two
     /// counts, then `maxSelectionRanges` face-id pairs, then as many
@@ -290,6 +304,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     var onSelectionAnchorProjected: ((CGPoint?) -> Void)?
     private var lastProjectedAnchor: CGPoint?
     private var anchorReported = false
+
+    /// The Move pivot and where it lands on screen (ROADMAP.md U12).
+    var pivotPoint: SIMD3<Float>?
+    var onPivotProjected: ((CGPoint?) -> Void)?
+    private var lastProjectedPivot: CGPoint?
+    private var pivotReported = false
 
     /// Constraint glyphs (ROADMAP.md Phase U4), projected like the labels.
     struct ProjectedGlyph: Identifiable, Equatable {
@@ -422,6 +442,57 @@ final class Renderer: NSObject, MTKViewDelegate {
         indexBuffer = device.makeBuffer(
             bytes: mesh.indices, length: mesh.indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
         indexCount = mesh.indices.count
+    }
+
+    /// The section's cut faces and outlines; re-uploaded only when they change.
+    func update(sectionCaps: SectionCaps?) {
+        guard sectionCaps?.generation != lastCapGeneration else { return }
+        lastCapGeneration = sectionCaps?.generation
+        guard let caps = sectionCaps, !caps.mesh.indices.isEmpty else {
+            capVertexBuffer = nil; capIndexBuffer = nil; capIndexCount = 0
+            capEdgeVertexBuffer = nil; capEdgeIndexBuffer = nil; capEdgeIndexCount = 0
+            return
+        }
+        let verts = (0..<caps.mesh.vertexCount).map {
+            FaceVertex(position: SIMD3<Float>(caps.mesh.vertices[$0 * 3], caps.mesh.vertices[$0 * 3 + 1], caps.mesh.vertices[$0 * 3 + 2]),
+                       faceId: 0)
+        }
+        capVertexBuffer = device.makeBuffer(bytes: verts, length: verts.count * MemoryLayout<FaceVertex>.stride, options: .storageModeShared)
+        capIndexBuffer = device.makeBuffer(bytes: caps.mesh.indices, length: caps.mesh.indices.count * MemoryLayout<UInt32>.stride,
+                                           options: .storageModeShared)
+        capIndexCount = caps.mesh.indices.count
+        let (edgeVerts, edgeIndices) = Self.wideLines(caps.outlines.polylines.map { polyline in
+            (0..<polyline.pointCount).map {
+                SIMD3<Float>(polyline.points[$0 * 3], polyline.points[$0 * 3 + 1], polyline.points[$0 * 3 + 2])
+            }
+        })
+        guard !edgeVerts.isEmpty else {
+            capEdgeVertexBuffer = nil; capEdgeIndexBuffer = nil; capEdgeIndexCount = 0
+            return
+        }
+        capEdgeVertexBuffer = device.makeBuffer(bytes: edgeVerts, length: edgeVerts.count * MemoryLayout<EdgeVertex>.stride,
+                                                options: .storageModeShared)
+        capEdgeIndexBuffer = device.makeBuffer(bytes: edgeIndices, length: edgeIndices.count * MemoryLayout<UInt32>.stride,
+                                               options: .storageModeShared)
+        capEdgeIndexCount = edgeIndices.count
+    }
+
+    /// Polylines as wide-line quads (the same expansion every line kind uses).
+    private static func wideLines(_ polylines: [[SIMD3<Float>]], id: UInt32 = 0) -> ([EdgeVertex], [UInt32]) {
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        for points in polylines where points.count >= 2 {
+            for i in 0..<(points.count - 1) {
+                let p0 = points[i], p1 = points[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: id))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: id))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: id))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: id))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        return (verts, indices)
     }
 
     func update(edges: EdgePolylines) {
@@ -947,10 +1018,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         var selection = selectionWords
         encoder.setFragmentBytes(&selection, length: selection.count * MemoryLayout<UInt32>.stride, index: 2)
 
-        if let vertexBuffer, let indexBuffer, indexCount > 0 {
+        // Section only (U12): the cut faces stand alone.
+        let showBodies = !(sectionPlane != nil && sectionOnly)
+        if showBodies, let vertexBuffer, let indexBuffer, indexCount > 0 {
             encoder.setRenderPipelineState(facePipelineState)
-            // A section shows the part's inside through the cut.
-            encoder.setCullMode(sectionPlane == nil ? .back : .none)
+            // Back faces stay culled under a section too since U12: the cut
+            // is closed by real cap faces, and a hollow part shows its own
+            // inner walls through the cut.
+            encoder.setCullMode(.back)
             encoder.setFrontFacing(.counterClockwise)
             encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -960,7 +1035,31 @@ final class Renderer: NSObject, MTKViewDelegate {
                 indexBuffer: indexBuffer, indexBufferOffset: 0)
         }
 
-        if let edgeVertexBuffer, let edgeIndexBuffer, edgeIndexCount > 0 {
+        if sectionPlane != nil, let capVertexBuffer, let capIndexBuffer, capIndexCount > 0 {
+            uniforms.lineKind = 10
+            encoder.setRenderPipelineState(facePipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(capVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(type: .triangle, indexCount: capIndexCount, indexType: .uint32,
+                                          indexBuffer: capIndexBuffer, indexBufferOffset: 0)
+            uniforms.lineKind = 0
+        }
+
+        if sectionPlane != nil, let capEdgeVertexBuffer, let capEdgeIndexBuffer, capEdgeIndexCount > 0 {
+            uniforms.lineKind = 11
+            encoder.setRenderPipelineState(overlayPipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(capEdgeVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(type: .triangle, indexCount: capEdgeIndexCount, indexType: .uint32,
+                                          indexBuffer: capEdgeIndexBuffer, indexBufferOffset: 0)
+            uniforms.lineKind = 0
+        }
+
+        if showBodies, let edgeVertexBuffer, let edgeIndexBuffer, edgeIndexCount > 0 {
             encoder.setRenderPipelineState(edgePipelineState)
             encoder.setCullMode(.none) // billboard quads -- winding isn't meaningful here
             encoder.setVertexBuffer(edgeVertexBuffer, offset: 0, index: 0)
@@ -1200,6 +1299,15 @@ final class Renderer: NSObject, MTKViewDelegate {
                 lastProjectedAnchor = projected
                 anchorReported = true
                 onSelectionAnchorProjected(projected)
+            }
+        }
+        if let onPivotProjected {
+            let projected = pivotPoint.flatMap { project($0, viewSize: view.bounds.size) }
+                .map { CGPoint(x: $0.x.rounded(), y: $0.y.rounded()) }
+            if projected != lastProjectedPivot || !pivotReported {
+                lastProjectedPivot = projected
+                pivotReported = true
+                onPivotProjected(projected)
             }
         }
         if onMeasureLabelsProjected != nil {

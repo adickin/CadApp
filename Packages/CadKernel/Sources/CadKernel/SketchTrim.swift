@@ -115,6 +115,98 @@ public enum SketchTrim {
         return true
     }
 
+    // MARK: - Extend (ROADMAP.md Phase U12)
+
+    /// Extends the end of line or arc `id` nearer `tap` to where it next
+    /// crosses another curve, holding the new end on that curve. False when
+    /// nothing lies ahead, or that end is shared with another entity (it
+    /// would drag its neighbour along).
+    @discardableResult
+    public static func extend(_ id: SketchEntityID, at tap: Point2, in sketch: inout Sketch, solved: SolvedSketch) -> Bool {
+        guard let curve = curve(id, in: sketch, solved: solved) else { return false }
+        func crossings(with probe: SketchGeometry.Curve) -> [(point: Point2, cutter: SketchEntityID)] {
+            var result: [(Point2, SketchEntityID)] = []
+            for other in sketch.entities.keys where other != id {
+                guard let otherCurve = self.curve(other, in: sketch, solved: solved) else { continue }
+                for p in SketchGeometry.intersections(probe, otherCurve) { result.append((p, other)) }
+            }
+            return result
+        }
+        switch (curve, sketch.entities[id]) {
+        case (.segment(let a, let b), .line(let p1, let p2)?):
+            // The end nearer the tap moves; `from` is the end that stays.
+            let movingFirst = tap.distance(to: a) < tap.distance(to: b)
+            let (from, to, moving) = movingFirst ? (b, a, p1) : (a, b, p2)
+            guard !isShared(moving, besides: id, in: sketch) else { return false }
+            let len = from.distance(to: to)
+            guard len > 1e-9 else { return false }
+            // A long probe straight on past the end.
+            let reach = 1e4 + 100 * len
+            let far = Point2(x: to.x + (to.x - from.x) / len * reach, y: to.y + (to.y - from.y) / len * reach)
+            let probe = SketchGeometry.Curve.segment(to, far)
+            guard let next = crossings(with: probe)
+                .filter({ $0.point.distance(to: to) > 1e-6 })
+                .min(by: { $0.point.distance(to: to) < $1.point.distance(to: to) }) else { return false }
+            dropConstraints(on: .point(moving), in: &sketch, keepingDimensions: true)
+            sketch.points[moving] = next.point
+            sketch.addConstraint(.pointOnEntity(.point(moving), next.cutter))
+            revalueLength(of: id, p1: p1, p2: p2, in: &sketch)
+
+        case (.arc(let center, let radius, let start, let end), .arc(let c, _, _, _)?):
+            let ta = SketchGeometry.angle(of: tap, around: center)
+            let span = SketchGeometry.ccwSweep(from: start, to: end)
+            let pS = Point2(x: center.x + radius * cos(start), y: center.y + radius * sin(start))
+            let pE = Point2(x: center.x + radius * cos(end), y: center.y + radius * sin(end))
+            let movingEnd = Point2(x: center.x + radius * cos(ta), y: center.y + radius * sin(ta)).distance(to: pE)
+                < Point2(x: center.x + radius * cos(ta), y: center.y + radius * sin(ta)).distance(to: pS)
+            // The rest of the circle, beyond that end.
+            let probe = SketchGeometry.Curve.arc(center: center, radius: radius, start: end, end: start)
+            let ahead = crossings(with: probe).map { cut -> (cut: (point: Point2, cutter: SketchEntityID), sweep: Double) in
+                let a = SketchGeometry.angle(of: cut.point, around: center)
+                let sweep = movingEnd ? SketchGeometry.ccwSweep(from: end, to: a) : SketchGeometry.ccwSweep(from: a, to: start)
+                return (cut, sweep)
+            }.filter { $0.sweep > 1e-7 && $0.sweep < 2 * .pi - span - 1e-7 }
+            guard let next = ahead.min(by: { $0.sweep < $1.sweep }) else { return false }
+            let a = SketchGeometry.angle(of: next.cut.point, around: center)
+            if movingEnd {
+                sketch.entities[id] = .arc(center: c, radius: radius, startAngle: start, endAngle: a)
+                dropConstraints(on: .arcEnd(id), in: &sketch)
+                attach(.arcEnd(id), at: next.cut, in: &sketch)
+            } else {
+                sketch.entities[id] = .arc(center: c, radius: radius, startAngle: a, endAngle: end)
+                dropConstraints(on: .arcStart(id), in: &sketch)
+                attach(.arcStart(id), at: next.cut, in: &sketch)
+            }
+
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// Whether another entity uses `point`, or it's joined to one by a coincidence.
+    private static func isShared(_ point: SketchPointID, besides id: SketchEntityID, in sketch: Sketch) -> Bool {
+        if sketch.entities.contains(where: { $0.key != id && $0.value.pointIDs.contains(point) }) { return true }
+        return sketch.constraints.values.contains { c in
+            switch c {
+            case .coincident(let a, let b): return a == .point(point) || b == .point(point)
+            case .fixed(let p): return p == point
+            default: return false
+            }
+        }
+    }
+
+    /// A line's length dimension, if it has one, set to the length it now has.
+    private static func revalueLength(of id: SketchEntityID, p1: SketchPointID, p2: SketchPointID, in sketch: inout Sketch) {
+        guard let a = sketch.points[p1], let b = sketch.points[p2] else { return }
+        for (key, c) in sketch.constraints {
+            if case .distance(.point(let x), .point(let y), _) = c, Set([x, y]) == Set([p1, p2]) {
+                sketch.constraints[key] = .distance(.point(p1), .point(p2), a.distance(to: b))
+            }
+            if case .equalLength(let x, let y) = c, x == id || y == id { sketch.constraints[key] = nil }
+        }
+    }
+
     // MARK: - Helpers
 
     /// A point for a new end at a crossing: the existing point there if there
@@ -141,10 +233,24 @@ public enum SketchTrim {
     private static func retarget(line id: SketchEntityID, from old: (SketchPointID, SketchPointID),
                                  to new: (SketchPointID, SketchPointID), in sketch: inout Sketch) {
         sketch.entities[id] = .line(p1: new.0, p2: new.1)
-        sketch.constraints = sketch.constraints.filter { _, c in
-            if case .distance(.point(let a), .point(let b), _) = c, Set([a, b]) == Set([old.0, old.1]) { return false }
-            if case .equalLength(let a, let b) = c, a == id || b == id { return false }
-            return true
+        // A length dimension stays when one end stayed put (ROADMAP.md U12),
+        // re-valued to the new length; cut at both ends it no longer means
+        // anything, and an equal-length partner would drag the line back.
+        let oneEndKept = new.0 == old.0 || new.1 == old.1
+        let newLength = sketch.points[new.0].flatMap { a in sketch.points[new.1].map { a.distance(to: $0) } }
+        for (key, c) in sketch.constraints {
+            switch c {
+            case .distance(.point(let a), .point(let b), _) where Set([a, b]) == Set([old.0, old.1]):
+                if oneEndKept, let newLength {
+                    sketch.constraints[key] = .distance(.point(new.0), .point(new.1), newLength)
+                } else {
+                    sketch.constraints[key] = nil
+                }
+            case .equalLength(let a, let b) where a == id || b == id:
+                sketch.constraints[key] = nil
+            default:
+                break
+            }
         }
         let used = Set(sketch.entities.values.flatMap(\.pointIDs))
         for p in [old.0, old.1] where !used.contains(p) {
@@ -178,10 +284,11 @@ public enum SketchTrim {
         }
     }
 
-    private static func dropConstraints(on ref: SketchPointRef, in sketch: inout Sketch) {
+    private static func dropConstraints(on ref: SketchPointRef, in sketch: inout Sketch, keepingDimensions: Bool = false) {
         sketch.constraints = sketch.constraints.filter { _, c in
             switch c {
-            case .coincident(let a, let b), .distance(let a, let b, _): return a != ref && b != ref
+            case .coincident(let a, let b): return a != ref && b != ref
+            case .distance(let a, let b, _): return keepingDimensions || (a != ref && b != ref)
             case .pointOnEntity(let a, _), .pointLineDistance(let a, _, _): return a != ref
             default: return true
             }

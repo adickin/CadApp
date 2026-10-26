@@ -72,36 +72,19 @@ struct OutlinerView: View {
             ForEach(model.doc.bodies(inFolder: nil)) { body in
                 bodyRow(body)
             }
-            // ROADMAP.md Phase U11: folders -- informal sub-assemblies.
-            ForEach(model.doc.orderedFolders, id: \.self) { id in
-                if let folder = model.doc.folders[id] { folderRows(id, folder) }
+            // ROADMAP.md Phase U11: folders -- informal sub-assemblies. U12:
+            // folders inside folders, holding sketches and planes too.
+            ForEach(model.doc.childFolders(of: nil), id: \.self) { id in
+                folderTree(id, depth: 0)
             }
+            Button { model.addFolder(in: nil) } label: { Label("New Folder", systemImage: "folder.badge.plus").font(.caption) }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("outliner.newFolder")
         }
         section("Sketches") {
-            if model.sketchRows.isEmpty { empty("No sketches.") }
-            ForEach(model.sketchRows) { row in
-                HStack {
-                    Image(systemName: "pencil.and.outline").foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(row.name).font(.caption)
-                        Text(row.isProfile ? "\(row.entityCount) entities, not used yet" : "Used by \(row.usedBy.map { OperationLabel.text(for: $0.operation) } ?? "")")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button {
-                        if let step = row.usedBy { model.editSketchFeature(step) } else { model.editProfile(row.id) }
-                    } label: { Image(systemName: "pencil") }
-                        .buttonStyle(.borderless)
-                        .disabled(model.activeSketchIsPresent)
-                        .accessibilityLabel("Edit \(row.name)")
-                    if row.isProfile {
-                        Button(role: .destructive) { model.deleteProfile(row.id) } label: { Image(systemName: "trash") }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Delete \(row.name)")
-                    }
-                }
-            }
+            let loose = model.sketchRows.filter { model.doc.sketchFolder[$0.id] == nil }
+            if loose.isEmpty { empty(model.sketchRows.isEmpty ? "No sketches." : "All in folders.") }
+            ForEach(loose) { row in sketchRow(row) }
         }
         section("Views") {
             // ROADMAP.md Phase U11: saved views (camera + section).
@@ -125,27 +108,8 @@ struct OutlinerView: View {
                 .buttonStyle(.borderless)
         }
         section("Planes") {
-            ForEach(model.planeRows) { row in
-                HStack {
-                    Button { model.togglePlaneSelection(row.id) } label: {
-                        Label(row.name, systemImage: "square.dashed")
-                            .font(.caption)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(model.isSelected(plane: row.id) ? Color.accentColor.opacity(0.25) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 5))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("plane.\(row.name)")
-                    Spacer()
-                    if !row.isBuiltIn {
-                        Menu {
-                            Button("Rename") { renameText = row.name; renaming = .plane(row.id) }
-                            Button("Delete", role: .destructive) { model.deletePlane(row.id) }
-                                .disabled(!row.canDelete)
-                        } label: { Image(systemName: "ellipsis.circle") }
-                            .accessibilityLabel("\(row.name) options")
-                    }
-                }
+            ForEach(model.planeRows.filter { model.doc.planeFolder[$0.id] == nil }) { row in
+                planeRow(row)
             }
         }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -162,6 +126,71 @@ struct OutlinerView: View {
             }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
+    }
+
+    /// "Move to Folder" for anything a folder holds (U12): each folder by its
+    /// path, and back to the top level.
+    @ViewBuilder
+    private func moveToFolderMenu(current: FolderID?, among folders: [FolderID]? = nil, move: @escaping (FolderID?) -> Void) -> some View {
+        let choices = folders ?? model.doc.orderedFolders
+        if !choices.isEmpty || current != nil {
+            Menu("Move to Folder") {
+                if current != nil { Button("Top Level") { move(nil) } }
+                ForEach(choices.filter { $0 != current }, id: \.self) { id in
+                    Button(model.folderPath(id)) { move(id) }
+                }
+            }
+        }
+    }
+
+    private func sketchRow(_ row: AppModel.SketchRow) -> some View {
+        HStack {
+            Image(systemName: "pencil.and.outline").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.name).font(.caption)
+                Text(row.isProfile ? "\(row.entityCount) entities, not used yet" : "Used by \(row.usedBy.map { OperationLabel.text(for: $0.operation) } ?? "")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                if let step = row.usedBy { model.editSketchFeature(step) } else { model.editProfile(row.id) }
+            } label: { Image(systemName: "pencil") }
+                .buttonStyle(.borderless)
+                .disabled(model.activeSketchIsPresent)
+                .accessibilityLabel("Edit \(row.name)")
+            Menu {
+                moveToFolderMenu(current: model.doc.sketchFolder[row.id]) { model.move(sketch: row.id, toFolder: $0) }
+                if row.isProfile {
+                    Button("Delete", role: .destructive) { model.deleteProfile(row.id) }
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+                .accessibilityLabel("\(row.name) options")
+        }
+    }
+
+    private func planeRow(_ row: AppModel.PlaneRow) -> some View {
+                HStack {
+                    Button { model.togglePlaneSelection(row.id) } label: {
+                        Label(row.name, systemImage: "square.dashed")
+                            .font(.caption)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(model.isSelected(plane: row.id) ? Color.accentColor.opacity(0.25) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("plane.\(row.name)")
+                    Spacer()
+                    if !row.isBuiltIn {
+                        Menu {
+                            Button("Rename") { renameText = row.name; renaming = .plane(row.id) }
+                            moveToFolderMenu(current: model.doc.planeFolder[row.id]) { model.move(plane: row.id, toFolder: $0) }
+                            Button("Delete", role: .destructive) { model.deletePlane(row.id) }
+                                .disabled(!row.canDelete)
+                        } label: { Image(systemName: "ellipsis.circle") }
+                            .accessibilityLabel("\(row.name) options")
+                    }
+                }
     }
 
     private func bodyRow(_ body: BodySummary) -> some View {
@@ -188,41 +217,53 @@ struct OutlinerView: View {
             Menu {
                 Button("Zoom To") { model.zoomTo(body) }
                 Button("Rename") { renameText = body.name; renaming = .body(body) }
-                if !model.doc.orderedFolders.isEmpty {
-                    Menu("Move to Folder") {
-                        Button("No Folder") { model.move(body, toFolder: nil) }
-                        ForEach(model.doc.orderedFolders, id: \.self) { id in
-                            Button(model.doc.folders[id]?.name ?? "Folder") { model.move(body, toFolder: id) }
-                        }
-                    }
-                }
+                moveToFolderMenu(current: model.doc.bodyFolder[body.base]) { model.move(body, toFolder: $0) }
                 Button("Delete", role: .destructive) { model.deleteBody(body) }
             } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("\(body.name) options")
         }
     }
 
-    @ViewBuilder
-    private func folderRows(_ id: FolderID, _ folder: Folder) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "folder").foregroundStyle(folder.isHidden ? .secondary : .primary)
-            Text(folder.name).font(.caption.weight(.semibold)).foregroundStyle(folder.isHidden ? .secondary : .primary)
-                .accessibilityIdentifier("folder.\(folder.name)")
-            Spacer()
-            Button { model.setFolderHidden(!folder.isHidden, id) } label: {
-                Image(systemName: folder.isHidden ? "eye.slash" : "eye")
+    /// A folder and everything in it -- folders, bodies, sketches, planes --
+    /// indented a step per level (U12). Recursive, so type-erased.
+    private func folderTree(_ id: FolderID, depth: Int) -> AnyView {
+        guard let folder = model.doc.folders[id] else { return AnyView(EmptyView()) }
+        let dimmed = model.doc.isFolderHidden(id)
+        let indent = CGFloat(depth) * 14
+        return AnyView(VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "folder").foregroundStyle(dimmed ? .secondary : .primary)
+                Text(folder.name).font(.caption.weight(.semibold)).foregroundStyle(dimmed ? .secondary : .primary)
+                    .accessibilityIdentifier("folder.\(folder.name)")
+                Spacer()
+                Button { model.setFolderHidden(!folder.isHidden, id) } label: {
+                    Image(systemName: folder.isHidden ? "eye.slash" : "eye")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(folder.isHidden ? "Show \(folder.name)" : "Hide \(folder.name)")
+                Menu {
+                    Button("Rename") { renameText = folder.name; renaming = .folder(id) }
+                    Button("New Folder Inside") { model.addFolder(in: id) }
+                    moveToFolderMenu(current: model.doc.folderParent[id], among: model.folderDestinations(for: id)) {
+                        model.move(folder: id, into: $0)
+                    }
+                    Button("Delete Folder", role: .destructive) { model.deleteFolder(id) }
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .accessibilityLabel("\(folder.name) options")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(folder.isHidden ? "Show \(folder.name)" : "Hide \(folder.name)")
-            Menu {
-                Button("Rename") { renameText = folder.name; renaming = .folder(id) }
-                Button("Delete Folder", role: .destructive) { model.deleteFolder(id) }
-            } label: { Image(systemName: "ellipsis.circle") }
-                .accessibilityLabel("\(folder.name) options")
-        }
-        ForEach(model.doc.bodies(inFolder: id)) { body in
-            bodyRow(body).padding(.leading, 18).opacity(folder.isHidden ? 0.5 : 1)
-        }
+            .padding(.leading, indent)
+            Group {
+                ForEach(model.doc.childFolders(of: id), id: \.self) { child in folderTree(child, depth: depth + 1) }
+                ForEach(model.doc.bodies(inFolder: id)) { body in bodyRow(body).padding(.leading, indent + 18) }
+                ForEach(model.sketchRows.filter { model.doc.sketchFolder[$0.id] == id }) { row in
+                    sketchRow(row).padding(.leading, indent + 18)
+                }
+                ForEach(model.planeRows.filter { model.doc.planeFolder[$0.id] == id }) { row in
+                    planeRow(row).padding(.leading, indent + 18)
+                }
+            }
+            .opacity(dimmed ? 0.5 : 1)
+        })
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

@@ -37,6 +37,7 @@ struct ToolPanelContent: View {
                 case .pattern?: patternInspector
                 case .shell?: shellInspector
                 case .offsetFace?: offsetFaceInspector
+                case .replaceFace?: replaceFaceInspector
                 default:
                     if model.selectedExtrude != nil { extrudeEditor } else if let step = model.editingStep { stepInspector(step) }
                 }
@@ -116,23 +117,28 @@ struct ToolPanelContent: View {
         case .pushPull(let node, let point, let normal, let distance):
             stepField("Distance", distance) { model.updateStep(.pushPull(node: node, point: point, normal: normal, distance: $0)) }
             Text("Out adds material, negative cuts it away.").font(.caption2).foregroundStyle(.secondary).panelText()
-        case .mirror(let node, let origin, let normal, let keep):
+        case .mirror(let node, let origin, let normal, let keep, let ref):
             SegmentedButtons(
-                selection: Binding(get: { keep }, set: { model.updateStep(.mirror(node: node, origin: origin, normal: normal, keepOriginal: $0)) }),
+                selection: Binding(get: { keep }, set: { model.updateStep(.mirror(node: node, origin: origin, normal: normal, keepOriginal: $0, reference: ref)) }),
                 options: [.init(value: true, title: "Join both"), .init(value: false, title: "Reflection only")])
+            if ref != nil {
+                Text("Follows the face or plane it was picked from.").font(.caption2).foregroundStyle(.secondary).panelText()
+            }
         case .pattern(let node, let spec):
             switch spec {
             case .linear(let d, let spacing, let n):
                 stepField("Count", Double(n), unit: "") { model.updateStep(.pattern(node: node, pattern: .linear(direction: d, spacing: spacing, count: max(1, Int($0))))) }
                 stepField("Spacing", spacing) { model.updateStep(.pattern(node: node, pattern: .linear(direction: d, spacing: $0, count: n))) }
-            case .circular(let o, let a, let n, let angle):
-                stepField("Count", Double(n), unit: "") { model.updateStep(.pattern(node: node, pattern: .circular(origin: o, axis: a, count: max(1, Int($0)), angle: angle))) }
-                stepField("Angle", angle, unit: "°") { model.updateStep(.pattern(node: node, pattern: .circular(origin: o, axis: a, count: n, angle: $0))) }
+            case .circular(let o, let a, let n, let angle, let ref):
+                stepField("Count", Double(n), unit: "") { model.updateStep(.pattern(node: node, pattern: .circular(origin: o, axis: a, count: max(1, Int($0)), angle: angle, reference: ref))) }
+                stepField("Angle", angle, unit: "°") { model.updateStep(.pattern(node: node, pattern: .circular(origin: o, axis: a, count: n, angle: $0, reference: ref))) }
             }
         case .shell(let node, let faces, let t):
             stepField("Thickness", t) { model.updateStep(.shell(node: node, openFaces: faces, thickness: $0)) }
         case .offsetFace(let node, let point, let normal, let d):
             stepField("Distance", d) { model.updateStep(.offsetFace(node: node, point: point, normal: normal, distance: $0)) }
+        case .replaceFace:
+            Text("Follows the face or plane it was moved onto.").font(.caption2).foregroundStyle(.secondary).panelText()
         case .extrude:
             EmptyView()
         }
@@ -200,14 +206,23 @@ struct ToolPanelContent: View {
         toolHeader("Pattern")
         SegmentedButtons(selection: $model.patternKind,
                          options: [.init(value: .linear, title: "Linear"), .init(value: .circular, title: "Circular")])
-        SegmentedButtons(selection: $model.patternAxis,
-                         options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z")])
+        if model.patternKind == .circular, model.patternAxisPick != nil {
+            SegmentedButtons(selection: Binding(get: { -1 }, set: { model.patternAxis = $0; model.patternAxisPick = nil; model.refreshPatternSession() }),
+                             options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z"),
+                                       .init(value: -1, title: "Picked")])
+        } else {
+            SegmentedButtons(selection: $model.patternAxis,
+                             options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z")])
+        }
         Stepper("\(model.patternCount) copies", value: $model.patternCount, in: 2...50).font(.caption)
         if model.patternKind == .linear {
             NumericField(title: "Spacing", value: $model.patternSpacing)
         } else {
             NumericField(title: "Angle", value: $model.patternAngle, unit: "°")
-            Text("About the world axis through the origin.").font(.caption2).foregroundStyle(.secondary).panelText()
+            Text(model.patternAxisPick.map { "About \($0.label) -- it follows it." }
+                 ?? "About the world axis through the origin -- or tap an edge, a round face or a plane to turn about it.")
+                .font(.caption2).foregroundStyle(.secondary).panelText()
+                .accessibilityIdentifier("pattern.axisHint")
         }
         if model.hasPatternSession {
             Text("Applied -- change any setting and it follows.").font(.caption2).foregroundStyle(.secondary).panelText()
@@ -234,6 +249,30 @@ struct ToolPanelContent: View {
                 .disabled(model.selection.faces.isEmpty)
         }
         Text("⚠ Shell before filleting: OCCT can't hollow a filleted body.").font(.caption2).foregroundStyle(.orange).panelText()
+    }
+
+    @ViewBuilder
+    private var replaceFaceInspector: some View {
+        toolHeader("Replace Face")
+        if let plan = model.replaceFacePlan {
+            Text("The face moves onto \(plan.targetName), adding or cutting material on the way.")
+                .font(.caption).foregroundStyle(.secondary).panelText()
+            HStack(spacing: 6) {
+                if model.selection.faces.count == 2 {
+                    Button("Swap") { model.replaceFaceSwapped.toggle() }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("replaceFace.swap")
+                }
+                Button("Replace") { model.applyReplaceFace() }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("replaceFace.apply")
+            }
+        } else {
+            Text(model.replaceFaceHint).font(.caption).foregroundStyle(.secondary).panelText()
+            if model.selection.faces.count == 2 {
+                Button("Swap") { model.replaceFaceSwapped.toggle() }.buttonStyle(.bordered)
+            }
+        }
     }
 
     @ViewBuilder
@@ -553,6 +592,7 @@ struct ToolPanelContent: View {
         case .polygon: return "Polygon: drag from the centre to a corner (or the middle of a side)."
         case .point: return "Point: tap to place one."
         case .trim: return "Trim: tap a piece between crossings to remove it."
+        case .extend: return "Extend: tap near a line's or arc's end to grow it to the next curve."
         }
     }
 

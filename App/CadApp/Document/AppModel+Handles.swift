@@ -239,7 +239,20 @@ extension AppModel {
         let centre = SIMD3<Float>(Float(bounds.min.x + bounds.max.x) / 2, Float(bounds.min.y + bounds.max.y) / 2,
                                   Float(bounds.min.z + bounds.max.z) / 2)
         guard let point else {
-            let corner = f(bounds.max)
+            // On the body's own vertex nearest its bounding box's top corner
+            // (U12) -- after a turn the corner itself is off in space.
+            var corner = f(bounds.max)
+            if let range = bodyRanges.first(where: { $0.nodeID == body.head }), let edges {
+                let target = corner
+                var best = Float.infinity
+                for polyline in edges.polylines where range.edges.contains(polyline.edgeIndex) && polyline.pointCount > 0 {
+                    for i in [0, polyline.pointCount - 1] {
+                        let p = SIMD3<Float>(polyline.points[i * 3], polyline.points[i * 3 + 1], polyline.points[i * 3 + 2])
+                        let d = simd_distance(p, target)
+                        if d < best { best = d; corner = p }
+                    }
+                }
+            }
             let out = corner - centre
             return DragHandleGeometry(kind: .filletRadius, anchor: corner,
                                       axis: simd_length(out) > 1e-6 ? simd_normalize(out) : SIMD3<Float>(0, 0, 1),

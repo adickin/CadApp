@@ -16,7 +16,7 @@ extension AppModel {
             commandSearchOpen = true
             return
         }
-        guard let tool = ToolHotkeys.tool(for: key, context: toolContext), canInvoke(tool) else { return }
+        guard let tool = ToolHotkeys.tool(for: key, context: toolContext, map: hotkeyMap), canInvoke(tool) else { return }
         invoke(tool)
     }
 
@@ -71,8 +71,9 @@ extension AppModel {
 
     /// Everything a box can pick, with the world points that must all fall
     /// inside it: sketch lines, circles, arcs and placed points while a
-    /// sketch is open; else bodies by their bounding-box corners (or, with
-    /// only edges allowed, edges along their length).
+    /// sketch is open; else bodies by their bounding-box corners -- or, with
+    /// bodies filtered out, faces by their mesh (U12) and edges along their
+    /// length.
     var boxSelectCandidates: [(item: SelectionItem, points: [SIMD3<Float>])] {
         if activeSketchIsPresent {
             guard let sketch = activeSketch, let solved = solvedSketch, let datum = sketchDatum else { return [] }
@@ -103,8 +104,22 @@ extension AppModel {
                 return (.body(body.base), corners)
             }
         }
-        guard selectionFilter.edges, let edges else { return [] }
-        return edges.polylines.compactMap { polyline in
+        // U12: with bodies filtered out, faces (by their mesh) and edges.
+        var result: [(item: SelectionItem, points: [SIMD3<Float>])] = []
+        if selectionFilter.faces, let mesh {
+            var byFace: [UInt32: [SIMD3<Float>]] = [:]
+            for v in 0..<mesh.vertexCount {
+                byFace[mesh.faceIds[v], default: []].append(
+                    SIMD3<Float>(mesh.vertices[v * 3], mesh.vertices[v * 3 + 1], mesh.vertices[v * 3 + 2]))
+            }
+            for (id, points) in byFace {
+                guard let item = selectionItem(for: .face(Int(id))) else { continue }
+                let step = max(1, points.count / 24)
+                result.append((item, stride(from: 0, to: points.count, by: step).map { points[$0] }))
+            }
+        }
+        guard selectionFilter.edges, let edges else { return result }
+        return result + edges.polylines.compactMap { polyline in
             guard polyline.pointCount > 0, let range = bodyRanges.first(where: { $0.edges.contains(polyline.edgeIndex) }),
                   let body = bodies.first(where: { $0.head == range.nodeID }) else { return nil }
             let step = max(1, polyline.pointCount / 8)
@@ -115,10 +130,11 @@ extension AppModel {
         }
     }
 
-    /// What a box drag picked becomes the selection.
+    /// What a box drag picked joins the selection (U12: it used to replace it;
+    /// a tap on empty canvas still clears).
     func applyBoxSelection(_ items: [SelectionItem]) {
         if !activeSketchIsPresent, selectedExtrudeID != nil { selectExtrude(nil) }
-        selection.set(items)
+        selection.set(selection.items + items.filter { !selection.items.contains($0) })
         if activeSketchIsPresent { updateSketchRenderGeometry() }
     }
 }

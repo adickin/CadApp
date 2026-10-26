@@ -83,6 +83,9 @@ struct MetalView: UIViewRepresentable {
     var gizmoLines: [AppModel.GizmoLine] = []
     /// The section view's cut (ROADMAP.md Phase U11), nil when off.
     var sectionPlane: SIMD4<Float>?
+    /// Its true cut faces, and whether only they show (U12).
+    var sectionCaps: SectionCaps?
+    var sectionOnly = false
     var measurementLines: [AppModel.MeasureLine] = []
     var measureLabels: [AppModel.MeasureLabelGeometry] = []
     var onMeasureLabelsProjected: (([Renderer.ProjectedMeasureLabel]) -> Void)?
@@ -93,6 +96,9 @@ struct MetalView: UIViewRepresentable {
     /// A world point to keep projected to the screen -- what the Smart menu
     /// and floating tool panel sit next to.
     var selectionAnchor: SIMD3<Float>?
+    /// The Move pivot, kept projected for its drag knob (U12).
+    var pivotPoint: SIMD3<Float>?
+    var onPivotProjected: ((CGPoint?) -> Void)?
     var onSelectionAnchorProjected: ((CGPoint?) -> Void)?
     var sketchGlyphs: [SketchGlyph] = []
     var onGlyphsProjected: (([Renderer.ProjectedGlyph]) -> Void)?
@@ -213,6 +219,14 @@ struct MetalView: UIViewRepresentable {
         unprojector.unproject = { [weak coordinator = context.coordinator] location in
             coordinator?.unprojectToSketchPlane(at: location)
         }
+        unprojector.ray = { [weak coordinator = context.coordinator] location in
+            guard let view = coordinator?.view, let renderer = coordinator?.renderer else { return nil }
+            return renderer.unprojectRay(at: location, viewSize: view.bounds.size)
+        }
+        unprojector.project = { [weak coordinator = context.coordinator] point in
+            guard let view = coordinator?.view, let renderer = coordinator?.renderer else { return nil }
+            return renderer.project(point, viewSize: view.bounds.size)
+        }
         unprojector.tap = { [weak coordinator = context.coordinator] location in
             coordinator?.tap(at: location, pointer: .finger, double: false)
         }
@@ -232,6 +246,8 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.update(constructionPlanes: constructionPlanes)
         context.coordinator.renderer?.selectionAnchor = selectionAnchor
         context.coordinator.renderer?.onSelectionAnchorProjected = onSelectionAnchorProjected
+        context.coordinator.renderer?.pivotPoint = pivotPoint
+        context.coordinator.renderer?.onPivotProjected = onPivotProjected
         context.coordinator.renderer?.sketchGlyphs = sketchGlyphs
         context.coordinator.renderer?.onGlyphsProjected = onGlyphsProjected
         context.coordinator.renderer?.onDistanceChanged = onCameraDistanceChanged
@@ -263,6 +279,8 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.onRingsProjected = onRingsProjected
         context.coordinator.renderer?.update(gizmoLines: gizmoLines)
         context.coordinator.renderer?.sectionPlane = sectionPlane
+        context.coordinator.renderer?.sectionOnly = sectionOnly
+        context.coordinator.renderer?.update(sectionCaps: sectionCaps)
         context.coordinator.renderer?.update(measurementLines: measurementLines)
         context.coordinator.renderer?.measureLabels = measureLabels
         context.coordinator.renderer?.onMeasureLabelsProjected = onMeasureLabelsProjected
@@ -841,6 +859,10 @@ final class SketchPlaneUnprojector {
     /// `nil` only before the first `updateUIView` -- i.e. before the Metal
     /// view exists at all, when there's nothing on screen to drag anyway.
     var unproject: ((CGPoint) -> Point2?)?
+    /// The world ray under a view point, and a world point's place on screen
+    /// (ROADMAP.md U12: dragging the Move pivot in 3D).
+    var ray: ((CGPoint) -> (origin: SIMD3<Float>, direction: SIMD3<Float>)?)?
+    var project: ((SIMD3<Float>) -> CGPoint?)?
     /// A tap on the canvas at a view-coordinate point, as if it had landed
     /// on the canvas itself (ROADMAP.md Phase 6l).
     var tap: ((CGPoint) -> Void)?

@@ -44,7 +44,10 @@ public enum Operation: Codable, Hashable, Sendable {
     /// ROADMAP.md Phase U11: `node` reflected in the plane through `origin`
     /// square to `normal`; with `keepOriginal` the reflection joins the body
     /// (a symmetric part from half of it), else the body is replaced by it.
-    case mirror(node: NodeID, origin: Point3, normal: Vector3, keepOriginal: Bool)
+    /// U12: with a `reference` (a picked flat face or plane) the plane is
+    /// re-found from it at every evaluation -- origin/normal are only where it
+    /// was when picked -- so the mirror follows the face. Absent in U11 files.
+    case mirror(node: NodeID, origin: Point3, normal: Vector3, keepOriginal: Bool, reference: GeometryRef? = nil)
     /// ROADMAP.md Phase U11: `node` repeated `pattern.count` times (the
     /// original first), every copy joined into the body.
     case pattern(node: NodeID, pattern: PatternSpec)
@@ -57,6 +60,12 @@ public enum Operation: Codable, Hashable, Sendable {
     /// given) or curved -- moved `distance` along its own normal, following
     /// its curvature: out adds material, in removes it. Push/pull for any face.
     case offsetFace(node: NodeID, point: Point3, normal: Vector3?, distance: Double)
+    /// ROADMAP.md Phase U12 (UI design doc SS6: "Replace Face"): the flat face
+    /// of `node` at `point` facing `normal` moved onto `target`'s plane or
+    /// surface -- what it sweeps through outward is added, inward cut away.
+    /// Offset Face (U11) moves a face along its own normal; this moves it onto
+    /// other geometry, tilted or curved, and follows that geometry.
+    case replaceFace(node: NodeID, point: Point3, normal: Vector3, target: GeometryRef)
 
     /// Every upstream `NodeID` this operation's evaluation depends on.
     /// `Node.inputs` is derived from this -- see the comment there for why
@@ -69,7 +78,7 @@ public enum Operation: Codable, Hashable, Sendable {
     /// never need it.
     var canInflateTolerance: Bool {
         switch self {
-        case .boolean, .fillet, .chamfer, .pushPull, .mirror, .pattern, .shell, .offsetFace:
+        case .boolean, .fillet, .chamfer, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace:
             return true
         case .box, .cylinder, .extrude, .revolve, .transform:
             return false
@@ -84,7 +93,8 @@ public enum Operation: Codable, Hashable, Sendable {
         switch self {
         case .extrude(let sketch, _, _, _), .revolve(let sketch, _, _, _):
             return sketch
-        case .box, .cylinder, .boolean, .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace:
+        case .box, .cylinder, .boolean, .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace,
+             .replaceFace:
             return nil
         }
     }
@@ -102,9 +112,46 @@ public enum Operation: Codable, Hashable, Sendable {
             case .selection(let node, _):
                 return [node]
             }
-        case .transform(let node, _), .pushPull(let node, _, _, _), .mirror(let node, _, _, _), .pattern(let node, _),
-             .shell(let node, _, _), .offsetFace(let node, _, _, _):
+        case .transform(let node, _), .pushPull(let node, _, _, _), .mirror(let node, _, _, _, _), .pattern(let node, _),
+             .shell(let node, _, _), .offsetFace(let node, _, _, _), .replaceFace(let node, _, _, _):
             return [node]
+        }
+    }
+
+    /// ROADMAP.md Phase U12: nodes this operation *refers to* (`GeometryRef`)
+    /// without building on them -- folded into `Document.dependencies(of:)`
+    /// for evaluation order and hashing, kept out of `referencedNodeIDs` so
+    /// they never count as part of this node's body.
+    public var referenceNodeIDs: [NodeID] {
+        switch self {
+        case .mirror(_, _, _, _, let ref?): return ref.node.map { [$0] } ?? []
+        case .pattern(_, .circular(_, _, _, _, let ref?)): return ref.node.map { [$0] } ?? []
+        case .replaceFace(_, _, _, let target): return target.node.map { [$0] } ?? []
+        default: return []
+        }
+    }
+
+    /// Every `GeometryRef` this operation carries.
+    public var geometryRefs: [GeometryRef] {
+        switch self {
+        case .mirror(_, _, _, _, let ref?): return [ref]
+        case .pattern(_, .circular(_, _, _, _, let ref?)): return [ref]
+        case .replaceFace(_, _, _, let target): return [target]
+        default: return []
+        }
+    }
+
+    /// The same operation with each `GeometryRef` passed through `transform`.
+    public func mappingGeometryRefs(_ transform: (GeometryRef) -> GeometryRef) -> Operation {
+        switch self {
+        case .mirror(let node, let o, let n, let keep, let ref?):
+            return .mirror(node: node, origin: o, normal: n, keepOriginal: keep, reference: transform(ref))
+        case .pattern(let node, .circular(let o, let a, let count, let angle, let ref?)):
+            return .pattern(node: node, pattern: .circular(origin: o, axis: a, count: count, angle: angle, reference: transform(ref)))
+        case .replaceFace(let node, let p, let n, let target):
+            return .replaceFace(node: node, point: p, normal: n, target: transform(target))
+        default:
+            return self
         }
     }
 }
@@ -115,12 +162,14 @@ public enum PatternSpec: Codable, Hashable, Sendable {
     case linear(direction: Vector3, spacing: Double, count: Int)
     /// `count` copies turned about the axis through `origin` along `axis`,
     /// spread evenly over `angle` degrees -- a full turn leaves no copy on
-    /// top of the first.
-    case circular(origin: Point3, axis: Vector3, count: Int, angle: Double)
+    /// top of the first. U12: with a `reference` (a picked edge, round face
+    /// or plane) the axis is re-found from it each evaluation; origin/axis
+    /// are where it was when picked. Absent in U11 files.
+    case circular(origin: Point3, axis: Vector3, count: Int, angle: Double, reference: GeometryRef? = nil)
 
     public var count: Int {
         switch self {
-        case .linear(_, _, let n), .circular(_, _, let n, _): return n
+        case .linear(_, _, let n), .circular(_, _, let n, _, _): return n
         }
     }
 
@@ -131,7 +180,7 @@ public enum PatternSpec: Codable, Hashable, Sendable {
             let u = d.normalized
             let t = spacing * Double(i)
             return .translation(dx: u.x * t, dy: u.y * t, dz: u.z * t)
-        case .circular(let origin, let axis, let n, let angle):
+        case .circular(let origin, let axis, let n, let angle, _):
             let full = abs(abs(angle) - 360) < 1e-9
             let step = n <= 1 ? 0 : angle / Double(full ? n : n - 1)
             return .rotation(axis: axis, degrees: step * Double(i), about: origin)

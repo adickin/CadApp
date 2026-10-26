@@ -77,6 +77,15 @@ extension AppModel {
 
     func togglePlaneSelection(_ id: DatumID) {
         guard !activeSketchIsPresent else { return }
+        // Mirror and Pattern take a plane as their plane or axis (U12).
+        if activeTool == .mirror {
+            mirrorTap(.plane(id))
+            return
+        }
+        if activeTool == .pattern {
+            patternTap(.plane(id))
+            return
+        }
         selection.tap(.plane(id))
     }
 
@@ -139,7 +148,8 @@ extension AppModel {
         // The Plane tool's plane-to-be (U8), drawn as selected.
         let preview = [planePreviewOutline, mirrorPlaneOutline].compactMap { $0 }.map { (id: DatumID?.none, outline: $0, selected: true) }
         return preview + doc.userPlanes.compactMap { id in
-            guard let datum = doc.datums[id] else { return nil }
+            // A plane in a hidden folder (U12) isn't drawn.
+            guard let datum = doc.datums[id], !doc.isPlaneHiddenByFolder(id) else { return nil }
             let h = Self.planeDisplayHalfSize
             let corners = [Point2(x: -h, y: -h), Point2(x: h, y: -h), Point2(x: h, y: h), Point2(x: -h, y: h), Point2(x: -h, y: -h)]
             let outline = corners.map { p -> SIMD3<Float> in
@@ -156,7 +166,7 @@ extension AppModel {
     func plane(hitBy origin: SIMD3<Float>, direction: SIMD3<Float>) -> DatumID? {
         var best: (id: DatumID, t: Float)?
         for id in doc.userPlanes {
-            guard let datum = doc.datums[id] else { continue }
+            guard let datum = doc.datums[id], !doc.isPlaneHiddenByFolder(id) else { continue }
             let n = SIMD3<Float>(Float(datum.normal.x), Float(datum.normal.y), Float(datum.normal.z))
             let o = SIMD3<Float>(Float(datum.origin.x), Float(datum.origin.y), Float(datum.origin.z))
             let denom = dot(direction, n)

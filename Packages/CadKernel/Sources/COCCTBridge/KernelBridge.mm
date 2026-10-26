@@ -36,6 +36,7 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -95,6 +96,10 @@
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Cone.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 #include <gp_Dir.hxx>
 #include <gp_GTrsf.hxx>
 #include <gp_Pln.hxx>
@@ -1842,6 +1847,306 @@ KResult k_make_compound(const KShape* const* shapes, uint32_t count, KShape** ou
             }
         }
         *outShape = new KShape{compound};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+// MARK: - ROADMAP.md Phase U12: axes, Replace Face, section faces
+
+KResult k_edge_axis(const KShape* shape, uint32_t edgeIndex, double outOrigin[3], double outDirection[3]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_edge_axis: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        if (edgeIndex >= edges.size()) {
+            setError(result, "k_edge_axis: edge index is out of range for this shape");
+            return result;
+        }
+        BRepAdaptor_Curve curve(edges[edgeIndex]);
+        gp_Pnt o;
+        gp_Dir d;
+        switch (curve.GetType()) {
+        case GeomAbs_Line: {
+            o = curve.Value(curve.FirstParameter());
+            d = curve.Line().Direction();
+            break;
+        }
+        case GeomAbs_Circle: {
+            gp_Circ c = curve.Circle();
+            o = c.Location();
+            d = c.Axis().Direction();
+            break;
+        }
+        default:
+            setError(result, "that edge is neither straight nor round, so it has no axis");
+            return result;
+        }
+        outOrigin[0] = o.X(); outOrigin[1] = o.Y(); outOrigin[2] = o.Z();
+        outDirection[0] = d.X(); outDirection[1] = d.Y(); outDirection[2] = d.Z();
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_face_axis(const KShape* shape, uint32_t faceIndex, double outOrigin[3], double outDirection[3]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_face_axis: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        if (faceIndex >= faces.size()) {
+            setError(result, "k_face_axis: face index is out of range for this shape");
+            return result;
+        }
+        BRepAdaptor_Surface surface(faces[faceIndex], true);
+        gp_Ax1 axis;
+        switch (surface.GetType()) {
+        case GeomAbs_Cylinder: axis = surface.Cylinder().Axis(); break;
+        case GeomAbs_Cone: axis = surface.Cone().Axis(); break;
+        case GeomAbs_Sphere: axis = surface.Sphere().Position().Axis(); break;
+        case GeomAbs_Torus: axis = surface.Torus().Axis(); break;
+        default:
+            setError(result, "that face isn't round, so it has no axis");
+            return result;
+        }
+        gp_Pnt o = axis.Location();
+        gp_Dir d = axis.Direction();
+        outOrigin[0] = o.X(); outOrigin[1] = o.Y(); outOrigin[2] = o.Z();
+        outDirection[0] = d.X(); outDirection[1] = d.Y(); outDirection[2] = d.Z();
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+namespace {
+
+/// A square planar face `half` mm either way of `origin`'s projection onto
+/// the plane -- an "infinite" plane, big enough to cut anything in reach.
+TopoDS_Face bigPlanarFace(const gp_Pln& plane, const gp_Pnt& near, double half) {
+    double u = 0, v = 0;
+    gp_Vec offset(plane.Location(), near);
+    u = offset.Dot(gp_Vec(plane.XAxis().Direction()));
+    v = offset.Dot(gp_Vec(plane.YAxis().Direction()));
+    return BRepBuilderAPI_MakeFace(plane, u - half, u + half, v - half, v + half).Face();
+}
+
+/// `face`'s surface grown so it cuts everything within `half` of `near`: a
+/// plane as a big square, a cylinder or cone as its whole turn over a long
+/// stretch of its axis, a sphere whole; any other surface as the face itself.
+TopoDS_Face extendedTargetFace(const TopoDS_Face& face, const gp_Pnt& near, double half) {
+    BRepAdaptor_Surface surface(face, true);
+    switch (surface.GetType()) {
+    case GeomAbs_Plane:
+        return bigPlanarFace(surface.Plane(), near, half);
+    case GeomAbs_Cylinder: {
+        gp_Cylinder c = surface.Cylinder();
+        double along = gp_Vec(c.Location(), near).Dot(gp_Vec(c.Axis().Direction()));
+        return BRepBuilderAPI_MakeFace(c, 0, 2 * M_PI, along - half, along + half).Face();
+    }
+    case GeomAbs_Cone: {
+        gp_Cone c = surface.Cone();
+        // Along the cone's own generator, never through its apex.
+        double apexV = -c.RefRadius() / std::sin(c.SemiAngle());
+        double v0 = surface.FirstVParameter(), v1 = surface.LastVParameter();
+        double lo = std::max(apexV + 1e-6 * std::abs(apexV) + 1e-9, std::min(v0, v1) - half);
+        double hi = std::max(v0, v1) + half;
+        if (apexV > std::max(v0, v1)) { hi = std::min(apexV - 1e-9, hi); lo = std::min(v0, v1) - half; }
+        return BRepBuilderAPI_MakeFace(c, 0, 2 * M_PI, lo, hi).Face();
+    }
+    case GeomAbs_Sphere:
+        return BRepBuilderAPI_MakeFace(surface.Sphere()).Face();
+    default:
+        return face;
+    }
+}
+
+TopoDS_Shape prismOf(const TopoDS_Face& face, const gp_Vec& v) {
+    BRepPrimAPI_MakePrism maker(face, v);
+    maker.Build();
+    TopoDS_Shape solid = maker.Shape();
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(solid, props);
+    if (props.Mass() < 0) solid.Reverse();
+    return solid;
+}
+
+double bboxDiagonal(const TopoDS_Shape& shape) {
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    if (box.IsVoid()) return 0;
+    return std::sqrt(box.SquareExtent());
+}
+
+} // namespace
+
+KResult k_replace_face_tools(const KShape* shape, uint32_t faceIndex,
+                             const KShape* target, uint32_t targetFaceIndex,
+                             double ox, double oy, double oz, double nx, double ny, double nz,
+                             KShape** outAdd, KShape** outRemove) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outAdd = nullptr;
+    *outRemove = nullptr;
+    if (shape == nullptr) {
+        setError(result, "k_replace_face_tools: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        if (faceIndex >= faces.size()) {
+            setError(result, "k_replace_face_tools: face index is out of range for this shape");
+            return result;
+        }
+        const TopoDS_Face& face = faces[faceIndex];
+        KFacePlane plane{};
+        if (!fillFacePlane(face, faceIndex, plane)) {
+            setError(result, "Replace Face moves a flat face -- that one is curved");
+            return result;
+        }
+        gp_Pnt pA(plane.originX, plane.originY, plane.originZ);
+        gp_Dir nA(plane.normalX, plane.normalY, plane.normalZ);
+
+        // Long enough to cross the target from anywhere on the body.
+        double reach = bboxDiagonal(shape->shape);
+        TopoDS_Face tool;
+        if (target != nullptr) {
+            std::vector<TopoDS_Face> targetFaces = enumerateFaces(target->shape);
+            if (targetFaceIndex >= targetFaces.size()) {
+                setError(result, "k_replace_face_tools: target face index is out of range");
+                return result;
+            }
+            Bnd_Box box;
+            BRepBndLib::Add(targetFaces[targetFaceIndex], box);
+            if (!box.IsVoid()) {
+                double x0, y0, z0, x1, y1, z1;
+                box.Get(x0, y0, z0, x1, y1, z1);
+                reach += pA.Distance(gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2)) + std::sqrt(box.SquareExtent());
+            }
+            BRepAdaptor_Surface ts(targetFaces[targetFaceIndex], true);
+            if (ts.GetType() == GeomAbs_Plane && std::abs(ts.Plane().Axis().Direction().Dot(nA)) < 0.02) {
+                setError(result, "the target is square to the face -- the face can't be moved onto it");
+                return result;
+            }
+            tool = extendedTargetFace(targetFaces[targetFaceIndex], pA, 4 * reach + 100);
+        } else {
+            gp_Dir nt(nx, ny, nz);
+            if (std::abs(nt.Dot(nA)) < 0.02) {
+                setError(result, "the target plane is square to the face -- the face can't be moved onto it");
+                return result;
+            }
+            gp_Pnt o(ox, oy, oz);
+            reach += pA.Distance(o);
+            tool = bigPlanarFace(gp_Pln(o, nt), pA, 4 * reach + 100);
+        }
+        double L = 2 * reach + 10;
+        TopoDS_Shape out = prismOf(face, gp_Vec(nA) * L);
+        TopoDS_Shape in = prismOf(face, gp_Vec(nA) * -L);
+
+        BRepAlgoAPI_Splitter splitter;
+        NCollection_List<TopoDS_Shape> arguments;
+        arguments.Append(out);
+        arguments.Append(in);
+        NCollection_List<TopoDS_Shape> tools;
+        tools.Append(tool);
+        splitter.SetArguments(arguments);
+        splitter.SetTools(tools);
+        splitter.Build();
+        if (!splitter.IsDone()) {
+            setError(result, "cutting the face's sweep with the target did not complete");
+            return result;
+        }
+
+        // Keep the pieces that start at the face and stop at the target --
+        // not the ones running on to the sweep's far end.
+        double tol = 1e-6 * L + 1e-6;
+        BRep_Builder builder;
+        TopoDS_Compound adds, removes;
+        builder.MakeCompound(adds);
+        builder.MakeCompound(removes);
+        int addCount = 0, removeCount = 0;
+        for (TopExp_Explorer solids(splitter.Shape(), TopAbs_SOLID); solids.More(); solids.Next()) {
+            const TopoDS_Shape& piece = solids.Current();
+            double lo = 1e300, hi = -1e300;
+            for (TopExp_Explorer vs(piece, TopAbs_VERTEX); vs.More(); vs.Next()) {
+                double s = gp_Vec(pA, BRep_Tool::Pnt(TopoDS::Vertex(vs.Current()))).Dot(gp_Vec(nA));
+                lo = std::min(lo, s);
+                hi = std::max(hi, s);
+            }
+            GProp_GProps props;
+            BRepGProp::VolumeProperties(piece, props);
+            if (std::abs(props.Mass()) < 1e-9) continue;
+            double side = gp_Vec(pA, props.CentreOfMass()).Dot(gp_Vec(nA));
+            if (side > 0) {
+                if (std::abs(lo) > tol || hi >= L - tol) continue;
+                builder.Add(adds, piece);
+                ++addCount;
+            } else {
+                if (std::abs(hi) > tol || lo <= -L + tol) continue;
+                builder.Add(removes, piece);
+                ++removeCount;
+            }
+        }
+        if (addCount == 0 && removeCount == 0) {
+            setError(result, "the target doesn't cross the face's way -- nothing to move it onto");
+            return result;
+        }
+        if (addCount > 0) *outAdd = new KShape{adds};
+        if (removeCount > 0) *outRemove = new KShape{removes};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_section_faces(const KShape* shape, double ox, double oy, double oz, double nx, double ny, double nz,
+                        KShape** outFaces) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outFaces = nullptr;
+    if (shape == nullptr) {
+        setError(result, "k_section_faces: shape is null");
+        return result;
+    }
+    try {
+        gp_Pnt o(ox, oy, oz);
+        double half = 2 * bboxDiagonal(shape->shape) + 10;
+        Bnd_Box box;
+        BRepBndLib::Add(shape->shape, box);
+        gp_Pnt near = o;
+        if (!box.IsVoid()) {
+            double x0, y0, z0, x1, y1, z1;
+            box.Get(x0, y0, z0, x1, y1, z1);
+            near = gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+        }
+        TopoDS_Face cutter = bigPlanarFace(gp_Pln(o, gp_Dir(nx, ny, nz)), near, half);
+        BRepAlgoAPI_Common common(shape->shape, cutter);
+        if (!common.IsDone()) {
+            setError(result, "sectioning the body did not complete");
+            return result;
+        }
+        TopoDS_Shape cut = common.Shape();
+        bool any = false;
+        for (TopExp_Explorer fs(cut, TopAbs_FACE); fs.More(); fs.Next()) { any = true; break; }
+        if (any) *outFaces = new KShape{cut};
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);

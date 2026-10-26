@@ -24,13 +24,13 @@ struct KeyCommands: View {
     private static let digitKeys: [(KeyEquivalent, String)] =
         (0...9).map { (KeyEquivalent(Character("\($0)")), "\($0)") } + [(".", ".")]
 
-    /// Every letter some tool uses, in either context, plus X.
-    private static let letters: [Character] =
-        Array(Set(ToolHotkeys.model.keys).union(ToolHotkeys.sketch.keys).union(["x"])).sorted()
+    /// Every letter some tool uses, in either context, plus X -- from the
+    /// user's own keys (U12), so a remapped letter works at once.
+    private var letters: [Character] { Array(model.hotkeyMap.allKeys.union(ToolHotkeys.reserved)).sorted() }
 
     var body: some View {
         // Search's own field and an open numpad take the keys meanwhile.
-        let standAside = keyboard.numpadsOpen > 0 || model.commandSearchOpen
+        let standAside = keyboard.numpadsOpen > 0 || model.commandSearchOpen || model.hotkeyEditorOpen
         ZStack {
             ForEach(Self.digitKeys, id: \.1) { key, name in
                 // No title: these are keys, not something to find on screen.
@@ -38,7 +38,7 @@ struct KeyCommands: View {
                     .keyboardShortcut(key, modifiers: [])
                     .disabled(standAside)
             }
-            ForEach(Self.letters, id: \.self) { letter in
+            ForEach(letters, id: \.self) { letter in
                 Button { model.hotkey(letter) } label: { Color.clear }
                     .keyboardShortcut(KeyEquivalent(letter), modifiers: [])
                     .disabled(standAside)
@@ -104,7 +104,7 @@ struct CommandSearchView: View {
                                 Image(systemName: tool.icon).frame(width: 22)
                                 Text(tool.title).font(.callout)
                                 Spacer()
-                                if let key = ToolHotkeys.key(for: tool.id) {
+                                if let key = ToolHotkeys.key(for: tool.id, map: model.hotkeyMap) {
                                     Text(String(key).uppercased())
                                         .font(.caption.monospaced())
                                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -197,6 +197,88 @@ struct BoxSelectLayer: View {
                 .frame(width: rect.width, height: rect.height)
                 .position(x: rect.midX, y: rect.midY)
                 .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Keyboard shortcuts (ROADMAP.md Phase U12; UI design doc SS12: hotkeys
+/// "remappable later"): every tool with its key, model and sketch apart. Tap
+/// a tool, then type a letter; a letter another tool had swaps with it.
+struct HotkeyEditorView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing: ToolID?
+    @State private var typed = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            List {
+                section("Model", context: .model)
+                section("Sketch", context: .sketch)
+                Section {
+                    Text("X always opens command search. Keys only act when the tool can run.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Keyboard Shortcuts")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset All") { model.hotkeyMap = .defaults; editing = nil }
+                        .disabled(model.hotkeyMap == .defaults)
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private func section(_ title: String, context: ToolContext) -> some View {
+        Section(title) {
+            ForEach(ToolRegistry.all.filter { $0.context == context && AppModel.implementedTools.contains($0.id) }) { tool in
+                row(tool)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ tool: ToolSpec) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: tool.icon).frame(width: 22)
+            Text(tool.title)
+            Spacer()
+            if editing == tool.id {
+                TextField("Letter", text: $typed)
+                    .focused($focused)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .multilineTextAlignment(.center)
+                    .frame(width: 64)
+                    .onChange(of: typed) { _, new in
+                        guard let c = new.last else { return }
+                        model.hotkeyMap.assign(c, to: tool.id)
+                        editing = nil
+                        typed = ""
+                    }
+                    .onAppear { focused = true }
+                    .accessibilityIdentifier("hotkey.field")
+                Button("None") { model.hotkeyMap.assign(nil, to: tool.id); editing = nil }
+                    .font(.caption)
+            } else {
+                Button {
+                    typed = ""
+                    editing = tool.id
+                } label: {
+                    Text(model.hotkeyMap.key(for: tool.id).map { String($0).uppercased() } ?? "—")
+                        .font(.callout.monospaced())
+                        .frame(minWidth: 28)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(tool.title) key")
+                .accessibilityIdentifier("hotkey.\(tool.id.rawValue)")
+            }
         }
     }
 }

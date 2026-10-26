@@ -102,18 +102,22 @@ vertex FaceVertexOut vertex_main(FaceVertexIn in [[stage_in]],
 // same readability win, far less machinery. Worth revisiting only if manual
 // testing shows the rim reads as "shading," not "outline."
 fragment FaceFragmentOut fragment_main(FaceVertexOut in [[stage_in]],
-                                        bool frontFacing [[front_facing]],
                                         constant Uniforms& uniforms [[buffer(1)]],
                                         constant uint* selection [[buffer(2)]]) {
-    if (sectionCuts(uniforms, in.worldPosition)) discard_fragment();
-    // Under a section the inside of the part shows through the cut: its back
-    // faces, drawn flat in the section colour, read as the cut face.
-    if (!frontFacing) {
+    // ROADMAP.md U12: the section's real cut faces (lineKind 10), lying on
+    // the cut plane -- never clipped by it, never pickable, lit gently so the
+    // cut reads as a surface rather than a flat sticker.
+    if (uniforms.lineKind == 10) {
+        float3 cdx = dfdx(in.worldPosition);
+        float3 cdy = dfdy(in.worldPosition);
+        float3 cn = normalize(cross(cdx, cdy));
+        float facing = abs(dot(cn, normalize(uniforms.eye.xyz - in.worldPosition)));
         FaceFragmentOut cut;
-        cut.color = float4(kSectionColor, 1.0);
-        cut.id = in.faceId + 1;
+        cut.color = float4(kSectionColor * (0.7 + 0.3 * facing), 1.0);
+        cut.id = 0;
         return cut;
     }
+    if (sectionCuts(uniforms, in.worldPosition)) discard_fragment();
     float3 dx = dfdx(in.worldPosition);
     float3 dy = dfdy(in.worldPosition);
     float3 normal = normalize(cross(dx, dy));
@@ -290,6 +294,16 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
                      : in.edgeId == 6 ? kSectionColor
                                       : float3(1.0, 1.0, 1.0);
         out.color = float4(color, 1.0);
+        out.id = 0;
+        return out;
+    }
+
+    // The outline of the section's cut faces (ROADMAP.md U12, UI design doc
+    // SS8: "wireframe silhouettes on the cut faces"): a dark rust line round
+    // every cut, on the plane, so never clipped by it.
+    if (uniforms.lineKind == 11) {
+        EdgeFragmentOut out;
+        out.color = float4(kSectionColor * 0.35, 1.0);
         out.id = 0;
         return out;
     }

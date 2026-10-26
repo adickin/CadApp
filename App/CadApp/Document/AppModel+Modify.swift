@@ -3,22 +3,45 @@ import simd
 import CadKernel
 
 /// The plane Mirror reflects in (ROADMAP.md Phase U11): a world plane through
-/// the origin, or a flat face or plane the user tapped.
+/// the origin, or a flat face or plane the user tapped -- since U12 remembered
+/// by a `GeometryRef`, so the mirror follows it.
 enum MirrorPlane: Hashable {
     case yz, xz, xy
-    case picked(origin: Point3, normal: Vector3)
+    case picked(origin: Point3, normal: Vector3, reference: GeometryRef?)
 
     var plane: (origin: Point3, normal: Vector3) {
         switch self {
         case .yz: return (.zero, Vector3(x: 1, y: 0, z: 0))
         case .xz: return (.zero, Vector3(x: 0, y: 1, z: 0))
         case .xy: return (.zero, Vector3(x: 0, y: 0, z: 1))
-        case .picked(let o, let n): return (o, n)
+        case .picked(let o, let n, _): return (o, n)
         }
+    }
+
+    var reference: GeometryRef? {
+        if case .picked(_, _, let ref) = self { return ref }
+        return nil
     }
 }
 
+/// The axis a circular Pattern turns about (ROADMAP.md U12): a world axis
+/// through the origin, or a picked edge, round face or plane (its normal).
+struct PatternAxisPick: Equatable {
+    let reference: GeometryRef
+    let origin: Point3
+    let axis: Vector3
+    let label: String
+}
+
 enum PatternKind: Equatable { case linear, circular }
+
+/// The section view's true cut faces (ROADMAP.md U12) and their outlines,
+/// for the renderer; `generation` tells it when to re-upload.
+struct SectionCaps {
+    let generation: Int
+    let mesh: Mesh
+    let outlines: EdgePolylines
+}
 
 /// ROADMAP.md Phase U11 (UI design doc SS6 Modify group: "Shell, ... Offset
 /// Face, ... Mirror, Pattern"; SS8: section and saved views; SS9: folders).
@@ -36,19 +59,26 @@ extension AppModel {
     /// plane (the body stays chosen); anything else picks the body.
     func mirrorTap(_ item: SelectionItem) {
         switch item {
-        case .face(_, let point, let normal?) where modifyBody != nil:
-            mirrorPlane = .picked(origin: point, normal: normal)
+        case .face(let base, let point, let normal?) where modifyBody != nil:
+            mirrorPlane = .picked(origin: point, normal: normal, reference: headRef(of: base).map {
+                .face(node: $0, point: point, normal: normal) })
         case .plane(let id):
-            if let datum = doc.datums[id] { mirrorPlane = .picked(origin: datum.origin, normal: datum.normal) }
+            if let datum = doc.datums[id] { mirrorPlane = .picked(origin: datum.origin, normal: datum.normal, reference: .datum(id)) }
         default:
             if let body = item.body { selection.set([.body(body)]) }
         }
     }
 
+    /// The node a reference picked on body `base` names: the body as it is now.
+    func headRef(of base: NodeID) -> NodeID? {
+        bodies.first { $0.base == base }?.head
+    }
+
     func applyMirror() {
         guard let body = modifyBody else { return }
         let (origin, normal) = mirrorPlane.plane
-        guard doc.appendStep(.mirror(node: body.head, origin: origin, normal: normal, keepOriginal: mirrorKeepOriginal)) != nil else { return }
+        guard doc.appendStep(.mirror(node: body.head, origin: origin, normal: normal, keepOriginal: mirrorKeepOriginal,
+                                     reference: mirrorPlane.reference)) != nil else { return }
         reevaluate()
         endTool()
     }
@@ -77,8 +107,59 @@ extension AppModel {
         let v = Vector3(x: axis[0], y: axis[1], z: axis[2])
         switch patternKind {
         case .linear: return .linear(direction: v, spacing: patternSpacing, count: max(1, patternCount))
-        case .circular: return .circular(origin: .zero, axis: v, count: max(1, patternCount), angle: patternAngle)
+        case .circular:
+            if let pick = patternAxisPick {
+                return .circular(origin: pick.origin, axis: pick.axis, count: max(1, patternCount), angle: patternAngle,
+                                 reference: pick.reference)
+            }
+            return .circular(origin: .zero, axis: v, count: max(1, patternCount), angle: patternAngle)
         }
+    }
+
+    /// A tap while Pattern is open: for a circular pattern, a straight or round
+    /// edge, a round face or a plane becomes the axis (U12); anything else
+    /// picks the body.
+    func patternTap(_ item: SelectionItem) {
+        if patternKind == .circular, modifyBody != nil, let pick = patternAxis(from: item) {
+            patternAxisPick = pick
+            refreshPatternSession()
+            return
+        }
+        if let body = item.body { selection.set([.body(body)]) }
+    }
+
+    private func patternAxis(from item: SelectionItem) -> PatternAxisPick? {
+        let reference: GeometryRef
+        let label: String
+        switch item {
+        case .edge(let base, let point):
+            guard let head = headRef(of: base) else { return nil }
+            reference = .edge(node: head, point: point)
+            label = "a picked edge"
+        case .face(let base, let point, nil):
+            guard let head = headRef(of: base) else { return nil }
+            reference = .face(node: head, point: point, normal: nil)
+            label = "a round face's axis"
+        case .plane(let id):
+            reference = .datum(id)
+            label = "\(doc.planeName(id))'s normal"
+        default:
+            return nil
+        }
+        guard let axis = try? GeometryResolver.axis(of: reference, datums: doc.datums, shapeFor: { [evaluatedShapes] node in
+            guard let shape = evaluatedShapes[node] else { throw EvaluationError.missingNode(node) }
+            return shape
+        }) else { return nil }
+        return PatternAxisPick(reference: reference, origin: axis.origin, axis: axis.direction, label: label)
+    }
+
+    /// The circular pattern's picked axis, drawn while Pattern is open.
+    var patternAxisLine: [SIMD3<Float>]? {
+        guard activeTool == .pattern, patternKind == .circular, let pick = patternAxisPick else { return nil }
+        let h = sceneBounds.map { b in max(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z) } ?? 50
+        let u = pick.axis.normalized, o = pick.origin
+        return [f(Point3(x: o.x - u.x * h, y: o.y - u.y * h, z: o.z - u.z * h)),
+                f(Point3(x: o.x + u.x * h, y: o.y + u.y * h, z: o.z + u.z * h))]
     }
 
     var hasPatternSession: Bool { patternSessionNode.map { doc.nodes[$0] != nil } ?? false }
@@ -173,9 +254,53 @@ extension AppModel {
         }
     }
 
+    // MARK: - Replace Face (ROADMAP.md U12)
+
+    /// What Replace Face would do with the selection: the flat face that
+    /// moves (the first face picked, or the second after Swap) and what it
+    /// moves onto -- the other face, or a selected plane.
+    var replaceFacePlan: (face: (base: NodeID, point: Point3, normal: Vector3), target: GeometryRef, targetName: String)? {
+        let faces = selection.items.compactMap { item -> (base: NodeID, point: Point3, normal: Vector3?)? in
+            if case .face(let base, let point, let normal) = item { return (base, point, normal) }
+            return nil
+        }
+        let ordered = replaceFaceSwapped && faces.count == 2 ? faces.reversed() : faces
+        guard let moving = ordered.first, let movingNormal = moving.normal else { return nil }
+        if ordered.count == 2 {
+            let t = ordered[1]
+            guard let head = headRef(of: t.base) else { return nil }
+            let name = (bodies.first { $0.base == t.base }?.name ?? "a body") + (t.normal == nil ? "'s curved face" : "'s face")
+            return ((moving.base, moving.point, movingNormal), .face(node: head, point: t.point, normal: t.normal), name)
+        }
+        if faces.count == 1, let plane = selection.planes.first {
+            return ((moving.base, moving.point, movingNormal), .datum(plane), doc.planeName(plane))
+        }
+        return nil
+    }
+
+    /// Why Replace Face can't run yet, for its panel.
+    var replaceFaceHint: String {
+        let faces = selection.faces.count
+        if replaceFacePlan != nil { return "" }
+        if faces == 0 { return "Tap the flat face to move, then the face or plane to move it onto." }
+        if faces == 1 && selection.planes.isEmpty { return "Now tap the face or plane to move it onto." }
+        return "The face that moves has to be flat -- try Swap."
+    }
+
+    func applyReplaceFace() {
+        guard let plan = replaceFacePlan, let body = bodies.first(where: { $0.base == plan.face.base }) else { return }
+        guard doc.appendStep(.replaceFace(node: body.head, point: plan.face.point, normal: plan.face.normal,
+                                          target: plan.target)) != nil else { return }
+        replaceFaceSwapped = false
+        selection.set([.body(body.base)])
+        endTool()
+        reevaluate()
+    }
+
     /// The tool sessions end when their tool does, or their selection moves on.
     func endModifySessionsIfNeeded() {
-        if activeTool != .pattern { patternSessionNode = nil }
+        if activeTool != .replaceFace { replaceFaceSwapped = false }
+        if activeTool != .pattern { patternSessionNode = nil; patternAxisPick = nil }
         if activeTool != .shell { shellSessionNode = nil }
         if activeTool != .offsetFace { offsetFaceNode = nil }
         if let node = offsetFaceNode, doc.nodes[node] == nil || offsetFaceTarget == nil { offsetFaceNode = nil }
@@ -211,6 +336,38 @@ extension AppModel {
     func move(_ body: BodySummary, toFolder folder: FolderID?) {
         doc.move(body: body.base, toFolder: folder)
         reevaluate()
+    }
+
+    // U12: sketches, planes and folders in folders.
+
+    func move(sketch id: SketchID, toFolder folder: FolderID?) {
+        doc.move(sketch: id, toFolder: folder)
+        reevaluate()
+    }
+
+    func move(plane id: DatumID, toFolder folder: FolderID?) {
+        doc.move(plane: id, toFolder: folder)
+        reevaluate()
+    }
+
+    func move(folder id: FolderID, into parent: FolderID?) {
+        guard doc.move(folder: id, into: parent) else { return }
+        reevaluate()
+    }
+
+    func addFolder(in parent: FolderID?) {
+        doc.addFolder(in: parent)
+        reevaluate()
+    }
+
+    /// Folders `id` may move into: any that isn't itself or inside it.
+    func folderDestinations(for id: FolderID) -> [FolderID] {
+        doc.orderedFolders.filter { !doc.folderAncestry($0).contains(id) }
+    }
+
+    /// A folder's name with the folders it's inside, for menus ("Outer / Inner").
+    func folderPath(_ id: FolderID) -> String {
+        doc.folderAncestry(id).reversed().compactMap { doc.folders[$0]?.name }.joined(separator: " / ")
     }
 
     // MARK: - Section view
@@ -264,6 +421,46 @@ extension AppModel {
         axis[s.axis] = 1
         let centre = outline.dropLast().reduce(SIMD3<Float>.zero, +) / 4
         return DragHandleGeometry(kind: .sectionOffset, anchor: centre, axis: axis, symmetric: false, outline: outline, value: s.offset)
+    }
+
+    /// Computes the section's cut faces for every drawn body -- off the main
+    /// thread, on copies (meshing writes into a shape), the latest request
+    /// winning: one that arrives mid-computation runs once it's done.
+    func refreshSectionCaps() {
+        guard let s = section, !displayedBodies.isEmpty else {
+            sectionCaps = nil
+            return
+        }
+        guard !sectionCapsInFlight else {
+            sectionCapsPending = true
+            return
+        }
+        sectionCapsInFlight = true
+        sectionCapsGeneration &+= 1
+        let generation = sectionCapsGeneration
+        let shapes = displayedBodies.map(\.shape)
+        let origin = s.origin, normal = s.normal, deflection = currentDeflection
+        Task.detached(priority: .userInitiated) {
+            let caps = shapes.compactMap { shape -> (mesh: Mesh, edges: EdgePolylines)? in
+                guard let copy = try? shape.copied(),
+                      let faces = try? copy.sectionFaces(origin: origin, normal: normal),
+                      let mesh = try? faces.tessellated(deflection: deflection),
+                      let edges = try? faces.edgePolylines(deflection: deflection) else { return nil }
+                return (mesh, edges)
+            }
+            let merged = AppModel.merged(caps)
+            await MainActor.run {
+                self.sectionCapsInFlight = false
+                if self.section != nil {
+                    self.sectionCaps = merged.map { SectionCaps(generation: generation, mesh: $0.mesh, outlines: $0.edges) }
+                        ?? SectionCaps(generation: generation, mesh: .empty, outlines: .empty)
+                }
+                if self.sectionCapsPending {
+                    self.sectionCapsPending = false
+                    self.refreshSectionCaps()
+                }
+            }
+        }
     }
 
     // MARK: - Saved views

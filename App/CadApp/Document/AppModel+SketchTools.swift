@@ -109,6 +109,20 @@ extension AppModel {
         }
     }
 
+    /// A tap with Extend armed (ROADMAP.md U12): the line or arc under it
+    /// grows from its nearer end to the next curve it meets.
+    func extend(at point: Point2) {
+        guard var sketch = activeSketch, let solved = solvedSketch,
+              let id = nearestSketchEntity(to: point) else { return }
+        guard SketchTrim.extend(id, at: point, in: &sketch, solved: solved) else {
+            sketchErrorMessage = "Nothing ahead to extend to -- or that end is joined to something else."
+            return
+        }
+        sketchErrorMessage = nil
+        selection.clear()
+        applySketchEdit(sketch)
+    }
+
     // MARK: - Offset
 
     /// The selection as one chain of pieces: a region's outline, a circle, or
@@ -214,50 +228,37 @@ extension AppModel {
 
     /// Flattens body edges onto the sketch as fixed construction geometry: the
     /// body a face sketch sits on, or every visible body under a plane sketch.
+    /// Since U12 the geometry stays linked to the body (`Sketch.projections`)
+    /// and follows it when it changes -- except a body built from this very
+    /// sketch, which would be a cycle and stays a snapshot.
     func projectEdges() {
-        guard var sketch = activeSketch, let datum = activeSketchTrueDatum, let edges else { return }
-        let heads: Set<NodeID>
+        guard var sketch = activeSketch, let datum = activeSketchTrueDatum else { return }
+        let heads: [NodeID]
         if case .face(let face) = sketch.plane, let body = doc.body(containing: face.node) {
             heads = [body.head]
         } else {
-            heads = Set(doc.visibleBodies.map(\.head))
+            heads = doc.visibleBodies.map(\.head)
         }
-        let ranges = bodyRanges.filter { heads.contains($0.nodeID) }.map(\.edges)
-        let polylines: [[Point3]] = edges.polylines.compactMap { polyline in
-            guard ranges.contains(where: { $0.contains(polyline.edgeIndex) }) else { return nil }
-            return (0..<polyline.pointCount).map {
-                Point3(x: Double(polyline.points[$0 * 3]), y: Double(polyline.points[$0 * 3 + 1]), z: Double(polyline.points[$0 * 3 + 2]))
+        var added = 0, snapshots = 0
+        for head in heads where !sketch.projections.contains(where: { $0.source == head }) {
+            guard let shape = evaluatedShapes[head],
+                  let curves = try? SketchProjection.curves(of: shape, onto: datum), !curves.isEmpty else { continue }
+            let ids = SketchProjection.add(curves, to: &sketch)
+            added += ids.count
+            if let editing = editingSketchID, doc.node(head, dependsOnSketch: editing) {
+                snapshots += 1
+            } else {
+                sketch.projections.append(SketchProjectionLink(source: head, entities: ids))
             }
         }
-        let curves = SketchProjection.project(polylines, onto: datum)
-        guard !curves.isEmpty else {
-            sketchErrorMessage = "No edges to project."
+        guard added > 0 else {
+            sketchErrorMessage = heads.isEmpty ? "No edges to project." : "Those edges are already projected."
             return
         }
-        func fixedPoint(_ p: Point2) -> SketchPointID {
-            if let existing = sketch.points.first(where: { $0.value.distance(to: p) < 1e-6 && sketch.constraints.values.contains(.fixed($0.key)) })?.key {
-                return existing
-            }
-            let id = sketch.addPoint(p)
-            sketch.addConstraint(.fixed(id))
-            return id
-        }
-        for curve in curves {
-            let id: SketchEntityID
-            switch curve {
-            case .line(let a, let b):
-                id = sketch.addEntity(.line(p1: fixedPoint(a), p2: fixedPoint(b)))
-            case .circle(let c, let r):
-                id = sketch.addEntity(.circle(center: fixedPoint(c), radius: r))
-                sketch.addConstraint(.radius(id, r))
-            case .arc(let c, let r, let s, let e):
-                id = sketch.addEntity(.arc(center: fixedPoint(c), radius: r, startAngle: s, endAngle: e))
-                sketch.addConstraint(.coincident(.arcStart(id), .point(fixedPoint(Point2(x: c.x + r * cos(s), y: c.y + r * sin(s))))))
-                sketch.addConstraint(.coincident(.arcEnd(id), .point(fixedPoint(Point2(x: c.x + r * cos(e), y: c.y + r * sin(e))))))
-            }
-            sketch.construction.insert(id)
-        }
         applySketchEdit(sketch)
+        if snapshots > 0 {
+            sketchErrorMessage = "A body built from this sketch was projected as it is now -- it can't follow itself."
+        }
     }
 
     // MARK: - Construction

@@ -161,6 +161,7 @@ extension AppModel {
         }
         lines += snapGuideLines.map { GizmoLine(points: $0, tag: 4) }
         if let outline = sectionOutline { lines.append(GizmoLine(points: outline, tag: 6)) }
+        if let axis = patternAxisLine { lines += Self.dashed(from: axis[0], to: axis[1], dashes: 40).map { GizmoLine(points: $0, tag: 5) } }
         return lines
     }
 
@@ -199,6 +200,14 @@ extension AppModel {
         guard let body = moveBody, let inverse = doc.trailingMove(of: body.head).rigidInverse else { return }
         movePivots[body.base] = inverse.apply(point)
         objectWillChange.send()
+    }
+
+    /// What a dragged pivot snaps to (U12): every vertex and edge middle
+    /// drawn, the origin, and the body's own middle.
+    var pivotSnapTargets: [SIMD3<Float>] {
+        var targets = glyphSnapTargets().map { f($0) }
+        if let body = moveBody, let b = evaluatedBounds[body.head] { targets.append((f(b.min) + f(b.max)) / 2) }
+        return targets
     }
 
     func resetMovePivot() {

@@ -26,8 +26,9 @@ public enum InteractionState: Hashable, Sendable {
 
 public enum SketchDrawTool: String, CaseIterable, Hashable, Sendable {
     /// Arc (three points), Centre Arc, Polygon, Point and Trim since U9 --
-    /// Trim is a pen too: armed, a tap cuts instead of selecting.
-    case line, rectangle, circle, arc, arcCenter, polygon, point, trim
+    /// Trim is a pen too: armed, a tap cuts instead of selecting. Extend
+    /// (U12) likewise: a tap lengthens.
+    case line, rectangle, circle, arc, arcCenter, polygon, point, trim, extend
 
     public var toolID: ToolID {
         switch self {
@@ -39,6 +40,7 @@ public enum SketchDrawTool: String, CaseIterable, Hashable, Sendable {
         case .polygon: return .polygon
         case .point: return .point
         case .trim: return .trim
+        case .extend: return .extend
         }
     }
 
@@ -52,6 +54,7 @@ public enum SketchDrawTool: String, CaseIterable, Hashable, Sendable {
         case .polygon: self = .polygon
         case .point: self = .point
         case .trim: self = .trim
+        case .extend: self = .extend
         default: return nil
         }
     }

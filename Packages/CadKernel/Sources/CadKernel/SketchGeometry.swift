@@ -203,7 +203,34 @@ public enum SketchGeometry {
             moved[i] = moved[i].withEnd(meet)
             moved[j] = moved[j].withStart(meet)
         }
-        return moved
+        return closed ? moved : removingLoops(moved)
+    }
+
+    /// ROADMAP.md Phase U12: an open chain offset inward past a short piece
+    /// or a tight bend comes back crossing itself -- a little loop (often a
+    /// piece running backwards) between two pieces that now cross. Each such
+    /// loop is cut out at the crossing, earliest first, until none is left.
+    static func removingLoops(_ chain: [Piece]) -> [Piece] {
+        var pieces = chain
+        var changed = true
+        while changed {
+            changed = false
+            search: for i in pieces.indices {
+                for j in pieces.indices.reversed() where j > i + 1 {
+                    guard let p = pieces[i].curve, let q = pieces[j].curve else { continue }
+                    let crossings = intersections(p, q).filter {
+                        $0.distance(to: pieces[i].start) > 1e-7 && $0.distance(to: pieces[j].end) > 1e-7
+                    }
+                    // The crossing nearest the first piece's start keeps the most of it.
+                    guard let x = crossings.min(by: { p.parameter(of: $0) < p.parameter(of: $1) }) else { continue }
+                    let kept = [pieces[i].withEnd(x)] + [pieces[j].withStart(x)]
+                    pieces.replaceSubrange(i...j, with: kept)
+                    changed = true
+                    break search
+                }
+            }
+        }
+        return pieces
     }
 
     /// The pieces' underlying lines and circles crossing, ends ignored.
@@ -292,6 +319,17 @@ extension SketchGeometry.Curve {
 }
 
 extension SketchGeometry.Piece {
+    /// The piece as `intersections` takes it (nil for a whole circle).
+    var curve: SketchGeometry.Curve? {
+        switch self {
+        case .line(let a, let b): return .segment(a, b)
+        case .arc(let c, let r, let a, let b, let ccw):
+            let s = SketchGeometry.angle(of: a, around: c), e = SketchGeometry.angle(of: b, around: c)
+            return ccw ? .arc(center: c, radius: r, start: s, end: e) : .arc(center: c, radius: r, start: e, end: s)
+        case .circle: return nil
+        }
+    }
+
     func withEnd(_ p: Point2) -> SketchGeometry.Piece {
         switch self {
         case .line(let a, _): return .line(from: a, to: p)

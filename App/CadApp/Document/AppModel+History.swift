@@ -32,6 +32,12 @@ extension AppModel {
     /// Replaces the open step's settings -- one undo step; later steps rebuild.
     func updateStep(_ operation: CadKernel.Operation) {
         guard let id = editingStepID, doc.nodes[id]?.operation != operation else { return }
+        // A Move edited here carries measurements, face sketches and
+        // references on it along, as the Move tool's edits do (U12).
+        if case .transform(_, let matrix) = operation, matrix.isRigid, doc.replaceMove(of: id, with: matrix) {
+            reevaluate()
+            return
+        }
         doc.replaceOperation(of: id, with: operation)
         reevaluate()
     }

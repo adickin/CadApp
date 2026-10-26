@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 import CadKernel
 
 /// Holds the latest screen-projected sketch dimension labels
@@ -229,7 +230,10 @@ struct DragHandleView: View {
                     let along = value.translation.width * start.direction.dx + value.translation.height * start.direction.dy
                     // A symmetric extrusion's far end only travels half the change.
                     let mm = Double(along / start.pointsPerMM) * (start.symmetric ? 2 : 1)
-                    model.updateDragHandle(handle.kind, value: ((start.value + mm) * 10).rounded() / 10)
+                    // Fast drags snap (U12): flush with geometry, else round numbers.
+                    let speed = Double(hypot(value.velocity.width, value.velocity.height))
+                    model.updateDragHandle(handle.kind, value: ((start.value + mm) * 10).rounded() / 10,
+                                           speed: speed, pointsPerMM: Double(start.pointsPerMM) / (start.symmetric ? 2 : 1))
                 }
                 .onEnded { _ in
                     guard dragStart != nil else {
@@ -469,6 +473,93 @@ struct RotateKnobView: View {
 
     private static func angle(of p: CGPoint, around c: CGPoint) -> Double {
         atan2(Double(p.y - c.y), Double(p.x - c.x))
+    }
+}
+
+// MARK: - Move pivot knob (ROADMAP.md Phase U12)
+
+struct PivotKnobLayer: View {
+    @ObservedObject var overlay: PivotOverlay
+    @ObservedObject var model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    var body: some View {
+        if model.moveToolActive, model.moveBody != nil, !model.pickingMovePivot, let point = overlay.point {
+            PivotKnobView(point: point, model: model, unprojector: unprojector)
+        }
+    }
+}
+
+/// The Move pivot as a knob (UI design doc SS7: "a move/rotate manipulator
+/// with a movable center"): drag it about in the plane facing the camera;
+/// within a finger's width of a vertex or an edge's middle -- on any body,
+/// its own included -- it snaps there. U8 could only pick the pivot by
+/// tapping a face or an edge after "Pick Pivot".
+struct PivotKnobView: View {
+    let point: CGPoint
+    let model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    private struct DragState {
+        let start: CGPoint
+        let pivot: SIMD3<Float>
+        let normal: SIMD3<Float>
+        let targets: [(world: SIMD3<Float>, screen: CGPoint)]
+    }
+    @State private var drag: DragState?
+    @State private var snapped = false
+
+    private static let dragThreshold: CGFloat = 4
+    private static let snapPoints: CGFloat = 14
+
+    var body: some View {
+        ZStack {
+            Circle().fill(Color.white.opacity(0.92))
+            Circle().strokeBorder(snapped ? Color.pink : Color.black.opacity(0.55), lineWidth: snapped ? 3 : 1.5)
+            Image(systemName: "scope").font(.system(size: 13, weight: .bold)).foregroundStyle(.black.opacity(0.7))
+        }
+        .frame(width: 30, height: 30)
+        .shadow(radius: 2)
+        .contentShape(Circle())
+        .accessibilityIdentifier("move.pivotKnob")
+        .position(point)
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    if drag == nil {
+                        guard hypot(value.translation.width, value.translation.height) > Self.dragThreshold,
+                              let pivot = model.movePivotWorld.map({ model.f($0) }),
+                              let ray = unprojector.ray?(point) else { return }
+                        let targets = model.pivotSnapTargets.compactMap { world in
+                            unprojector.project?(world).map { (world, $0) }
+                        }
+                        drag = DragState(start: point, pivot: pivot, normal: simd_normalize(ray.direction), targets: targets)
+                    }
+                    guard let state = drag else { return }
+                    let s = CGPoint(x: state.start.x + value.translation.width, y: state.start.y + value.translation.height)
+                    if let near = state.targets.min(by: { hypot($0.screen.x - s.x, $0.screen.y - s.y) < hypot($1.screen.x - s.x, $1.screen.y - s.y) }),
+                       hypot(near.screen.x - s.x, near.screen.y - s.y) <= Self.snapPoints {
+                        snapped = true
+                        model.setMovePivot(world: Point3(x: Double(near.world.x), y: Double(near.world.y), z: Double(near.world.z)))
+                        return
+                    }
+                    snapped = false
+                    guard let ray = unprojector.ray?(s) else { return }
+                    let denom = simd_dot(ray.direction, state.normal)
+                    guard abs(denom) > 1e-6 else { return }
+                    let t = simd_dot(state.pivot - ray.origin, state.normal) / denom
+                    let w = ray.origin + ray.direction * t
+                    model.setMovePivot(world: Point3(x: Double(w.x), y: Double(w.y), z: Double(w.z)))
+                }
+                .onEnded { _ in
+                    guard drag != nil else {
+                        unprojector.tap?(point) // never moved: a tap on what's underneath
+                        return
+                    }
+                    drag = nil
+                    snapped = false
+                }
+        )
     }
 }
 

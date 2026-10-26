@@ -47,9 +47,12 @@ so is the whole touch-first UI from the UI design doc (phases U1-U11):
 select-then-act with a Smart menu, drag handles for every number, a Move
 gizmo with rotation and copy, a full set of sketch tools and constraints,
 command search and hotkeys, selection filters and box select, mirror,
-pattern, shell, offset face, folders, section and saved views. None of the
-U-phases is confirmed on a device yet -- that's the next step (Phase D in
-[`ROADMAP.md`](./ROADMAP.md)), followed by the U12 follow-ups, files and
-export polish (Phase 6) and the v1 acceptance test (Phase 7).
+pattern, shell, offset face, folders, section and saved views -- plus the
+U12 follow-ups (Replace Face, glyph snapping and a draggable pivot, Extend,
+live projection, real section caps, references that follow their geometry,
+nested folders, remappable hotkeys). None of the U-phases is confirmed on a
+device yet -- that's the next step (Phase D in [`ROADMAP.md`](./ROADMAP.md)),
+followed by files and export polish (Phase 6) and the v1 acceptance test
+(Phase 7).
 [`CHANGELOG.md`](./CHANGELOG.md) has what changed, phase by phase.
 

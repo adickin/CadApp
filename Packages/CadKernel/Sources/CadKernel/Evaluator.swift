@@ -210,7 +210,9 @@ private func evaluateOperation(
         return (try Shape.cylinder(base: base, axis: axis, radius: radius, height: height), nil)
 
     case .extrude(let sketchID, let region, let distance, let direction):
-        guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
+        guard let stored = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
+        // ROADMAP.md Phase U12: projected geometry as its body is now.
+        let sketch = SketchProjection.refreshed(stored, datums: document.datums, shapeFor: shape(for:))
         let datum = try SketchPlaneResolver.datum(
             for: sketch.plane, datums: document.datums, shapeForNode: shape(for:))
         let profile = try profileSegments(sketch: sketch, region: region)
@@ -243,7 +245,9 @@ private func evaluateOperation(
         return (try extruded.transformed(by: .placement(datum: datum)), nil)
 
     case .revolve(let sketchID, let region, let axis, let angle):
-        guard let sketch = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
+        guard let stored = document.sketches[sketchID] else { throw EvaluationError.missingSketch(sketchID) }
+        // ROADMAP.md Phase U12: projected geometry as its body is now.
+        let sketch = SketchProjection.refreshed(stored, datums: document.datums, shapeFor: shape(for:))
         let datum = try SketchPlaneResolver.datum(
             for: sketch.plane, datums: document.datums, shapeForNode: shape(for:))
         let profile = try profileSegments(sketch: sketch, region: region)
@@ -295,15 +299,22 @@ private func evaluateOperation(
         let diagnostic = fuzzy > 0 ? "push/pull succeeded only after loosening tolerance to \(fuzzy)mm" : nil
         return (result, diagnostic)
 
-    case .mirror(let node, let origin, let normal, let keepOriginal):
+    case .mirror(let node, var origin, var normal, let keepOriginal, let reference):
         let base = try shape(for: node)
+        if let reference {
+            (origin, normal) = try GeometryResolver.plane(of: reference, datums: document.datums, shapeFor: shape(for:))
+        }
         let reflected = try base.transformed(by: .mirror(origin: origin, normal: normal))
         guard keepOriginal else { return (reflected, nil) }
         let (joined, _, fuzzy) = try Shape.boolean(.union, target: base, tool: reflected)
         return (joined, fuzzy > 0 ? "mirror joined only after loosening tolerance to \(fuzzy)mm" : nil)
 
-    case .pattern(let node, let spec):
+    case .pattern(let node, var spec):
         let base = try shape(for: node)
+        if case .circular(_, _, let n, let angle, let reference?) = spec {
+            let (origin, axis) = try GeometryResolver.axis(of: reference, datums: document.datums, shapeFor: shape(for:))
+            spec = .circular(origin: origin, axis: axis, count: n, angle: angle, reference: reference)
+        }
         guard spec.count >= 2 else { return (base, nil) }
         var result = base
         var loosened = 0.0
@@ -327,6 +338,33 @@ private func evaluateOperation(
         let slab = try base.thickenedFace(at: index, distance: distance)
         let (result, _, fuzzy) = try Shape.boolean(distance > 0 ? .union : .subtract, target: base, tool: slab)
         return (result, fuzzy > 0 ? "offset succeeded only after loosening tolerance to \(fuzzy)mm" : nil)
+
+    case .replaceFace(let node, let point, let normal, let target):
+        let base = try shape(for: node)
+        let index = try base.planarFace(nearestTo: point, facing: normal).faceIndex
+        let onto: Shape.ReplaceTarget
+        switch target {
+        case .face(let targetNode, let targetPoint, let targetNormal):
+            let targetShape = try shape(for: targetNode)
+            onto = .face(targetShape, index: try targetShape.faceIndex(nearestTo: targetPoint, normal: targetNormal))
+        case .datum, .edge:
+            let plane = try GeometryResolver.plane(of: target, datums: document.datums, shapeFor: shape(for:))
+            onto = .plane(origin: plane.origin, normal: plane.normal)
+        }
+        let tools = try base.replaceFaceTools(at: index, onto: onto)
+        var result = base
+        var loosened = 0.0
+        if let add = tools.add {
+            let (joined, _, fuzzy) = try Shape.boolean(.union, target: result, tool: add)
+            result = joined
+            loosened = max(loosened, fuzzy)
+        }
+        if let remove = tools.remove {
+            let (cut, _, fuzzy) = try Shape.boolean(.subtract, target: result, tool: remove)
+            result = cut
+            loosened = max(loosened, fuzzy)
+        }
+        return (result, loosened > 0 ? "replace face succeeded only after loosening tolerance to \(loosened)mm" : nil)
     }
 }
 

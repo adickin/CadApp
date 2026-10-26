@@ -185,6 +185,11 @@ public struct Sketch: Codable, Hashable, Sendable {
     /// ROADMAP.md Phase U9: constraints switched off without deleting them
     /// (the Constraints panel); the solver leaves them out.
     public var suppressed: Set<SketchConstraintID> = []
+    /// ROADMAP.md Phase U12: projected geometry that follows its body --
+    /// each link names the node it was projected from and the entities it
+    /// made (`SketchProjection.refreshed`). Absent in older files, whose
+    /// projections stay snapshots.
+    public var projections: [SketchProjectionLink] = []
 
     public init(
         plane: SketchPlaneRef,
@@ -210,7 +215,7 @@ public struct Sketch: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case plane, datum, points, entities, constraints, construction, suppressed
+        case plane, datum, points, entities, constraints, construction, suppressed, projections
     }
 
     /// Hand-written purely for backward compatibility: through Phase 6a a
@@ -230,6 +235,7 @@ public struct Sketch: Codable, Hashable, Sendable {
         constraints = try container.decode([SketchConstraintID: SketchConstraint].self, forKey: .constraints)
         construction = try container.decodeIfPresent(Set<SketchEntityID>.self, forKey: .construction) ?? []
         suppressed = try container.decodeIfPresent(Set<SketchConstraintID>.self, forKey: .suppressed) ?? []
+        projections = try container.decodeIfPresent([SketchProjectionLink].self, forKey: .projections) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -240,6 +246,7 @@ public struct Sketch: Codable, Hashable, Sendable {
         try container.encode(constraints, forKey: .constraints)
         if !construction.isEmpty { try container.encode(construction, forKey: .construction) }
         if !suppressed.isEmpty { try container.encode(suppressed, forKey: .suppressed) }
+        if !projections.isEmpty { try container.encode(projections, forKey: .projections) }
     }
 
     @discardableResult
@@ -375,6 +382,11 @@ extension Sketch {
         constraints = constraints.filter { $0.value.referencedPointIDs.isDisjoint(with: orphans) }
         for id in orphans { points.removeValue(forKey: id) }
         suppressed.formIntersection(constraints.keys)
+        projections = projections.compactMap { link in
+            var l = link
+            l.entities.removeAll { ids.contains($0) }
+            return l.entities.isEmpty ? nil : l
+        }
     }
 
     /// Removes standalone points (no entity uses them) and what constrains them.

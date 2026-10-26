@@ -210,7 +210,13 @@ extension AppModel {
             if let ray = tap.ray, let plane = plane(hitBy: ray.origin, direction: ray.direction) {
                 switch tap.intent {
                 case .select:
-                    if activeTool == .sketch { selection.set([.plane(plane)]) } else { selection.tap(.plane(plane)) }
+                    if activeTool == .sketch {
+                        selection.set([.plane(plane)])
+                    } else if activeTool == .mirror || activeTool == .pattern {
+                        selectFromTap(.plane(plane))
+                    } else {
+                        selection.tap(.plane(plane))
+                    }
                 case .lookAt:
                     lookAtAndSketch(on: .datum(plane))
                 default:
@@ -259,6 +265,8 @@ extension AppModel {
             measureTap(item)
         case .mirror?:
             mirrorTap(item)
+        case .pattern?:
+            patternTap(item)
         case .fillet?, .chamfer?:
             // A fillet is one step on one body: an edge of another body
             // starts over there.

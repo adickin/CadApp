@@ -23,14 +23,35 @@ extension Document {
     @discardableResult
     public mutating func setMove(_ matrix: Matrix4, onBody head: NodeID) -> NodeID? {
         guard roots.contains(head), matrix.isRigid else { return nil }
-        if case .transform(let input, let old)? = nodes[head]?.operation, old.isRigid {
-            rebaseMeasurements(onNode: head, from: old, to: matrix)
-            rebaseFaceSketches(onNode: head, from: old, to: matrix)
-            replaceOperation(of: head, with: .transform(node: input, matrix: matrix))
+        if case .transform(_, let old)? = nodes[head]?.operation, old.isRigid {
+            replaceMove(of: head, with: matrix)
             return head
         }
         if matrix.isClose(to: .identity) { return head }
         return appendStep(.transform(node: head, matrix: matrix))
+    }
+
+    /// Changes the Move step `node` (anywhere in history -- the Move tool's
+    /// trailing one, or one opened in History) to `matrix`, carrying what was
+    /// recorded in its moved coordinates along: measurements, sketches on its
+    /// faces, and geometry other steps refer to on it (ROADMAP.md U12 -- the
+    /// History route used to skip this). False if `node` isn't a rigid Move.
+    @discardableResult
+    public mutating func replaceMove(of node: NodeID, with matrix: Matrix4) -> Bool {
+        guard case .transform(let input, let old)? = nodes[node]?.operation, old.isRigid, matrix.isRigid else { return false }
+        rebaseMeasurements(onNode: node, from: old, to: matrix)
+        rebaseFaceSketches(onNode: node, from: old, to: matrix)
+        rebaseGeometryRefs(onNode: node, from: old, to: matrix)
+        replaceOperation(of: node, with: .transform(node: input, matrix: matrix))
+        return true
+    }
+
+    private mutating func rebaseGeometryRefs(onNode node: NodeID, from old: Matrix4, to new: Matrix4) {
+        guard let inverse = old.rigidInverse, !old.isClose(to: new) else { return }
+        let delta = new * inverse
+        for (id, n) in nodes where n.operation.referenceNodeIDs.contains(node) {
+            nodes[id]?.operation = n.operation.mappingGeometryRefs { $0.rebased(onNode: node, by: delta) }
+        }
     }
 
     private mutating func rebaseFaceSketches(onNode node: NodeID, from old: Matrix4, to new: Matrix4) {
@@ -73,6 +94,9 @@ extension Document {
             if case .face(var face) = sketch.plane, let copied = nodeMap[face.node] {
                 face.node = copied
                 sketch.plane = .face(face)
+            }
+            for i in sketch.projections.indices {
+                if let copied = nodeMap[sketch.projections[i].source] { sketch.projections[i].source = copied }
             }
             setSketch(sketch, id: sketchMap[old]!)
         }

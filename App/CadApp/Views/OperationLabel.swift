@@ -23,17 +23,19 @@ enum OperationLabel {
             return matrix.pureTranslation != nil ? "Move" : matrix.isRigid ? "Move and turn" : "Transform"
         case .pushPull(_, _, _, let distance):
             return distance >= 0 ? "Push face \(distance)" : "Pull face \(-distance)"
-        case .mirror(_, _, _, let keep):
+        case .mirror(_, _, _, let keep, _):
             return keep ? "Mirror (joined)" : "Mirror"
         case .pattern(_, let spec):
             switch spec {
             case .linear(_, let spacing, let n): return "Pattern \(n) × \(spacing)"
-            case .circular(_, _, let n, let angle): return "Circular pattern \(n) over \(angle)\u{00B0}"
+            case .circular(_, _, let n, let angle, _): return "Circular pattern \(n) over \(angle)\u{00B0}"
             }
         case .shell(_, _, let t):
             return "Shell \(t)"
         case .offsetFace(_, _, _, let d):
             return "Offset face \(d)"
+        case .replaceFace:
+            return "Replace face"
         }
     }
 

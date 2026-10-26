@@ -71,7 +71,7 @@ final class ModifyToolsTests: XCTestCase {
         let p = try XCTUnwrap(doc.appendStep(.pattern(node: b, pattern: .linear(direction: z, spacing: 20, count: 2))))
         let m = try XCTUnwrap(doc.appendStep(.mirror(node: p, origin: .zero, normal: z, keepOriginal: true)))
         doc.removeStep(p)
-        guard case .mirror(let input, _, _, _)? = doc.nodes[m]?.operation else { return XCTFail() }
+        guard case .mirror(let input, _, _, _, _)? = doc.nodes[m]?.operation else { return XCTFail() }
         XCTAssertEqual(input, b, "the mirror now builds on the box")
         let json = try JSONEncoder().encode(doc)
         XCTAssertEqual(try JSONDecoder().decode(Document.self, from: json), doc)

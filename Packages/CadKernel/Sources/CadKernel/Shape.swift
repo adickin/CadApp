@@ -379,6 +379,57 @@ public final class Shape {
         return Shape(handle: outHandle)
     }
 
+    // MARK: - ROADMAP.md Phase U12
+
+    /// Edge `index`'s axis: a straight edge's line, or a round edge's centre
+    /// and the normal of its plane.
+    public func edgeAxis(at index: Int) throws -> (origin: Point3, direction: Vector3) {
+        try axis { k_edge_axis(handle, UInt32(index), $0, $1) }
+    }
+
+    /// A round face's axis (cylinder, cone, sphere, torus).
+    public func faceAxis(at index: Int) throws -> (origin: Point3, direction: Vector3) {
+        try axis { k_face_axis(handle, UInt32(index), $0, $1) }
+    }
+
+    private func axis(_ call: (UnsafeMutablePointer<Double>, UnsafeMutablePointer<Double>) -> KResult) throws -> (origin: Point3, direction: Vector3) {
+        var o = [0.0, 0.0, 0.0], d = [0.0, 0.0, 0.0]
+        try o.withUnsafeMutableBufferPointer { ob in
+            try d.withUnsafeMutableBufferPointer { db in try check(call(ob.baseAddress!, db.baseAddress!)) }
+        }
+        return (Point3(x: o[0], y: o[1], z: o[2]), Vector3(x: d[0], y: d[1], z: d[2]))
+    }
+
+    /// Where Replace Face moves a face to: another shape's face (its surface,
+    /// extended), or a plane.
+    public enum ReplaceTarget {
+        case face(Shape, index: Int)
+        case plane(origin: Point3, normal: Vector3)
+    }
+
+    /// What moving flat face `index` onto `target` adds (material to join)
+    /// and removes (material to cut) -- see `k_replace_face_tools`.
+    public func replaceFaceTools(at index: Int, onto target: ReplaceTarget) throws -> (add: Shape?, remove: Shape?) {
+        var add: OpaquePointer?, remove: OpaquePointer?
+        let result: KResult
+        switch target {
+        case .face(let shape, let targetIndex):
+            result = k_replace_face_tools(handle, UInt32(index), shape.handle, UInt32(targetIndex), 0, 0, 0, 0, 0, 0, &add, &remove)
+        case .plane(let o, let n):
+            result = k_replace_face_tools(handle, UInt32(index), nil, 0, o.x, o.y, o.z, n.x, n.y, n.z, &add, &remove)
+        }
+        try check(result)
+        return (add.map(Shape.init(handle:)), remove.map(Shape.init(handle:)))
+    }
+
+    /// The true cut faces on the plane through `origin` square to `normal`
+    /// (section view caps), nil when the plane misses.
+    public func sectionFaces(origin: Point3, normal: Vector3) throws -> Shape? {
+        var out: OpaquePointer?
+        try check(k_section_faces(handle, origin.x, origin.y, origin.z, normal.x, normal.y, normal.z, &out))
+        return out.map(Shape.init(handle:))
+    }
+
     public func exportSTEP(to path: String) throws {
         try check(k_export_step(handle, path))
     }

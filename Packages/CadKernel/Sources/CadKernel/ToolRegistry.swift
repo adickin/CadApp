@@ -16,12 +16,16 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     case pushPull, fillet, chamfer, union, subtract, intersect
     // Modify (U11)
     case mirror, pattern, shell, offsetFace, group
+    // Modify (U12)
+    case replaceFace
     // Arrange
     case move, measure
     // Selection helpers
     case selectBody, hide, delete
     // In a sketch: draw (arc, arcCenter, polygon, point and trim since U9)
     case line, rectangle, circle, arc, arcCenter, polygon, point, trim
+    // In a sketch: extend (U12)
+    case extend
     // In a sketch: build from what's there (U9)
     case offset, project, construction, mirrorSketch
     // In a sketch: act on the selection
@@ -162,6 +166,12 @@ public enum ToolRegistry {
                  accepts: [p([.face: .atLeast(1)])], priority: 58, isDefault: false, isModal: true),
         ToolSpec(id: .offsetFace, title: "Offset Face", icon: "square.on.square", context: .model, group: .modify,
                  accepts: [p([.face: .exactly(1)])], priority: 72, isDefault: false, isModal: true),
+        // U12: two faces (UI design doc SS4: "two faces on different bodies
+        // suggests ... Replace Face"), or a face and a plane. The first face
+        // moves onto the second.
+        ToolSpec(id: .replaceFace, title: "Replace Face", icon: "square.2.layers.3d.top.filled", context: .model,
+                 group: .modify, accepts: [p([.face: .exactly(2)]), p([.face: .exactly(1), .plane: .exactly(1)])],
+                 priority: 70, isDefault: false, isModal: true),
         ToolSpec(id: .group, title: "Group", icon: "folder.badge.plus", context: .model, group: nil,
                  accepts: [p([.body: .atLeast(1)])], priority: 12, isDefault: false, isModal: false),
 
@@ -200,6 +210,8 @@ public enum ToolRegistry {
                  accepts: [.nothing], priority: 70, isDefault: false, isModal: true),
         ToolSpec(id: .trim, title: "Trim", icon: "scissors", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 68, isDefault: false, isModal: true),
+        ToolSpec(id: .extend, title: "Extend", icon: "arrow.right.to.line", context: .sketch, group: .sketch,
+                 accepts: [.nothing], priority: 66, isDefault: false, isModal: true),
         ToolSpec(id: .project, title: "Project", icon: "square.stack.3d.down.right", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 60, isDefault: false, isModal: false),
         ToolSpec(id: .offset, title: "Offset", icon: "square.dashed", context: .sketch, group: .sketch,

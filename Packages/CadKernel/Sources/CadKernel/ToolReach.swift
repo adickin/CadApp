@@ -44,21 +44,82 @@ public enum ToolHotkeys {
     /// mean a model tool and a sketch tool -- context picks.
     public static let model: [Character: ToolID] = [
         "b": .box, "y": .cylinder, "p": .plane, "s": .sketch, "q": .pushPull, "f": .fillet,
-        "h": .chamfer, "u": .union, "m": .move, "i": .measure,
+        "h": .chamfer, "u": .union, "m": .move, "i": .measure, "r": .replaceFace,
     ]
     public static let sketch: [Character: ToolID] = [
         "l": .line, "r": .rectangle, "c": .circle, "a": .arc, "g": .polygon, "o": .point,
-        "t": .trim, "e": .extrude, "d": .dimension, "k": .construction, "p": .project,
+        "t": .trim, "w": .extend, "e": .extrude, "d": .dimension, "k": .construction, "p": .project,
     ]
 
-    public static func tool(for key: Character, context: ToolContext) -> ToolID? {
-        (context == .sketch ? sketch : model)[Character(key.lowercased())]
+    public static func tool(for key: Character, context: ToolContext, map: HotkeyMap = .defaults) -> ToolID? {
+        map.keys(in: context)[Character(key.lowercased())]
     }
 
     /// The key shown beside a tool (in search results and the rail).
-    public static func key(for tool: ToolID) -> Character? {
-        let spec = ToolRegistry.spec(tool)
-        return (spec.context == .sketch ? sketch : model).first { $0.value == tool }?.key
+    public static func key(for tool: ToolID, map: HotkeyMap = .defaults) -> Character? {
+        map.key(for: tool)
+    }
+
+    /// Keys a tool can't take: X opens command search.
+    public static let reserved: Set<Character> = ["x"]
+}
+
+/// ROADMAP.md Phase U12 item 10 (UI design doc SS12: hotkeys "remappable
+/// later"): the user's own keys, as changes on top of `ToolHotkeys`'
+/// defaults. A key is one letter a-z; each context (model, sketch) keeps
+/// every key on at most one tool.
+public struct HotkeyMap: Codable, Hashable, Sendable {
+    /// Tools whose key the user changed: the letter, or "" for none.
+    public var overrides: [String: String] = [:]
+
+    public init() {}
+
+    public static let defaults = HotkeyMap()
+
+    private static func defaultKeys(_ context: ToolContext) -> [Character: ToolID] {
+        context == .sketch ? ToolHotkeys.sketch : ToolHotkeys.model
+    }
+
+    /// Every key in `context` and its tool.
+    public func keys(in context: ToolContext) -> [Character: ToolID] {
+        var map = Self.defaultKeys(context).filter { overrides[$0.value.rawValue] == nil }
+        for (raw, key) in overrides {
+            guard let tool = ToolID(rawValue: raw), ToolRegistry.spec(tool).context == context, let c = key.first else { continue }
+            map[c] = tool
+        }
+        return map
+    }
+
+    public func key(for tool: ToolID) -> Character? {
+        if let key = overrides[tool.rawValue] { return key.first }
+        return Self.defaultKeys(ToolRegistry.spec(tool).context).first { $0.value == tool }?.key
+    }
+
+    /// Gives `tool` the key `key` (nil: none). The tool that had that key in
+    /// the same context takes `tool`'s old key instead, so nothing is lost.
+    /// A reserved or non-letter key changes nothing.
+    public mutating func assign(_ key: Character?, to tool: ToolID) {
+        let key = key.map { Character($0.lowercased()) }
+        if let key {
+            guard key.isLetter, key.isASCII, !ToolHotkeys.reserved.contains(key) else { return }
+        }
+        let context = ToolRegistry.spec(tool).context
+        let old = self.key(for: tool)
+        if let key, let other = keys(in: context)[key], other != tool {
+            overrides[other.rawValue] = old.map(String.init) ?? ""
+        }
+        overrides[tool.rawValue] = key.map(String.init) ?? ""
+        // Changes that put a key back where it started aren't changes.
+        for (raw, value) in overrides {
+            guard let t = ToolID(rawValue: raw) else { overrides[raw] = nil; continue }
+            let original = Self.defaultKeys(ToolRegistry.spec(t).context).first { $0.value == t }?.key
+            if original.map(String.init) ?? "" == value { overrides[raw] = nil }
+        }
+    }
+
+    /// Every key some tool uses in either context.
+    public var allKeys: Set<Character> {
+        Set(keys(in: .model).keys).union(keys(in: .sketch).keys)
     }
 }
 

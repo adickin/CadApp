@@ -352,6 +352,37 @@ KResult k_thicken_face(const KShape* shape, uint32_t faceIndex, double distance,
 /// point of it nearest (px,py,pz) -- flat or curved. `outNormal` is xyz.
 KResult k_face_normal_at(const KShape* shape, uint32_t faceIndex, double px, double py, double pz, double outNormal[3]);
 
+/// ROADMAP.md Phase U12: the axis of edge `edgeIndex` -- a straight edge's
+/// line (origin at its start, along it), or a circle's or arc's centre and
+/// the normal of its plane. Fails for any other curve.
+KResult k_edge_axis(const KShape* shape, uint32_t edgeIndex, double outOrigin[3], double outDirection[3]);
+
+/// ROADMAP.md Phase U12: the axis of a round face `faceIndex` -- a cylinder,
+/// cone, sphere (through its centre, along its own axis) or torus. Fails for
+/// a flat or free-form face.
+KResult k_face_axis(const KShape* shape, uint32_t faceIndex, double outOrigin[3], double outDirection[3]);
+
+/// ROADMAP.md Phase U12 (UI design doc SS6, Replace Face): what moving flat
+/// face `faceIndex` of `shape` onto a target surface adds and removes. The
+/// target is face `targetFaceIndex` of `target` (its surface extended, so it
+/// needn't cover the moved face), or -- `target` NULL -- the plane through
+/// (ox,oy,oz) square to (nx,ny,nz). The face is swept both ways along its
+/// normal and split by the target; the pieces between the face and the
+/// target come back as `outAdd` (beyond the face: material to join) and
+/// `outRemove` (inside it: material to cut), each NULL when there's none.
+/// Fails when the target is square to the face or never meets its sweep.
+KResult k_replace_face_tools(const KShape* shape, uint32_t faceIndex,
+                             const KShape* target, uint32_t targetFaceIndex,
+                             double ox, double oy, double oz, double nx, double ny, double nz,
+                             KShape** outAdd, KShape** outRemove);
+
+/// ROADMAP.md Phase U12 (UI design doc SS8, section view): the true cut
+/// faces of `shape` on the plane through (ox,oy,oz) square to (nx,ny,nz) --
+/// the solid's material in that plane, as faces. `outFaces` is NULL when the
+/// plane misses the shape.
+KResult k_section_faces(const KShape* shape, double ox, double oy, double oz, double nx, double ny, double nz,
+                        KShape** outFaces);
+
 /// Writes `shape` to `path` as STEP AP242. cad-app-design.md SS9: this is a
 /// dumb solid (exact geometry, no feature history) -- expected and correct.
 KResult k_export_step(const KShape* shape, const char* path);

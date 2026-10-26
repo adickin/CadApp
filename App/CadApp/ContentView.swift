@@ -14,6 +14,7 @@ struct ContentView: View {
     @StateObject private var ringOverlay = RotateRingOverlay()
     @StateObject private var measureOverlay = MeasureLabelOverlay()
     @StateObject private var anchorOverlay = SelectionAnchorOverlay()
+    @StateObject private var pivotOverlay = PivotOverlay()
     @StateObject private var glyphOverlay = GlyphOverlay()
     @StateObject private var boxOverlay = BoxSelectOverlay()
     /// ROADMAP.md Phase 5h: lets a dimension label's drag gesture convert
@@ -118,6 +119,8 @@ struct ContentView: View {
             onRingsProjected: { ringOverlay.rings = $0 },
             gizmoLines: model.gizmoLines,
             sectionPlane: model.sectionClip,
+            sectionCaps: model.sectionCaps,
+            sectionOnly: model.section?.sectionOnly ?? false,
             measurementLines: model.measurementLines,
             measureLabels: model.measurementLabels,
             onMeasureLabelsProjected: { measureOverlay.labels = $0 },
@@ -125,6 +128,8 @@ struct ContentView: View {
             onMoveHandlesProjected: { moveOverlay.handles = $0 },
             constructionPlanes: model.constructionPlaneOutlines.map { ($0.outline, $0.selected) },
             selectionAnchor: model.selectionAnchor,
+            pivotPoint: model.moveToolActive && !model.pickingMovePivot ? model.movePivotWorld.map { model.f($0) } : nil,
+            onPivotProjected: { pivotOverlay.point = $0 },
             onSelectionAnchorProjected: { anchorOverlay.point = $0 },
             sketchGlyphs: model.sketchGlyphs,
             onGlyphsProjected: { glyphOverlay.glyphs = $0 },
@@ -162,6 +167,7 @@ struct ContentView: View {
                     trailing: sidebarOpen ? 360 : 80))
             MoveHandleLayer(overlay: moveOverlay, model: model, unprojector: unprojector)
             RotateRingLayer(overlay: ringOverlay, model: model, unprojector: unprojector)
+            PivotKnobLayer(overlay: pivotOverlay, model: model, unprojector: unprojector)
             MeasureLabelLayer(overlay: measureOverlay, model: model)
             BoxSelectLayer(overlay: boxOverlay)
         }
@@ -267,6 +273,7 @@ struct ContentView: View {
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .sheet(isPresented: $model.hotkeyEditorOpen) { HotkeyEditorView(model: model) }
     }
 
     private func export(_ makeURL: () throws -> URL) {
@@ -281,6 +288,11 @@ struct ContentView: View {
 /// The projected selection anchor (`Renderer.onSelectionAnchorProjected`),
 /// kept out of `AppModel` since it changes as the camera moves.
 final class SelectionAnchorOverlay: ObservableObject {
+    @Published var point: CGPoint?
+}
+
+/// The projected Move pivot (`Renderer.onPivotProjected`, U12).
+final class PivotOverlay: ObservableObject {
     @Published var point: CGPoint?
 }
 

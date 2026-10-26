@@ -17,6 +17,8 @@ enum ToolMode: Equatable {
     case polygon
     case point
     case trim
+    // ROADMAP.md Phase U12.
+    case extend
 
     init(_ tool: SketchDrawTool?) {
         switch tool {
@@ -29,6 +31,7 @@ enum ToolMode: Equatable {
         case .polygon?: self = .polygon
         case .point?: self = .point
         case .trim?: self = .trim
+        case .extend?: self = .extend
         }
     }
 
@@ -43,8 +46,20 @@ enum ToolMode: Equatable {
         case .polygon: return .polygon
         case .point: return .point
         case .trim: return .trim
+        case .extend: return .extend
         }
     }
+}
+
+/// A drag glyph's drag in flight (ROADMAP.md U12): the value its anchor
+/// stands for, the face anchor and arrow when it began -- snapping measures from these -- and the scale from
+/// value to the anchor's travel (1/2 for a symmetric extrusion's far end).
+struct GlyphDragState {
+    let start: Double
+    let anchor: SIMD3<Float>
+    let axis: SIMD3<Float>
+    let scale: Double
+    let targets: [Point3]
 }
 
 /// ROADMAP.md Phase 5: which primitive "Add Body" appends.
@@ -218,7 +233,17 @@ final class AppModel: ObservableObject {
     @Published var patternCount = 3 { didSet { if patternCount != oldValue { refreshPatternSession() } } }
     @Published var patternSpacing: Double = 20 { didSet { if patternSpacing != oldValue { refreshPatternSession() } } }
     @Published var patternAngle: Double = 360 { didSet { if patternAngle != oldValue { refreshPatternSession() } } }
-    @Published var patternAxis = 0 { didSet { if patternAxis != oldValue { refreshPatternSession() } } }
+    @Published var patternAxis = 0 {
+        didSet {
+            guard patternAxis != oldValue else { return }
+            patternAxisPick = nil
+            refreshPatternSession()
+        }
+    }
+    /// A circular pattern's picked axis (U12); nil: the world axis `patternAxis`.
+    @Published var patternAxisPick: PatternAxisPick?
+    /// Replace Face moves the second face picked onto the first (U12).
+    @Published var replaceFaceSwapped = false
     /// The Pattern / Shell / Offset Face step this tool session made, updated
     /// in place while the tool stays open on it.
     var patternSessionNode: NodeID?
@@ -226,7 +251,14 @@ final class AppModel: ObservableObject {
     @Published var shellThickness: Double = 1
     var offsetFaceNode: NodeID?
     /// The section view's cut, nil when off (U11; view state, not the document).
-    @Published var section: SectionPlane?
+    @Published var section: SectionPlane? {
+        didSet { if section != oldValue { refreshSectionCaps() } }
+    }
+    /// The section's true cut faces (U12), computed off the main thread.
+    @Published var sectionCaps: SectionCaps?
+    var sectionCapsInFlight = false
+    var sectionCapsPending = false
+    var sectionCapsGeneration = 0
 
     // Phase U10 -- see AppModel+Reach.swift.
 
@@ -237,6 +269,23 @@ final class AppModel: ObservableObject {
         didSet {
             if let data = try? JSONEncoder().encode(selectionFilter) { UserDefaults.standard.set(data, forKey: "selectionFilter") }
         }
+    }
+
+    /// The user's own tool keys (U12, UI design doc SS12: "remappable").
+    @Published var hotkeyMap: HotkeyMap = AppModel.storedHotkeyMap {
+        didSet {
+            if let data = try? JSONEncoder().encode(hotkeyMap) { UserDefaults.standard.set(data, forKey: "hotkeys") }
+        }
+    }
+    /// `-openHotkeyEditor` opens it at launch, for UI tests (the app menu's
+    /// items time out under XCUITest).
+    @Published var hotkeyEditorOpen = ProcessInfo.processInfo.arguments.contains("-openHotkeyEditor")
+
+    static var storedHotkeyMap: HotkeyMap {
+        guard !ProcessInfo.processInfo.arguments.contains("-freshSettings"),
+              let data = UserDefaults.standard.data(forKey: "hotkeys"),
+              let map = try? JSONDecoder().decode(HotkeyMap.self, from: data) else { return .defaults }
+        return map
     }
 
     static var storedSelectionFilter: SelectionFilter {
@@ -295,6 +344,8 @@ final class AppModel: ObservableObject {
     @Published var pickingMovePivot = false
     /// What a handle drag has snapped to, drawn dotted (U8).
     @Published var snapGuideLines: [[SIMD3<Float>]] = []
+    /// The glyph drag in flight (U12): where it started, and what it may snap to.
+    var glyphDrag: GlyphDragState?
     /// A Move arrow or ring drag in flight.
     var moveDrag: MoveDragState?
 
@@ -485,7 +536,7 @@ final class AppModel: ObservableObject {
     /// Node and shape travel together (ROADMAP.md Phase 6l) so a
     /// tessellation that drops a failed shape can't shift every later body
     /// onto the wrong node.
-    private var displayedBodies: [(nodeID: NodeID, shape: Shape)] = []
+    private(set) var displayedBodies: [(nodeID: NodeID, shape: Shape)] = []
     /// Which node each drawn body is, which merged face/edge indices belong
     /// to it (ROADMAP.md Phase 6i), and the exact shape those indices were
     /// tessellated from. A pick indexes the mesh on screen, so it has to be
@@ -606,7 +657,7 @@ final class AppModel: ObservableObject {
     /// and `editProfile` sets `editingSketchID` alone (a finished-but-unused
     /// profile has no feature node to preserve).
     private var editingNodeID: NodeID?
-    private var editingSketchID: SketchID?
+    private(set) var editingSketchID: SketchID?
 
     /// Not `@Published` itself -- every path that changes `activeSketch`
     /// also changes `toolMode` (`beginSketch`/`cancelSketch`), which is,
@@ -695,7 +746,7 @@ final class AppModel: ObservableObject {
     /// Deflection driving both `mesh` and `edges`, adapted to camera
     /// distance (cad-app-design.md SS6.2 "adaptive deflection") by
     /// `updateAdaptiveTessellation`. Starts at Phase 1/2's fixed 0.1mm.
-    private var currentDeflection: Double = 0.1
+    private(set) var currentDeflection: Double = 0.1
     private var isRetessellating = false
 
     private static let autosaveURL = FileManager.default
@@ -877,6 +928,7 @@ final class AppModel: ObservableObject {
             guard !drawn.isEmpty else { return }
             self.displayedBodies = drawn
             self.retessellate(drawn, deflection: self.currentDeflection)
+            self.refreshSectionCaps()
         }
     }
     /// Tessellates `shape` (mesh + pulled edge polylines, same deflection)
@@ -937,7 +989,7 @@ final class AppModel: ObservableObject {
     /// renumbering face and edge IDs so they stay unique across shapes.
     /// Returns each shape's face and edge ID range in the merged result, in
     /// input order -- `retessellate` turns them into `bodyRanges`.
-    nonisolated private static func merged(_ tessellated: [(mesh: Mesh, edges: EdgePolylines)])
+    nonisolated static func merged(_ tessellated: [(mesh: Mesh, edges: EdgePolylines)])
         -> (mesh: Mesh, edges: EdgePolylines, faceBounds: [Range<Int>], edgeBounds: [Range<Int>])? {
         guard !tessellated.isEmpty else { return nil }
         if tessellated.count == 1 {
@@ -1173,7 +1225,12 @@ final class AppModel: ObservableObject {
     private func openSketchSession(_ sketch: Sketch, datum: Datum, drawTool: SketchDrawTool? = nil) {
         if isChoosingSurface { interaction.send(.endTool) }
         selection.clear()
-        activeSketch = sketch
+        // Projected geometry as its body is now (U12) -- what the evaluator
+        // builds from, so what's drawn matches what's extruded.
+        activeSketch = SketchProjection.refreshed(sketch, datums: doc.datums, shapeFor: { [evaluatedShapes] node in
+            guard let shape = evaluatedShapes[node] else { throw EvaluationError.missingNode(node) }
+            return shape
+        })
         activeSketchDatum = datum
         sketchErrorMessage = nil
         interaction.send(.openSketch(drawTool: drawTool))
@@ -1609,6 +1666,25 @@ final class AppModel: ObservableObject {
             }
         }
 
+        /// Whether the glyph moves a face square to its arrow, so it can line
+        /// that face up with other geometry (U12); a radius only snaps to
+        /// round numbers.
+        var snapsToGeometry: Bool {
+            switch self {
+            case .filletRadius, .cylinderRadius: return false
+            default: return true
+            }
+        }
+
+        /// Whether the glyph's anchor is the face where it started (value 0)
+        /// rather than where the value has it now.
+        var anchorIsWhereValueIsZero: Bool {
+            switch self {
+            case .regionExtrude, .pushPull, .offsetFace: return true
+            default: return false
+            }
+        }
+
         /// Whether a drag edits the document (one undo step) rather than a
         /// tool's own setting or an uncommitted preview.
         var editsDocument: Bool {
@@ -1741,16 +1817,22 @@ final class AppModel: ObservableObject {
     /// update re-applies from, so a drag that crosses zero (join turning into
     /// cut, push into pull) is just a different result, not an edit of one.
     func beginDragHandle(_ kind: DragHandleKind) {
-        guard dragHandle(kind) != nil else { return }
+        guard let handle = dragHandle(kind) else { return }
         dragSnapshot = doc
+        glyphDrag = GlyphDragState(start: kind.anchorIsWhereValueIsZero ? 0 : handle.value, anchor: handle.anchor, axis: handle.axis,
+                                   scale: handle.symmetric ? 0.5 : 1,
+                                   targets: kind.snapsToGeometry ? glyphSnapTargets() : [])
         if kind == .regionExtrude { regionDragSketchID = editingSketchID ?? SketchID() }
         if kind.editsDocument && primitivePreviewNode == nil { history.beginCoalescing() }
         interaction.send(.beginHandleDrag(.extrude))
     }
 
-    func updateDragHandle(_ kind: DragHandleKind, value rawValue: Double) {
+    /// `speed` (pt/s) and `pointsPerMM` come from a finger drag, which snaps
+    /// (U12); a typed value (`speed` nil) is taken as it is.
+    func updateDragHandle(_ kind: DragHandleKind, value rawValue: Double, speed: Double? = nil, pointsPerMM: Double = 2) {
         guard let handle = dragHandle(kind), let snapshot = dragSnapshot else { return }
-        let value = handle.minimum.map { max($0, rawValue) } ?? rawValue
+        let snappedValue = speed.map { snappedGlyph(rawValue, speed: $0, pointsPerMM: pointsPerMM) } ?? rawValue
+        let value = handle.minimum.map { max($0, snappedValue) } ?? snappedValue
         switch kind {
         case .extrudeEdit:
             let clamped = max(Self.minExtrudeDistance, value)
@@ -1796,6 +1878,8 @@ final class AppModel: ObservableObject {
     func endDragHandle(_ kind: DragHandleKind) {
         guard dragSnapshot != nil else { return }
         dragSnapshot = nil
+        glyphDrag = nil
+        snapGuideLines = []
         if kind.editsDocument && primitivePreviewNode == nil {
             history.endCoalescing()
             canUndo = history.canUndo
@@ -1803,6 +1887,43 @@ final class AppModel: ObservableObject {
         }
         if interaction.isDraggingHandle { interaction.send(.endHandleDrag) }
         if kind == .regionExtrude { finishRegionDrag() }
+    }
+
+    /// Every vertex and edge midpoint drawn (and the origin): what a glyph's
+    /// face can line up with (U12). Unlike Move's targets these include the
+    /// glyph's own body -- pulling a face flush with another face of the same
+    /// part is the commonest case.
+    func glyphSnapTargets() -> [Point3] {
+        var points: [Point3] = [.zero]
+        guard let edges else { return points }
+        var seen: Set<[Int]> = []
+        for polyline in edges.polylines where polyline.pointCount > 0 {
+            for i in [0, polyline.pointCount - 1, polyline.pointCount / 2] {
+                let p = Point3(x: Double(polyline.points[i * 3]), y: Double(polyline.points[i * 3 + 1]), z: Double(polyline.points[i * 3 + 2]))
+                if seen.insert([Int((p.x * 1000).rounded()), Int((p.y * 1000).rounded()), Int((p.z * 1000).rounded())]).inserted {
+                    points.append(p)
+                }
+            }
+        }
+        return points
+    }
+
+    /// A glyph drag's value snapped (`GlyphSnap`): flush with geometry, else a
+    /// round number -- unless the finger is moving slowly (the same hold-off
+    /// Move's arrows have), with a dotted guide to what it lined up with.
+    private func snappedGlyph(_ raw: Double, speed: Double, pointsPerMM: Double) -> Double {
+        snapGuideLines = []
+        guard let drag = glyphDrag, speed >= Self.moveSnapHoldOffSpeed else { return raw }
+        let anchor = Point3(x: Double(drag.anchor.x), y: Double(drag.anchor.y), z: Double(drag.anchor.z))
+        let axis = Vector3(x: Double(drag.axis.x), y: Double(drag.axis.y), z: Double(drag.axis.z))
+        let result = GlyphSnap.snap(raw: raw, start: drag.start, anchor: anchor, axis: axis, scale: drag.scale,
+                                    targets: drag.targets, threshold: Self.moveSnapPoints / max(pointsPerMM, 0.01),
+                                    step: GlyphSnap.step(pointsPerMM: pointsPerMM))
+        if let target = result.target {
+            let moved = drag.anchor + simd_normalize(drag.axis) * Float((result.value - drag.start) * drag.scale)
+            snapGuideLines = Self.dashed(from: f(target), to: moved)
+        }
+        return result.value
     }
 
     /// A typed value for the glyph -- one undo step.
@@ -2140,6 +2261,9 @@ final class AppModel: ObservableObject {
             // Stays armed: trimming is usually several taps.
             if isTap { trim(at: point) }
             return
+        case .extend:
+            if isTap { extend(at: point) }
+            return
         case .arc where pendingArc != nil, .arcCenter where pendingArc != nil:
             let third = snapped(point)
             let committed = commitArc(into: &sketch, third: third.position, snap: third.pointID)
@@ -2386,7 +2510,7 @@ final class AppModel: ObservableObject {
                                               sides: polygonSides, circumscribed: polygonCircumscribed)
             return true
 
-        case .arc, .arcCenter, .point, .trim:
+        case .arc, .arcCenter, .point, .trim, .extend:
             return false // finished in `sketchTouchEnded`
         }
     }
@@ -2718,6 +2842,7 @@ final class AppModel: ObservableObject {
         case .polygon: selectTool(.polygon)
         case .point: selectTool(.point)
         case .trim: selectTool(.trim)
+        case .extend: selectTool(.extend)
         case .offset: offsetSelection()
         case .project: projectEdges()
         case .construction: toggleConstruction()
@@ -2771,6 +2896,10 @@ final class AppModel: ObservableObject {
             return ends.map { point.distance(to: $0) }.min()
         }
     }
+
+    /// How close (screen points) a tap inside a shape must be to pick
+    /// construction geometry rather than the shape (U12).
+    static let constructionTapPoints = 5.0
 
     /// The line, circle or arc under `point`, finger-sized.
     func nearestSketchEntity(to point: Point2) -> SketchEntityID? { nearestEntity(to: point) }
@@ -2828,7 +2957,7 @@ final class AppModel: ObservableObject {
         let current = typedEnd(from: strokeStart, toward: end.position)
         let preview: [Point2]
         switch toolMode {
-        case .none, .point, .trim:
+        case .none, .point, .trim, .extend:
             preview = []
         case .arc, .arcCenter:
             preview = pendingArc != nil ? pendingArcPreview(to: current) : [strokeStart, current]
@@ -3166,14 +3295,20 @@ final class AppModel: ObservableObject {
     /// space -- the sketch selection clears.
     func sketchTapped(_ point: Point2) {
         guard let sketch = activeSketch else { return }
+        let regions = solvedSketch.flatMap { try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: $0) } ?? []
+        let match = regions.first(where: { SketchProfileBuilder.contains(point: point, region: $0) })
         if let id = nearestEntity(to: point), let entity = sketch.entities[id] {
-            selection.tap(.sketchEntity(id, entity.selectionShape))
-            return
+            // ROADMAP.md U12: inside a shape, construction geometry (a
+            // polygon's spokes) takes a precise tap -- a casual one picks
+            // the shape.
+            let precise = Self.constructionTapPoints * sketchPlaneUnitsPerPoint
+            if !(match != nil && sketch.construction.contains(id)
+                 && (distance(from: point, to: entity, id: id, in: sketch) ?? 0) > precise) {
+                selection.tap(.sketchEntity(id, entity.selectionShape))
+                return
+            }
         }
-        guard let solved = solvedSketch,
-              let regions = try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved),
-              let match = regions.first(where: { SketchProfileBuilder.contains(point: point, region: $0) })
-        else {
+        guard let match else {
             selection.clear()
             return
         }

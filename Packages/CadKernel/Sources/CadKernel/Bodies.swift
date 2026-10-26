@@ -215,7 +215,7 @@ extension Document {
     public mutating func removeStep(_ node: NodeID) {
         guard let operation = nodes[node]?.operation else { return }
         switch operation {
-        case .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace:
+        case .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace:
             guard let input = FeatureTimeline.primaryInput(of: operation) else { return }
             splice(node, onto: input)
         case .boolean(_, let target, let tool):
@@ -254,13 +254,17 @@ extension Document {
 
     /// Replaces every use of `node` with `replacement` and drops `node`.
     private mutating func splice(_ node: NodeID, onto replacement: NodeID) {
-        for (id, existing) in nodes where id != node && existing.operation.referencedNodeIDs.contains(node) {
+        for (id, existing) in nodes where id != node
+            && (existing.operation.referencedNodeIDs.contains(node) || existing.operation.referenceNodeIDs.contains(node)) {
             nodes[id]?.operation = existing.operation.replacingReferences(to: node, with: replacement)
         }
         for (id, sketch) in sketches {
             if case .face(var face) = sketch.plane, face.node == node {
                 face.node = replacement
                 sketches[id]?.plane = .face(face)
+            }
+            for (i, link) in sketch.projections.enumerated() where link.source == node {
+                sketches[id]?.projections[i].source = replacement
             }
         }
         for (id, measurement) in measurements {
@@ -365,9 +369,10 @@ extension Operation {
             case .selection(let node, let filter): return .selection(node: r(node), filter: filter)
             }
         }
-        switch self {
+        let mapped = mappingGeometryRefs { $0.replacingNode(old, with: new) }
+        switch mapped {
         case .box, .cylinder, .extrude, .revolve:
-            return self
+            return mapped
         case .boolean(let op, let target, let tool):
             return .boolean(op: op, target: r(target), tool: r(tool))
         case .fillet(let j, let radius):
@@ -378,14 +383,16 @@ extension Operation {
             return .transform(node: r(node), matrix: matrix)
         case .pushPull(let node, let point, let normal, let distance):
             return .pushPull(node: r(node), point: point, normal: normal, distance: distance)
-        case .mirror(let node, let origin, let normal, let keep):
-            return .mirror(node: r(node), origin: origin, normal: normal, keepOriginal: keep)
+        case .mirror(let node, let origin, let normal, let keep, let ref):
+            return .mirror(node: r(node), origin: origin, normal: normal, keepOriginal: keep, reference: ref)
         case .pattern(let node, let spec):
             return .pattern(node: r(node), pattern: spec)
         case .shell(let node, let faces, let t):
             return .shell(node: r(node), openFaces: faces, thickness: t)
         case .offsetFace(let node, let point, let normal, let d):
             return .offsetFace(node: r(node), point: point, normal: normal, distance: d)
+        case .replaceFace(let node, let point, let normal, let target):
+            return .replaceFace(node: r(node), point: point, normal: normal, target: target)
         }
     }
 }

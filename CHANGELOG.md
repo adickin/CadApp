@@ -5,6 +5,48 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U12: Follow-ups from U8-U11
+
+Built ahead of Phase D, so ROADMAP items 1 (Phase D findings) and 2 (Esc /
+Cmd-K on a real keyboard) stay open.
+
+### Added
+- `GeometryRef` (face / edge / datum, re-found every evaluation) and
+  `GeometryResolver`; `Operation.referenceNodeIDs` -- dependencies that
+  aren't inputs.
+- `Operation.replaceFace` and the Replace Face tool (R). Bridge:
+  `k_replace_face_tools`, `k_edge_axis`, `k_face_axis`, `k_section_faces`.
+- Mirror and circular Pattern take an optional `reference`: a picked face,
+  edge, round face or plane they follow. Pattern axis picking (canvas or
+  the Outliner's plane rows).
+- `GlyphSnap`: every drag glyph snaps flush with geometry or to round
+  numbers; a draggable, snapping Move pivot knob.
+- Extend (sketch, W); `SketchTrim.extend`. Trim/Extend keep a line's length
+  dimension when one end moved. `SketchGeometry.removingLoops` for open
+  offsets.
+- Live projection: `Sketch.projections` (`SketchProjectionLink`),
+  `SketchProjection.curves(of:onto:)`, `.add`, `.refreshed`;
+  `Document.node(_:dependsOnSketch:)` guards against cycles.
+- Section caps and outlines (renderer line kinds 10/11), Section only
+  (`SectionPlane.sectionOnly`).
+- Nested folders holding sketches and planes (`folderParent`,
+  `sketchFolder`, `planeFolder`); Outliner tree, New Folder, Move to Folder
+  everywhere.
+- `HotkeyMap` and the Keyboard Shortcuts editor (app menu); `-openHotkeyEditor`
+  launch argument for UI tests.
+
+### Changed
+- Box select adds to the selection; picks faces with the bodies filter off.
+- Back faces are culled under a section (real caps replace U11's
+  back-faces-in-section-colour).
+- `Document.replaceMove` carries measurements, face sketches and references
+  along, from the Move tool and from History alike.
+- Inside a shape, construction geometry needs a precise tap (polygon spokes).
+- The all-edges fillet glyph sits on a real vertex.
+
+### Tests
+- Kernel 318 (39 new). UI: `U12UITests` (9).
+
 ## [Unreleased] — After U11: device install and next steps
 
 - Installed the U11 build (Debug, `681f4b5`) on the iPhone 14 Pro via

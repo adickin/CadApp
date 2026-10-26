@@ -107,6 +107,11 @@ public struct Document: Codable, Equatable, Sendable {
     public var folders: [FolderID: Folder] = [:]
     public var folderOrder: [FolderID] = []
     public var bodyFolder: [NodeID: FolderID] = [:]
+    /// ROADMAP.md Phase U12: folders inside folders, and sketches and
+    /// construction planes in folders. Absent in U11 files.
+    public var folderParent: [FolderID: FolderID] = [:]
+    public var sketchFolder: [SketchID: FolderID] = [:]
+    public var planeFolder: [DatumID: FolderID] = [:]
     /// ROADMAP.md Phase U11: named camera positions with their section state.
     public var savedViews: [SavedView] = []
 
@@ -155,6 +160,9 @@ public struct Document: Codable, Equatable, Sendable {
         folders = try c.decodeIfPresent([FolderID: Folder].self, forKey: .folders) ?? [:]
         folderOrder = try c.decodeIfPresent([FolderID].self, forKey: .folderOrder) ?? []
         bodyFolder = try c.decodeIfPresent([NodeID: FolderID].self, forKey: .bodyFolder) ?? [:]
+        folderParent = try c.decodeIfPresent([FolderID: FolderID].self, forKey: .folderParent) ?? [:]
+        sketchFolder = try c.decodeIfPresent([SketchID: FolderID].self, forKey: .sketchFolder) ?? [:]
+        planeFolder = try c.decodeIfPresent([DatumID: FolderID].self, forKey: .planeFolder) ?? [:]
         savedViews = try c.decodeIfPresent([SavedView].self, forKey: .savedViews) ?? []
         if formatVersion < 2 { migrateFromSingleTip() }
     }
@@ -180,12 +188,29 @@ public struct Document: Codable, Equatable, Sendable {
     /// instead of serving a stale cached shape.
     public func dependencies(of node: Node) -> [NodeID] {
         var result = node.operation.referencedNodeIDs
-        if let sketchID = node.operation.referencedSketchID,
-           let planeNode = sketches[sketchID]?.plane.referencedNodeID,
-           !result.contains(planeNode) {
-            result.append(planeNode)
+        func add(_ id: NodeID) { if !result.contains(id) { result.append(id) } }
+        if let sketchID = node.operation.referencedSketchID, let sketch = sketches[sketchID] {
+            if let planeNode = sketch.plane.referencedNodeID { add(planeNode) }
+            // ROADMAP.md Phase U12: live projected geometry follows its body.
+            for link in sketch.projections { add(link.source) }
         }
+        // ROADMAP.md Phase U12: geometry an operation refers to (`GeometryRef`).
+        for id in node.operation.referenceNodeIDs { add(id) }
         return result
+    }
+
+    /// Whether `node`'s evaluation builds, anywhere upstream, on sketch
+    /// `sketch` -- projecting that node into that sketch live would be a
+    /// cycle (ROADMAP.md U12).
+    public func node(_ node: NodeID, dependsOnSketch sketch: SketchID) -> Bool {
+        var stack = [node]
+        var seen: Set<NodeID> = []
+        while let id = stack.popLast() {
+            guard seen.insert(id).inserted, let n = nodes[id] else { continue }
+            if n.operation.referencedSketchID == sketch { return true }
+            stack += dependencies(of: n)
+        }
+        return false
     }
 
     /// Adds `node` to the document. `addAsRoot` controls whether it's also

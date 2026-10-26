@@ -40,6 +40,7 @@ struct TopBarLeading: View {
         Menu {
             Button("Clear All…", role: .destructive, action: onClear)
                 .disabled(model.bodies.isEmpty && model.finishedSketches.isEmpty && !model.activeSketchIsPresent)
+            Button("Keyboard Shortcuts…") { model.hotkeyEditorOpen = true }
             // Plain buttons with a checkmark rather than Pickers: a Picker
             // nested in a Menu didn't reliably dismiss it under XCUITest.
             Section("Input") {
@@ -346,6 +347,11 @@ struct SectionControls: View {
                     .accessibilityLabel("Section \(["X", "Y", "Z"][axis])")
                 }
                 chromeButton("arrow.left.arrow.right", "Flip section") { model.flipSection() }
+                // U12 (UI design doc SS8): only the cut, bodies hidden.
+                chromeButton(section.sectionOnly ? "square.fill.on.square" : "square.on.square.dashed",
+                             section.sectionOnly ? "Show bodies" : "Section only", active: section.sectionOnly) {
+                    model.section?.sectionOnly.toggle()
+                }
             }
             .padding(.horizontal, 2)
             .chromeCapsule()

@@ -8,17 +8,17 @@ into a phase below, just resequenced.
 ## Where things stand (2026-10-25)
 
 - **Built:** Phases 0-5 and 5b-6l (kernel, document model, renderer,
-  sketching, operations, failure UX), the UI redesign U1-U7, and the rest of
-  the UI design doc, U8-U11 -- handles for every number, rotate and copy;
-  arc/polygon/point/trim/offset/project/construction/mirror sketch tools and
-  a Constraints panel; command search, hotkeys, selection filters and box
-  select; mirror, pattern, shell (limited), offset face, folders, section
-  and saved views.
-- **Tested:** 279 headless kernel tests (`swift test`) and 49 simulator UI
-  tests (iPhone 17 Pro), all passing at commit `681f4b5`.
-- **Not yet confirmed on a device -- any of U1-U11.** The U11 build was
-  installed on the iPhone 14 Pro on 2026-10-25. Phase D below is the pass
-  that closes that gap; Phase U12 collects what U8-U11 left open.
+  sketching, operations, failure UX), the UI redesign U1-U7, the rest of the
+  UI design doc U8-U11, and U12's follow-ups (Replace Face, snapping for
+  every glyph and a draggable pivot, Extend and live projection, box select
+  adding and picking faces, real section caps and Section only, pattern and
+  mirror references that follow what they were picked from, nested folders
+  for sketches and planes, remappable hotkeys).
+- **Tested:** 318 headless kernel tests (`swift test`) and 58 simulator UI
+  tests (iPhone 17 Pro), all passing.
+- **Not yet confirmed on a device -- any of U1-U12.** Phase D below is the
+  pass that closes that gap; two U12 items (whatever Phase D finds, Esc /
+  Cmd-K) wait on it.
 - **Next after that:** Phase 6 (files, export, licences, Pencil Pro), then
   the Phase 7 L-bracket acceptance test.
 
@@ -2344,7 +2344,7 @@ tools into More -- it ranks above Plane now (priority 40).
 AR, desktop mouse/trackpad presets and menu bar, Sweep/Loft, more
 import/export formats.
 
-## Phase D — On-device pass for U1-U11 — STATUS: next (build installed on the iPhone 14 Pro, 2026-10-25)
+## Phase D — On-device pass for U1-U12 — STATUS: next (the U11 build is on the iPhone 14 Pro; U12 needs installing)
 
 Every U-phase closed as "on-device confirmation pending". This is that
 pass, gathered in one place. Two devices, because they exercise different
@@ -2370,6 +2370,13 @@ CHANGELOG as pass / fail / feel notes; failures become U12 items.
 - [ ] U11: mirror, pattern, shell (and its refusal on a filleted body --
   acceptable?), offset a hole's wall, folders, section view legibility,
   saved views.
+- [ ] U12: Replace Face onto a plane, another body's face, a cylinder;
+  **glyph snapping** (does flush-with-a-vertex catch when wanted and let go
+  when not? are round-number steps right at each zoom?); the **pivot
+  knob** (reachable next to the arrows and knobs? snaps where expected?);
+  Extend; box select adding; section caps and outlines (legible? smooth to
+  drag on a bigger part?), Section only; a pattern about a picked edge;
+  nested folders; a live projection following a resized body.
 - [ ] General: frame rate with several bodies, anything that crashes.
 
 **iPad + Pencil (+ keyboard if available):**
@@ -2381,41 +2388,121 @@ CHANGELOG as pass / fail / feel notes; failures become U12 items.
 - [ ] Floating tool panel placement next to the work.
 - [ ] Keyboard: tool letters, **Esc** and **Cmd-K** (unverifiable in the
   simulator, U10), Delete, typing digits into the numpad, **typing a length
-  mid-stroke** (U9 ⚠).
+  mid-stroke** (U9 ⚠), a **remapped key** (U12).
 
-## Phase U12 — Follow-ups from U8-U11 — STATUS: planned
+## Phase U12 — Follow-ups from U8-U11 — STATUS: items 3-11 implemented, kernel- and simulator-UI-tested, on-device confirmation pending; items 1-2 wait on Phase D
 
-What U8-U11 left open, in rough order of value. Phase D findings go first.
+Built before Phase D had been run, so the two items that depend on it are
+still open. Everything else from the list is in.
 
-1. [ ] **Whatever Phase D finds** -- breaks before polish.
-2. [ ] **Esc / Cmd-K**, only if they fail on a real keyboard: a UIKit
-   `UIKeyCommand` (`wantsPriorityOverSystemBehavior`) owned by the hosting
-   controller rather than a first-responder canvas -- the canvas route was
-   tried in U10 and risked taking keys from text fields.
-3. [ ] **Replace Face** (UI doc SS6): move a face onto another face's
-   plane or surface. Offset Face (U11) only moves a face along its normal.
-4. [ ] **Snapping for every glyph**, not just Move arrows (extrude,
-   push/pull, sizes, fillet radius to round numbers); a **draggable pivot**
-   on the canvas.
-5. [ ] **Sketch follow-ups:** trim that extends to the next crossing; offset
-   of an open chain that self-intersects gets cleaned up; projected
-   geometry that re-projects when the body changes (a live reference
-   instead of a snapshot); tapping a polygon's middle picks the region
-   before a construction spoke.
-6. [ ] **Box select:** add to the selection (rather than replace), and pick
-   faces as well as bodies and edges.
-7. [ ] **Section view:** real capping geometry (back faces show through a
-   thin wall seen edge-on), "Section only" mode, silhouette lines on the cut
-   (UI doc SS8).
-8. [ ] **Pattern / mirror references:** circular patterns about a picked
-   edge or axis (only world axes through the origin today); a mirror plane
-   that follows the face it was picked from.
-9. [ ] **Folders** for sketches and planes, and nested folders.
-10. [ ] **Hotkey remapping** (UI doc SS12: "remappable later").
-11. [ ] Small ones: editing a Move step from History rebases measurements on
-    it (the Move tool's edits do); the all-edges fillet glyph sits on the
-    bounding-box corner, which isn't on the body after a turn; a dropped
-    trimmed-line length dimension could be kept when only one end moved.
+1. [ ] **Whatever Phase D finds** -- Phase D hasn't been run yet.
+2. [ ] **Esc / Cmd-K on a real keyboard** -- still only to be fixed if they
+   fail there (the `UIKeyCommand`-on-the-hosting-controller route below
+   stands).
+3. [x] **Replace Face** -- `Operation.replaceFace(node, point, normal,
+   target: GeometryRef)`: a flat face moved onto another face (flat or
+   curved, on any body, its surface extended) or a plane. New
+   `k_replace_face_tools`: the face swept both ways along its normal, the
+   sweeps split by the target (`BRepAlgoAPI_Splitter`), the pieces between
+   the face and the target kept -- outward ones joined, inward ones cut --
+   through the usual boolean ladder. Parallel up/down, tilted (adds and
+   cuts at once) and onto a cylinder's surface all come out to the exact
+   volume (7 kernel tests); a target square to the face, or one the sweep
+   never meets, is refused. Tool on the Modify rail, hotkey R, offered by
+   the Smart menu for two faces or a face and a plane; first face moves,
+   Swap reverses. It **follows the target**: resize the other body and the
+   face goes with it.
+   Underneath, a new shared piece: **`GeometryRef`** (face / edge / datum,
+   re-found by point and normal each evaluation, like `FaceRef`). Its node
+   is a *reference*, not an input -- in `Document.dependencies` and the
+   hash, not in `referencedNodeIDs` -- so a target on another body doesn't
+   pull that body into this one. Splicing a step out, duplicating a body
+   and an in-place Move all carry references along (`replaceMove`,
+   `rebaseGeometryRefs`).
+4. [x] **Snapping for every glyph** -- `GlyphSnap`: extrude, push/pull,
+   offset face, box sizes, cylinder height, plane and section offsets and
+   pattern spacing snap flush with any drawn vertex or edge middle along
+   their arrow (their own body's included), else to a round number whose
+   step follows the zoom (0.1 ... 100 mm, at least ~18 pt apart); radii snap
+   to round numbers only. Same 40 pt/s hold-off and dotted guide as Move's
+   arrows; typed values never snap. The **pivot is a knob** on the canvas:
+   drag it in the plane facing you; within 14 pt of a vertex, an edge's
+   middle or the body's centre it snaps there (Pick Pivot still works).
+5. [x] **Sketch follow-ups.** **Extend** (sketch rail, hotkey W): tap near a
+   line's or arc's end and it grows to the next curve, the new end held on
+   that curve; an end shared with another entity isn't moved (it would drag
+   its neighbour). Trim and Extend **keep a line's length dimension** when
+   only one end moved, re-valued to the new length (also item 11's third
+   bullet). **Offset loops**: an open chain that crosses itself after
+   offsetting has each loop cut out at the crossing
+   (`SketchGeometry.removingLoops`). **Live projection**: projected geometry
+   stays linked to its body (`Sketch.projections`); the evaluator and the
+   sketch editor both re-project from the body as it is now, moving the
+   fixed points in place (so constraints on them hold) or rebuilding them
+   when the body gained or lost edges. A body built from the very sketch is
+   projected as a snapshot -- linking it would be a cycle. **Polygon
+   middle**: inside a shape, construction geometry needs a tap within 5 pt
+   to win over the shape.
+6. [x] **Box select** adds to the selection (a box over empty canvas clears
+   nothing; a tap still does). With the bodies filter off it picks faces
+   (by their mesh) as well as edges; with it on (the default) it still
+   picks bodies.
+7. [x] **Section view**: real cut faces (`k_section_faces`, the solid
+   intersected with a large planar face), computed off the main thread per
+   drawn body on every section or model change, latest request winning;
+   drawn on the plane in the section colour with their **outlines** as dark
+   lines. Back faces are culled again, so a hollow part shows its own inner
+   walls through the cut instead of a misleading solid colour, and a thin
+   wall seen edge-on no longer shows through. **Section only** hides the
+   bodies (saved with views; old files decode without it).
+8. [x] **Pattern / mirror references**: a circular pattern turns about a
+   picked straight or round edge, a round face's axis, or a plane's normal
+   (tap it while the tool is open, or the plane's Outliner row); the axis
+   is drawn dashed. A mirror plane picked from a face or plane is a
+   reference too. Both follow what they were picked from (kernel-tested:
+   move the plane or resize the body, the copies follow). New
+   `k_edge_axis`, `k_face_axis`. U11 documents decode unchanged.
+9. [x] **Folders** nest, and hold sketches and construction planes as well
+   as bodies (`folderParent`, `sketchFolder`, `planeFolder`). The Outliner
+   draws the tree; New Folder at the top or inside a folder; Move to Folder
+   on bodies, sketches, planes and folders (never into itself); a hidden
+   folder hides everything under it, planes included; deleting a folder
+   lifts its contents into its parent.
+10. [x] **Hotkey remapping** -- `HotkeyMap` (changes over the defaults,
+    stored in UserDefaults): app menu > Keyboard Shortcuts..., tap a tool,
+    type a letter; a letter another tool had swaps with it; X stays search;
+    Reset All. Search results and the live key list follow it.
+11. [x] **Small ones**: editing a Move step in History rebases measurements,
+    face sketches and references on it, as the Move tool's edits do; the
+    all-edges fillet glyph sits on the body's real vertex nearest its
+    bounding box's corner; a trimmed line's length dimension is kept (5).
+
+**Found while testing:** the hotkey test couldn't open the app menu -- once
+a SwiftUI `Menu` is open the app never reports idle to XCUITest (every step
+then waits out a 60 s timeout), the same thing `-inputPreset` was added for
+in U1. The editor opens from a `-openHotkeyEditor` launch argument in the
+test. A container-level accessibility identifier on the editor sheet
+overrode its rows' identifiers (SwiftUI propagates it); removed.
+
+**Tests:** kernel 318 (39 new: `ReplaceFaceTests`, `GeometryRefTests`,
+`SectionFacesTests`, `SketchFollowUpTests`, `U12SmallPiecesTests`). UI:
+`U12UITests` (9). Full UI suite: 58/58 passing (about 20 minutes).
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device -- items 1 and 2 above depend on that.
+- [ ] Glyph snapping, the pivot knob's feel and the section caps'
+  legibility are simulator-checked only (the snap thresholds are guesses).
+- [ ] Replace Face moves flat faces only; the target can be curved.
+- [ ] A live projection matches curves to their old selves by kind and
+  nearness; a body whose edges reorder *and* move a lot can attach a
+  constraint to a different edge. Projections of bodies built from the
+  sketch stay snapshots.
+- [ ] Extend won't move an end shared with another entity (Fusion splits
+  it; here it refuses with a message).
+- [ ] Section caps recompute per drag step for every body (fine for small
+  parts; a heavy model may lag). Section-only caps aren't pickable.
+- [ ] Folders can't be reordered by drag; no drag-and-drop in the Outliner.
 
 ## Phase 6 — Export, Files, polish (= M6, in full)
 
@@ -2497,7 +2584,7 @@ Everything the design doc's Non-Goals (§1) and §11/§12 explicitly push out:
   different code paths (§7.1 vs §7.6).
 - **UI tests (XCUITest), since U1:** `xcodebuild test -scheme CadApp
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
-  -only-testing:CadAppUITests` -- 49 tests, about 17-35 minutes for the full
+  -only-testing:CadAppUITests` -- 58 tests, about 17-35 minutes for the full
   run. They drive the real app (taps, drags, the numpad, plain letter keys)
   but can't type while a touch is held, and the simulator's synthesized Esc
   never reaches the app (Cmd-K only sometimes) -- those stay on Phase D's
