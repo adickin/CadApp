@@ -31,7 +31,13 @@ public struct SketchTextID: Hashable, Codable, Sendable {
 /// and follows the circle it's set along. `TextOutline` makes the shapes.
 public struct SketchText: Codable, Hashable, Sendable {
     public enum Placement: Codable, Hashable, Sendable {
-        /// The baseline's middle at `origin`, turned `angle` radians.
+        /// The baseline's middle at a sketch point, turned `angle` radians
+        /// (round 3). The point is solved, dragged and dimensioned like any
+        /// other -- that's how text sits 10 mm from an edge.
+        case atPoint(SketchPointID, angle: Double)
+        /// Round 2's form: the baseline's middle at a fixed position. Only
+        /// read from older files -- `Sketch`'s decoder turns it into
+        /// `atPoint`.
         case straight(origin: Point2, angle: Double)
         /// Set along a circle or arc, its middle at `centerAngle` (radians,
         /// from the sketch's +X), reading clockwise -- standing on the circle
@@ -275,6 +281,13 @@ public struct Sketch: Codable, Hashable, Sendable {
         suppressed = try container.decodeIfPresent(Set<SketchConstraintID>.self, forKey: .suppressed) ?? []
         projections = try container.decodeIfPresent([SketchProjectionLink].self, forKey: .projections) ?? []
         texts = try container.decodeIfPresent([SketchTextID: SketchText].self, forKey: .texts) ?? [:]
+        // Round 2 text sat at a fixed position; it hangs off a point now.
+        for (id, text) in texts {
+            if case .straight(let origin, let angle) = text.placement {
+                let point = addPoint(origin)
+                texts[id]?.placement = .atPoint(point, angle: angle)
+            }
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -430,6 +443,14 @@ extension Sketch {
     }
 
     /// Removes standalone points (no entity uses them) and what constrains them.
+    /// The points texts hang off (round 3).
+    public var textAnchors: Set<SketchPointID> {
+        Set(texts.values.compactMap { text in
+            if case .atPoint(let p, _) = text.placement { return p }
+            return nil
+        })
+    }
+
     public mutating func removePoints(_ ids: Set<SketchPointID>) {
         let used = Set(entities.values.flatMap(\.pointIDs))
         let gone = ids.subtracting(used)
@@ -442,6 +463,8 @@ extension Sketch {
     /// Points no entity uses -- the Point tool's, drawn as small crosses.
     public var standalonePoints: [SketchPointID] {
         var used = Set(entities.values.flatMap(\.pointIDs))
+        // A text's anchor belongs to the text (round 3): no marker of its own.
+        used.formUnion(textAnchors)
         // A joint where only arcs meet has no entity but isn't a placed point.
         for case .coincident(let a, let b) in constraints.values {
             switch (a, b) {

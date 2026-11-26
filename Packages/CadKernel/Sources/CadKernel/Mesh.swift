@@ -7,6 +7,9 @@ public struct Mesh: Sendable {
     public let vertices: [Float]   // xyz, 3 floats per vertex
     public let indices: [UInt32]   // 3 indices per triangle
     public let faceIds: [UInt32]   // one per vertex, parallel to `vertices`
+    /// The surface's unit normal at each vertex, xyz (U13: smooth shading);
+    /// empty when not known (section caps), and the renderer shades flat.
+    public let normals: [Float]
 
     public var vertexCount: Int { vertices.count / 3 }
     public var triangleCount: Int { indices.count / 3 }
@@ -18,10 +21,11 @@ public struct Mesh: Sendable {
     /// at all.
     public static let empty = Mesh(vertices: [], indices: [], faceIds: [])
 
-    public init(vertices: [Float], indices: [UInt32], faceIds: [UInt32]) {
+    public init(vertices: [Float], indices: [UInt32], faceIds: [UInt32], normals: [Float] = []) {
         self.vertices = vertices
         self.indices = indices
         self.faceIds = faceIds
+        self.normals = normals
     }
 
     init(copying meshOut: KMeshOut) {
@@ -39,6 +43,11 @@ public struct Mesh: Sendable {
             faceIds = Array(UnsafeBufferPointer(start: src, count: Int(meshOut.vertexCount)))
         } else {
             faceIds = []
+        }
+        if meshOut.vertexCount > 0, let src = meshOut.normals {
+            normals = Array(UnsafeBufferPointer(start: src, count: Int(meshOut.vertexCount) * 3))
+        } else {
+            normals = []
         }
     }
 }

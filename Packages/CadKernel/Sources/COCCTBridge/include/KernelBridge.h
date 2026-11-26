@@ -47,6 +47,7 @@ typedef struct {
     uint32_t* indices;     // 3 indices per triangle
     uint32_t indexCount;
     uint32_t* faceIds;     // one per vertex, parallel to `vertices`
+    float* normals;        // xyz per vertex, unit, outward (U13: smooth shading)
 } KMeshOut;
 
 /// Edge polylines pulled from the face triangulation (cad-app-design.md
@@ -238,15 +239,24 @@ typedef struct {
 /// transaction (cad-app-design.md SS4.4).
 KResult k_make_face_from_profile(const KProfileSegment* segments, uint32_t count, KShape** outFace);
 
-/// ROADMAP.md U13 (sketch text): planar faces in the z = 0 plane from
-/// polygon loops, holes allowed -- what glyph outlines need ("O", "A", "8").
-/// `xy` holds every loop's points (x, y pairs, not closed: the last point
-/// joins the first); `loopPointCounts[i]` is loop i's point count; the faces
-/// take `loopsPerFace[f]` consecutive loops each, the first its outline and
-/// the rest its holes. Loop orientation doesn't matter. One face comes back
-/// as a face, several as a compound (one extrude makes the whole word).
-KResult k_make_faces_from_polygons(const double* xy, const uint32_t* loopPointCounts, uint32_t loopCount,
-                                   const uint32_t* loopsPerFace, uint32_t faceCount, KShape** outShape);
+/// ROADMAP.md U13 (sketch text): one piece of an outline in the z = 0
+/// plane -- a line (2 points), a quadratic (3) or cubic (4) Bézier, its
+/// points as x, y pairs in `p`.
+typedef enum { K_CURVE_LINE = 0, K_CURVE_QUAD = 1, K_CURVE_CUBIC = 2 } KCurveKind;
+typedef struct {
+    KCurveKind kind;
+    double p[8];
+} KCurveSegment;
+
+/// Planar faces in z = 0 from closed loops of exact lines and Bézier curves,
+/// holes allowed -- what glyph outlines need ("O", "A", "8"). The loops take
+/// `loopSegmentCounts[i]` consecutive segments each (end to end, the last
+/// ending where the first starts); the faces take `loopsPerFace[f]`
+/// consecutive loops each, the first its outline and the rest its holes.
+/// Loop orientation doesn't matter. One face comes back as a face, several
+/// as a compound (one extrude makes the whole word).
+KResult k_make_faces_from_curves(const KCurveSegment* segments, const uint32_t* loopSegmentCounts, uint32_t loopCount,
+                                 const uint32_t* loopsPerFace, uint32_t faceCount, KShape** outShape);
 
 /// Extrudes a planar face along (dx,dy,dz).
 KResult k_extrude_face(const KShape* face, double dx, double dy, double dz, KShape** outShape);

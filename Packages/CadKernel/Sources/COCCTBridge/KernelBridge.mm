@@ -42,7 +42,8 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
-#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <TColgp_Array1OfPnt.hxx>
 #include <ShapeFix_Face.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
@@ -58,6 +59,14 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepLib_ToolTriangulatedShape.hxx>
+
+// ROADMAP.md U13: meshing limits how far a facet turns as well as how far
+// it strays (radians). With the distance alone, a 5 mm cylinder seen from
+// 150 mm came out with ~11 sides -- "it doesn't look totally round". 0.08 rad
+// is ~4.6 deg a facet, ~80 round a circle. Shared by display, edge lines
+// and STL so they stay glued together.
+static const double kAngularDeflection = 0.08;
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <BRepOffset_MakeSimpleOffset.hxx>
@@ -1047,6 +1056,7 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
     out->indices = nullptr;
     out->indexCount = 0;
     out->faceIds = nullptr;
+    out->normals = nullptr;
 
     if (shape == nullptr) {
         setError(result, "k_tessellate: shape is null");
@@ -1055,7 +1065,7 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
 
     try {
         TopoDS_Shape s = shape->shape;
-        BRepMesh_IncrementalMesh mesher(s, deflection);
+        BRepMesh_IncrementalMesh mesher(s, deflection, false, kAngularDeflection, true);
         if (!mesher.IsDone()) {
             setError(result, "tessellation did not complete (IsDone() == false)");
             return result;
@@ -1065,6 +1075,7 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
         std::vector<float> verts;
         std::vector<uint32_t> idx;
         std::vector<uint32_t> faceIds;
+        std::vector<float> normals;
 
         for (uint32_t faceIdx = 0; faceIdx < faces.size(); ++faceIdx) {
             const TopoDS_Face& face = faces[faceIdx];
@@ -1076,6 +1087,10 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
 
             const gp_Trsf& trsf = loc.Transformation();
             uint32_t baseIndex = static_cast<uint32_t>(verts.size() / 3);
+            bool reversed = (face.Orientation() == TopAbs_REVERSED);
+            // The surface's own normal at every node (U13): smooth shading
+            // across a curved face instead of one flat shade per triangle.
+            if (!tri->HasNormals()) BRepLib_ToolTriangulatedShape::ComputeNormals(face, tri);
 
             for (int i = 1; i <= tri->NbNodes(); ++i) {
                 gp_Pnt p = tri->Node(i).Transformed(trsf);
@@ -1083,9 +1098,14 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
                 verts.push_back(static_cast<float>(p.Y()));
                 verts.push_back(static_cast<float>(p.Z()));
                 faceIds.push_back(faceIdx);
+                gp_Dir n = tri->HasNormals() ? tri->Normal(i) : gp_Dir(0, 0, 1);
+                n.Transform(trsf);
+                if (reversed) n.Reverse();
+                normals.push_back(static_cast<float>(n.X()));
+                normals.push_back(static_cast<float>(n.Y()));
+                normals.push_back(static_cast<float>(n.Z()));
             }
 
-            bool reversed = (face.Orientation() == TopAbs_REVERSED);
             for (int i = 1; i <= tri->NbTriangles(); ++i) {
                 int n1, n2, n3;
                 tri->Triangle(i).Get(n1, n2, n3);
@@ -1106,6 +1126,8 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
             std::memcpy(out->vertices, verts.data(), verts.size() * sizeof(float));
             out->faceIds = static_cast<uint32_t*>(std::malloc(faceIds.size() * sizeof(uint32_t)));
             std::memcpy(out->faceIds, faceIds.data(), faceIds.size() * sizeof(uint32_t));
+            out->normals = static_cast<float*>(std::malloc(normals.size() * sizeof(float)));
+            std::memcpy(out->normals, normals.data(), normals.size() * sizeof(float));
         }
         if (out->indexCount > 0) {
             out->indices = static_cast<uint32_t*>(std::malloc(idx.size() * sizeof(uint32_t)));
@@ -1126,9 +1148,11 @@ void k_free_mesh(KMeshOut* out) {
     std::free(out->vertices);
     std::free(out->indices);
     std::free(out->faceIds);
+    std::free(out->normals);
     out->vertices = nullptr;
     out->indices = nullptr;
     out->faceIds = nullptr;
+    out->normals = nullptr;
     out->vertexCount = 0;
     out->indexCount = 0;
 }
@@ -1151,7 +1175,7 @@ KResult k_edge_polylines(const KShape* shape, double deflection, KEdgePolylinesO
 
     try {
         TopoDS_Shape s = shape->shape;
-        BRepMesh_IncrementalMesh mesher(s, deflection);
+        BRepMesh_IncrementalMesh mesher(s, deflection, false, kAngularDeflection, true);
         if (!mesher.IsDone()) {
             setError(result, "tessellation did not complete (IsDone() == false)");
             return result;
@@ -1367,42 +1391,48 @@ KResult k_make_face_from_profile(const KProfileSegment* segments, uint32_t count
     return result;
 }
 
-KResult k_make_faces_from_polygons(const double* xy, const uint32_t* loopPointCounts, uint32_t loopCount,
-                                   const uint32_t* loopsPerFace, uint32_t faceCount, KShape** outShape) {
+KResult k_make_faces_from_curves(const KCurveSegment* segments, const uint32_t* loopSegmentCounts, uint32_t loopCount,
+                                 const uint32_t* loopsPerFace, uint32_t faceCount, KShape** outShape) {
     KResult result{};
     result.ok = false;
     result.errorMessage[0] = '\0';
     *outShape = nullptr;
-    if (xy == nullptr || loopPointCounts == nullptr || loopsPerFace == nullptr || faceCount == 0) {
-        setError(result, "k_make_faces_from_polygons: nothing to build");
+    if (segments == nullptr || loopSegmentCounts == nullptr || loopsPerFace == nullptr || faceCount == 0) {
+        setError(result, "k_make_faces_from_curves: nothing to build");
         return result;
     }
     try {
-        // Each loop as a closed polygon wire, skipping repeated points.
+        // Each loop as a wire of exact edges, end to end.
         std::vector<TopoDS_Wire> wires;
         size_t offset = 0;
         for (uint32_t l = 0; l < loopCount; ++l) {
-            BRepBuilderAPI_MakePolygon polygon;
-            gp_Pnt last;
+            BRepBuilderAPI_MakeWire mkWire;
             uint32_t added = 0;
-            for (uint32_t i = 0; i < loopPointCounts[l]; ++i) {
-                gp_Pnt p(xy[2 * (offset + i)], xy[2 * (offset + i) + 1], 0);
-                if (added > 0 && p.Distance(last) < 1e-7) continue;
-                polygon.Add(p);
-                last = p;
+            for (uint32_t i = 0; i < loopSegmentCounts[l]; ++i) {
+                const KCurveSegment& seg = segments[offset + i];
+                int n = seg.kind == K_CURVE_LINE ? 2 : (seg.kind == K_CURVE_QUAD ? 3 : 4);
+                gp_Pnt first(seg.p[0], seg.p[1], 0), last(seg.p[2 * (n - 1)], seg.p[2 * (n - 1) + 1], 0);
+                if (first.Distance(last) < 1e-9 && seg.kind == K_CURVE_LINE) continue;
+                if (seg.kind == K_CURVE_LINE) {
+                    mkWire.Add(BRepBuilderAPI_MakeEdge(first, last));
+                } else {
+                    TColgp_Array1OfPnt poles(1, n);
+                    for (int k = 0; k < n; ++k) poles.SetValue(k + 1, gp_Pnt(seg.p[2 * k], seg.p[2 * k + 1], 0));
+                    Handle(Geom_BezierCurve) curve = new Geom_BezierCurve(poles);
+                    mkWire.Add(BRepBuilderAPI_MakeEdge(curve));
+                }
+                if (!mkWire.IsDone()) {
+                    setError(result, "k_make_faces_from_curves: a loop's pieces don't join end to end");
+                    return result;
+                }
                 ++added;
             }
-            offset += loopPointCounts[l];
-            if (added < 3) {
-                setError(result, "k_make_faces_from_polygons: a loop has fewer than three distinct points");
+            offset += loopSegmentCounts[l];
+            if (added == 0) {
+                setError(result, "k_make_faces_from_curves: an empty loop");
                 return result;
             }
-            polygon.Close();
-            if (!polygon.IsDone()) {
-                setError(result, "k_make_faces_from_polygons: a loop didn't make a wire");
-                return result;
-            }
-            wires.push_back(polygon.Wire());
+            wires.push_back(mkWire.Wire());
         }
 
         std::vector<TopoDS_Shape> faces;
@@ -1410,12 +1440,12 @@ KResult k_make_faces_from_polygons(const double* xy, const uint32_t* loopPointCo
         for (uint32_t f = 0; f < faceCount; ++f) {
             uint32_t n = loopsPerFace[f];
             if (n == 0 || next + n > wires.size()) {
-                setError(result, "k_make_faces_from_polygons: face loop counts don't add up");
+                setError(result, "k_make_faces_from_curves: face loop counts don't add up");
                 return result;
             }
             BRepBuilderAPI_MakeFace mkFace(wires[next], true);
             if (!mkFace.IsDone()) {
-                setError(result, "k_make_faces_from_polygons: an outline didn't make a face");
+                setError(result, "k_make_faces_from_curves: an outline didn't make a face");
                 return result;
             }
             for (uint32_t h = 1; h < n; ++h) mkFace.Add(wires[next + h]);
@@ -2273,7 +2303,7 @@ KResult k_export_stl(const KShape* shape, double deflection, const char* path) {
     }
 
     try {
-        BRepMesh_IncrementalMesh mesher(shape->shape, deflection);
+        BRepMesh_IncrementalMesh mesher(shape->shape, deflection, false, kAngularDeflection, true);
         if (!mesher.IsDone()) {
             setError(result, "STL export: tessellation did not complete");
             return result;

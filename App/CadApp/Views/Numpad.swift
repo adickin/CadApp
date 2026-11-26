@@ -1,33 +1,40 @@
 import SwiftUI
 import CadKernel
 
-/// ROADMAP.md Phase U3: every number in the app is typed on a numpad with a
-/// built-in calculator (UI design doc SS3/SS7: "Tapping a field opens a numpad
-/// with a built-in calculator"; "accept expressions such as 25+3.5 or 40/2").
-/// The field shows its value; tapping it opens the pad beside it. Expressions
-/// and units are `CadKernel.ExpressionEvaluator`'s. Replaces Phase 6h's
-/// `NumberField` (system decimal pad, no arithmetic) and `DistancePopover`.
+/// ROADMAP.md Phase U3: every number in the app is typed on a numpad. The
+/// field shows its value; tapping it opens the pad beside it.
+///
+/// Round 3 (Adam: "the number entry has too much in it, I can barely see the
+/// Set button ... no need for + - x and the units; units should be a global
+/// setting"): digits, a point, a minus and delete -- no calculator, no unit
+/// keys. A length (`unit` "mm") shows and is typed in the app's unit
+/// (`LengthUnit.current`, Settings) and is always stored in millimetres.
 struct NumericField: View {
     let title: String
     @Binding var value: Double
-    /// Shown after the value; "°" for an angle (whose numpad then doesn't
-    /// convert length units).
+    /// "mm" for a length (shown in the app's unit), "°" for an angle, "" for
+    /// a plain count.
     var unit = "mm"
     var onCommit: (() -> Void)?
     var showsTitle = true
     @State private var editing = false
+    @AppStorage(LengthUnit.defaultsKey) private var unitSetting = LengthUnit.millimetres.rawValue
     @Environment(\.toolPanelIsSheet) private var isSheet
     @Environment(\.isEnabled) private var isEnabled
+
+    private var lengthUnit: LengthUnit? { unit == "mm" ? (LengthUnit(rawValue: unitSetting) ?? .millimetres) : nil }
+    private var shown: Double { lengthUnit.map { $0.fromMM(value) } ?? value }
+    private var shownUnit: String { lengthUnit?.symbol ?? unit }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if showsTitle { Text(title).font(.caption).foregroundStyle(.muted) }
             Button { editing = true } label: {
                 HStack {
-                    Text(NumpadView.format(value))
+                    Text(NumpadView.format(shown))
                         .font(.body.monospacedDigit())
                     Spacer(minLength: 4)
-                    Text(unit).font(.caption2).foregroundStyle(.muted)
+                    Text(shownUnit).font(.caption2).foregroundStyle(.muted)
                 }
                 .padding(.horizontal, 8).frame(height: 34)
                 .frame(width: isSheet ? 110 : nil)
@@ -37,11 +44,11 @@ struct NumericField: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
-            .accessibilityValue(NumpadView.format(value))
+            .accessibilityValue(NumpadView.format(shown))
             .accessibilityIdentifier("field.\(title)")
             .popover(isPresented: $editing) {
-                NumpadView(title: title, initial: value, unit: unit) { newValue in
-                    value = newValue
+                NumpadView(title: title, initial: shown, unit: shownUnit) { typed in
+                    value = lengthUnit.map { $0.toMM(typed) } ?? typed
                     onCommit?()
                 }
                 .presentationCompactAdaptation(.popover)
@@ -50,9 +57,9 @@ struct NumericField: View {
     }
 }
 
-/// The pad itself: a running expression, its value (or why it has none),
-/// digits, operators, brackets and units. The first key replaces the shown
-/// value, as a selected field would; after that keys append.
+/// The pad itself: what's typed, digits, a point, a minus (it flips the
+/// sign), delete, and Set. The first key replaces the shown value, as a
+/// selected field would; after that keys append.
 struct NumpadView: View {
     let title: String
     let unit: String
@@ -72,29 +79,28 @@ struct NumpadView: View {
     /// Up to three decimals, no trailing zeros ("12", "12.5", "0.125").
     static func format(_ value: Double) -> String {
         guard value.isFinite else { return "--" }
-        var s = String(format: "%.3f", value)
+        var s = String(format: "%.4f", value)
         while s.contains("."), s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         return s == "-0" ? "0" : s
     }
 
-    private var result: Result<Double, ExpressionEvaluator.Failure> {
-        do { return .success(try ExpressionEvaluator.evaluate(text)) }
-        catch let failure as ExpressionEvaluator.Failure { return .failure(failure) }
-        catch { return .failure(.init(message: "\(error)")) }
-    }
+    private var value: Double? { Double(text) }
 
-    private static let rows: [[String]] = [
-        ["7", "8", "9", "÷"],
-        ["4", "5", "6", "×"],
-        ["1", "2", "3", "−"],
-        ["0", ".", "⌫", "+"],
-        ["(", ")", "cm", "in"],
+    private static let digits: [[String]] = [
+        ["7", "8", "9"],
+        ["4", "5", "6"],
+        ["1", "2", "3"],
+        ["−", "0", "."],
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.caption).foregroundStyle(.muted)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.caption).foregroundStyle(.muted)
+                Spacer()
+                Text(unit).font(.caption).foregroundStyle(.muted)
+            }
             Text(text.isEmpty ? " " : text)
                 .font(.title3.monospacedDigit())
                 .lineLimit(1)
@@ -103,54 +109,51 @@ struct NumpadView: View {
                 .padding(.horizontal, 8).frame(height: 36)
                 .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 7))
                 .accessibilityIdentifier("numpad.display")
-            Group {
-                switch result {
-                case .success(let v): Text("= \(Self.format(v)) \(unit)").foregroundStyle(.muted)
-                case .failure(let f): Text(f.message).foregroundStyle(.orange)
-                }
-            }
-            .font(.caption)
-            .lineLimit(1)
-            .accessibilityIdentifier("numpad.result")
-
-            Grid(horizontalSpacing: 6, verticalSpacing: 6) {
-                ForEach(Self.rows, id: \.self) { row in
-                    GridRow {
-                        ForEach(row, id: \.self) { key in
-                            Button { press(key) } label: {
-                                Text(key)
-                                    .font(.body.weight(Self.isOperator(key) ? .semibold : .regular))
-                                    .frame(width: 52, height: 40)
-                                    .background(Self.isOperator(key) ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.14),
-                                                in: RoundedRectangle(cornerRadius: 8))
+            HStack(alignment: .top, spacing: 6) {
+                Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                    ForEach(Self.digits, id: \.self) { row in
+                        GridRow {
+                            ForEach(row, id: \.self) { key in
+                                Button { press(key) } label: {
+                                    Text(key)
+                                        .font(.body)
+                                        .frame(width: 48, height: 40)
+                                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(key == "−" ? "Minus" : key)
+                                .accessibilityIdentifier("key.\(Self.keyName(key))")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(key == "⌫" ? "Delete" : key)
-                            .accessibilityIdentifier("key.\(Self.keyName(key))")
                         }
                     }
                 }
-            }
-            HStack {
-                Button("Cancel", role: .cancel) { dismiss() }
-                Spacer()
-                Button {
-                    if case .success(let v) = result {
-                        onDone(v)
-                        dismiss()
+                VStack(spacing: 6) {
+                    Button { press("⌫") } label: {
+                        Image(systemName: "delete.left")
+                            .frame(width: 56, height: 40)
+                            .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
                     }
-                } label: {
-                    Label("Set", systemImage: "checkmark").padding(.horizontal, 6)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete")
+                    .accessibilityIdentifier("key.back")
+                    Button { set() } label: {
+                        Image(systemName: "checkmark")
+                            .font(.title3.weight(.semibold))
+                            .frame(width: 56, height: 3 * 40 + 2 * 6)
+                            .foregroundStyle(.white)
+                            .background(Color.accentColor.opacity(value == nil ? 0.4 : 1), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(value == nil)
+                    .accessibilityLabel("Set")
+                    .accessibilityIdentifier("numpad.set")
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled({ if case .success = result { return false } else { return true } }())
-                .accessibilityIdentifier("numpad.set")
             }
         }
-        .padding(12)
-        .frame(width: 252)
-        // ROADMAP.md Phase U10: a hardware keyboard types into it too --
-        // digits, operators, brackets, Delete, Return to set, Esc to cancel.
+        .padding(10)
+        .frame(width: 228)
+        // A hardware keyboard types into it too: digits, point, minus,
+        // Delete, Return to set, Esc to cancel.
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
@@ -159,47 +162,46 @@ struct NumpadView: View {
         .onDisappear { KeyboardState.shared.numpadsOpen -= 1 }
     }
 
+    private func set() {
+        guard let value else { return }
+        onDone(value)
+        dismiss()
+    }
+
     private func typed(_ key: KeyPress) -> KeyPress.Result {
         switch key.key {
-        case .return:
-            if case .success(let v) = result { onDone(v); dismiss() }
-            return .handled
-        case .escape:
-            dismiss()
-            return .handled
-        case .delete:
-            press("⌫")
-            return .handled
-        default:
-            break
+        case .return: set(); return .handled
+        case .escape: dismiss(); return .handled
+        case .delete: press("⌫"); return .handled
+        default: break
         }
-        let map: [Character: String] = ["*": "×", "x": "×", "/": "÷", "-": "−", "+": "+", "(": "(", ")": ")", ".": "."]
         guard let ch = key.characters.first else { return .ignored }
         if ch.isNumber { press(String(ch)); return .handled }
-        if let key = map[ch] { press(key); return .handled }
+        if ch == "." { press("."); return .handled }
+        if ch == "-" { press("−"); return .handled }
         return .ignored
     }
 
     /// ASCII names for the symbol keys (XCUITest didn't find "key.−").
     static func keyName(_ key: String) -> String {
-        ["÷": "divide", "×": "times", "−": "minus", "+": "plus", "⌫": "back", ".": "point"][key] ?? key
+        ["−": "minus", "⌫": "back", ".": "point"][key] ?? key
     }
 
-    private static func isOperator(_ key: String) -> Bool { ["÷", "×", "−", "+"].contains(key) }
-
     private func press(_ key: String) {
-        if key == "⌫" {
-            if replacing { text = "" } else if !text.isEmpty { text.removeLast() }
-            replacing = false
-            return
-        }
-        // An operator right after the shown value continues from it (12 -> 12+);
-        // anything else replaces it, as typing into a selected field would.
-        if replacing, !Self.isOperator(key) { text = "" }
-        replacing = false
         switch key {
-        case "cm", "in": text += " \(key)"
-        default: text += key
+        case "⌫":
+            if replacing { text = "" } else if !text.isEmpty { text.removeLast() }
+        case "−":
+            // Flips the sign of what's there (or starts a negative number).
+            if replacing { text = "" }
+            text = text.hasPrefix("-") ? String(text.dropFirst()) : "-" + text
+        case ".":
+            if replacing { text = "" }
+            if !text.contains(".") { text += text.isEmpty || text == "-" ? "0." : "." }
+        default:
+            if replacing { text = "" }
+            text += key
         }
+        replacing = false
     }
 }

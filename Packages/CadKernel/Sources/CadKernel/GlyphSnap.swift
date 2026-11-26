@@ -19,9 +19,10 @@ public enum GlyphSnap {
     }
 
     /// The round-number step for a drag at `pointsPerMM`: the smallest of
-    /// 0.1, 0.5, 1, 5, 10, 50, 100 mm that spans at least `minPoints` on screen.
-    public static func step(pointsPerMM: Double, minPoints: Double = 18) -> Double {
-        let steps = [0.1, 0.5, 1, 5, 10, 50, 100]
+    /// `unit`'s round steps (0.1 ... 100 mm, or 1/32 ... 12 in) that spans at
+    /// least `minPoints` on screen. In millimetres either way.
+    public static func step(pointsPerMM: Double, minPoints: Double = 18, unit: LengthUnit = .millimetres) -> Double {
+        let steps = unit.roundSteps
         return steps.first { $0 * pointsPerMM >= minPoints } ?? steps.last!
     }
 

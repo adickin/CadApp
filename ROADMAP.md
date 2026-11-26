@@ -2708,6 +2708,71 @@ listed as deviations 3-6 below, and the doc should be updated to match.
   closure formed in a `@MainActor` method is main-actor isolated and traps
   on the autosave queue. Built in a `nonisolated` function now.
 
+### Round 3 -- from Adam on the iPhone (2026-11-26)
+
+1. [x] **"No way to change a text extrusion's amount (maybe it's just slow?)"**
+   Both. A sketch closes itself once all its shapes are extruded, and that
+   is what puts the new extrusion's distance editor and arrow up -- but the
+   check counted only lines and circles, so a sketch of text never closed
+   and the editor never showed. Texts count now. And it was slow: each
+   letter was hundreds of short lines (eight per curve), so every boolean on
+   a word worked through thousands of edges. Letters are now the font's own
+   lines and Bézier curves, built exactly (`TextOutline.Segment`, new bridge
+   call `k_make_faces_from_curves` replacing the polygon one) -- an "O" is
+   32 curves, not ~256 lines.
+2. [x] **"How can I rotate the text?"** The Angle field was last in a long
+   iPhone row, out of sight. It comes right after the words now, with ↺ / ↻
+   15° buttons.
+3. [x] **"The number entry has too much in it -- I can barely see Set ...
+   units should be a global setting."** The pad is digits, a point, a minus
+   (flips the sign) and delete, with a tall Set -- no calculator, no unit
+   keys; 228 × ~240 pt, fits a landscape phone. **Units** (Settings:
+   millimetres or inches, `LengthUnit`): every field, dimension label,
+   readout, measurement, History line and the grid show and take lengths in
+   it; snapping and the grid use round steps of it (1/32 ... 12 in). The
+   document stays in millimetres.
+4. [x] **"If I extrude text, then move it, the extrusion doesn't follow."**
+   An open sketch's edits only reached the document on Finish. Now a sketch
+   that already feeds extrusions passes each finished edit on to them as it's
+   made (into `doc`, no undo step; Finish records it; Cancel puts the
+   committed sketch back).
+5. [x] **"Text 10 mm from a top edge of a box -- how?"** Straight text now
+   hangs off a sketch point (`SketchText.Placement.atPoint`; round 2's fixed
+   position loads as a new point there). A sketch on a face brings the
+   face's body's edges in as references by itself (what Project did). Select
+   the text and an edge (or any line) and the panel gives the Distance --
+   type 10. Also a point and a line. The anchor isn't grabbable or marked
+   on its own: a tap there is a tap on the text.
+   Projected references don't count as drawn (Cancel doesn't ask) and
+   carry no dimension labels.
+6. [x] **"Click and hold a tool: what it does, how to use it (a picture?)"**
+   A long press on any rail, sketch-strip, Create or Smart menu button shows
+   a card: the tool's icon (with a bounce), name, key, what it does and
+   numbered steps (`ToolHelp`, a switch over every tool so none can ship
+   without). The press doesn't start the tool. Not animated demos -- see
+   open items.
+7. [x] **"The right side UI can be pushed to the right more."** iOS keeps
+   the notch's margin on both sides of a landscape iPhone. On the side
+   without it the chrome now comes out to the edge -- the corner clusters
+   22 pt in, clear of the rounded corners -- and follows rotation.
+8. [x] **"A cylinder doesn't look totally round -- I can see sides."** The
+   shape is exact; its display mesh wasn't, twice over: meshing limited only
+   how far a facet strays (a 5 mm cylinder at 150 mm got ~11 sides), and
+   shading was flat per triangle. Meshing now also limits how far a facet
+   turns (0.08 rad, ~80 round a circle; edges and STL too), and the mesh
+   carries the surface's normals for smooth shading.
+
+**Tests (round 3, 2026-11-26):** kernel 341, all passing (new: exact
+letter curves, text at a point dimensioned from a line, old fixed-position
+text migrating, `LengthUnit`, inch snap steps, a round cylinder mesh with
+normals, help for every tool). UI 70: the full run passed 68; the other two
+were the projected references (circle radius labels; Cancel asking to
+discard a sketch with nothing drawn) -- fixed, and those suites re-ran
+green. That re-run was erratic (two tests ~14 min, normally ~30 s; the same
+steps later in the run took 30 s) -- the Mac looked busy, but it wasn't
+pinned down. Verified by screenshot: the round cylinder, the numpad, the
+help card.
+
 **Tests (round 2, 2026-11-25):** kernel 334, all passing (13 new:
 `SketchTextTests` -- cap height, centring, angle, holes, pieces, along a
 circle outside / inside, hit testing, an extruded O's real hole, a word in
@@ -2751,8 +2816,11 @@ this phase done. Installed on Adam's iPhone 14 Pro for Phase D.
   clockwise only; letters are flattened curves (8 steps a curve) -- fine
   for printing and STEP, not true splines. The font list is the device's,
   so a document opened on another device may fall back to the system font.
-- [ ] The iPad wasn't reachable for install this round (devicectl:
-  unavailable); only the iPhone has these builds.
+- [ ] The iPad's Wi-Fi link to the Mac keeps dropping (devicectl:
+  "disconnected immediately after connecting"); it needs a cable.
+- [ ] Tool help is text and an icon, not animated demos of each tool.
+- [ ] Text is measured from its baseline's middle (its anchor) -- not
+  from its top or its box. A choice of anchor could come later.
 
 ## Phase 6 — Export, Files, polish (= M6, in full)
 

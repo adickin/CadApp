@@ -62,11 +62,13 @@ constant float3 kSelectionColor = float3(0.25, 0.6, 1.0);
 struct FaceVertexIn {
     float3 position [[attribute(0)]];
     uint faceId [[attribute(1)]];
+    float3 normal [[attribute(2)]];
 };
 
 struct FaceVertexOut {
     float4 clipPosition [[position]];
     float3 worldPosition;
+    float3 normal;
     uint faceId [[flat]];
 };
 
@@ -80,6 +82,7 @@ vertex FaceVertexOut vertex_main(FaceVertexIn in [[stage_in]],
     FaceVertexOut out;
     out.worldPosition = in.position;
     out.clipPosition = uniforms.modelViewProjection * float4(in.position, 1.0);
+    out.normal = in.normal;
     out.faceId = in.faceId;
     return out;
 }
@@ -118,9 +121,16 @@ fragment FaceFragmentOut fragment_main(FaceVertexOut in [[stage_in]],
         return cut;
     }
     if (sectionCuts(uniforms, in.worldPosition)) discard_fragment();
+    // ROADMAP.md U13: the surface's own normal, interpolated -- a curved face
+    // shades smoothly instead of showing every facet. Flat per-triangle
+    // shading from screen-space derivatives only where there's no normal.
     float3 dx = dfdx(in.worldPosition);
     float3 dy = dfdy(in.worldPosition);
-    float3 normal = normalize(cross(dx, dy));
+    float3 flatNormal = normalize(cross(dx, dy));
+    float3 normal = length(in.normal) > 0.5 ? normalize(in.normal) : flatNormal;
+    // Interpolated normals can tip past the camera at a silhouette; keep
+    // them on the side being seen so the rim reads as an outline.
+    if (dot(normal, flatNormal) < 0) normal = -normal;
 
     float3 lightDir = normalize(float3(0.4, 0.8, 0.6));
     float diffuse = max(dot(normal, lightDir), 0.0);

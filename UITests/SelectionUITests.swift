@@ -87,12 +87,16 @@ final class SelectionUITests: XCTestCase {
         XCTAssertTrue(app.buttons["field.Length"].exists, "a selected line shows its length")
         XCTAssertTrue(app.buttons["smart.horizontal"].exists, "and the Smart menu suggests constraints for it")
 
-        // ROADMAP.md Phase U3: the numpad takes arithmetic and units.
+        // Round 3: the numpad is digits, a point, a minus and delete -- no
+        // calculator or unit keys (units are a setting) -- and fits the phone.
         app.buttons["field.Length"].tap(); sleep(1)
-        for key in ["2", "5", "plus", "5"] { app.buttons["key.\(key)"].tap() }
-        XCTAssertEqual(app.staticTexts["numpad.result"].label, "= 30 mm")
-        app.buttons["key.cm"].tap()
-        XCTAssertEqual(app.staticTexts["numpad.result"].label, "= 75 mm", "25 + 5cm")
+        XCTAssertFalse(app.buttons["key.plus"].exists, "no calculator keys")
+        XCTAssertFalse(app.buttons["key.cm"].exists, "no unit keys")
+        XCTAssertTrue(app.buttons["numpad.set"].isHittable, "Set in reach")
+        for key in ["7", "point", "5"] { app.buttons["key.\(key)"].tap() }
+        XCTAssertEqual(app.staticTexts["numpad.display"].label, "7.5")
+        app.buttons["key.back"].tap(); app.buttons["key.back"].tap()
+        app.buttons["key.5"].tap()
         app.buttons["numpad.set"].tap(); sleep(2)
         XCTAssertEqual(app.buttons["field.Length"].value as? String, "75")
 

@@ -15,10 +15,11 @@ extension AppModel {
     /// CoreText layout on every render would be wasted work).
     func textContours(_ id: SketchTextID) -> [[Point2]] {
         guard let sketch = activeSketch, let text = sketch.texts[id] else { return [] }
-        let circle = solvedSketch.flatMap { TextOutline.circle(for: text, in: sketch, solved: $0) }
-        let key = TextContourKey(text: text, center: circle?.center, radius: circle?.radius)
+        let frame = solvedSketch.flatMap { TextOutline.frame(for: text, in: sketch, solved: $0) }
+            ?? textFrameUnsolved(text, in: sketch)
+        let key = TextContourKey(text: text, frame: frame)
         if let cached = textContourCache[key] { return cached }
-        let contours = TextOutline.contours(of: text, circle: circle)
+        let contours = TextOutline.contours(of: text, frame: frame)
         if textContourCache.count > 64 { textContourCache.removeAll() }
         textContourCache[key] = contours
         return contours
@@ -57,10 +58,38 @@ extension AppModel {
         selectTool(.text)
     }
 
-    /// A tap with the Text tool armed.
+    /// A tap with the Text tool armed: the text hangs off a new point there
+    /// (round 3) -- drag the point, or dimension it, to place the text.
     func placeText(at point: Point2) {
-        addText(SketchText(string: "Text", height: defaultTextHeight, placement: .straight(origin: point, angle: 0)))
+        guard var sketch = activeSketch else { return }
+        let anchor = sketch.addPoint(point)
+        activeSketch = sketch
+        addText(SketchText(string: "Text", height: defaultTextHeight, placement: .atPoint(anchor, angle: 0)))
         toolMode = .none
+    }
+
+    /// Before the first solve (an empty sketch), the anchor's stored position.
+    private func textFrameUnsolved(_ text: SketchText, in sketch: Sketch) -> TextOutline.Frame? {
+        if case .atPoint(let p, let angle) = text.placement, let at = sketch.points[p] { return .line(origin: at, angle: angle) }
+        return nil
+    }
+
+    /// The selected text's anchor point, if it hangs off one -- what a
+    /// dimension to an edge uses ("10 mm from the top edge").
+    var selectedTextAnchor: SketchPointID? {
+        if case .atPoint(let p, _)? = selectedText?.placement { return p }
+        return nil
+    }
+
+    /// Turns the selected straight text by `degrees` (the panel's ↺ / ↻).
+    func turnSelectedText(by degrees: Double) {
+        updateSelectedText {
+            if case .atPoint(let p, let angle) = $0.placement {
+                var a = angle + degrees * .pi / 180
+                a = (a * 180 / .pi).truncatingRemainder(dividingBy: 360) * .pi / 180
+                $0.placement = .atPoint(p, angle: a)
+            }
+        }
     }
 
     private func addText(_ text: SketchText) {
@@ -126,6 +155,8 @@ extension AppModel {
     func movedText(_ text: SketchText, from start: Point2, by delta: Point2) -> SketchText {
         var text = text
         switch text.placement {
+        case .atPoint:
+            break // its point moves with the selection
         case .straight(let origin, let angle):
             text.placement = .straight(origin: Point2(x: origin.x + delta.x, y: origin.y + delta.y), angle: angle)
         case .alongCircle(let id, let centerAngle, let outside):
@@ -143,12 +174,14 @@ extension AppModel {
 /// What a text's outlines depend on: the text, and the circle it's set along.
 struct TextContourKey: Hashable {
     let text: SketchText
-    let centerX: Double?, centerY: Double?, radius: Double?
+    let frame: [Double]
 
-    init(text: SketchText, center: Point2?, radius: Double?) {
+    init(text: SketchText, frame: TextOutline.Frame?) {
         self.text = text
-        self.centerX = center?.x
-        self.centerY = center?.y
-        self.radius = radius
+        switch frame {
+        case .line(let o, let a)?: self.frame = [0, o.x, o.y, a]
+        case .circle(let c, let r, let a, let outside)?: self.frame = [1, c.x, c.y, r, a, outside ? 1 : 0]
+        case nil: self.frame = []
+        }
     }
 }

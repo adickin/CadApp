@@ -379,7 +379,7 @@ private func profileFace(sketch: Sketch, region: SketchRegionRef?) throws -> Sha
             throw KernelError(message: "the text this was made from is gone from its sketch")
         }
         let solved = try SketchSolver.solve(sketch)
-        let faces = TextOutline.faces(of: text, circle: TextOutline.circle(for: text, in: sketch, solved: solved))
+        let faces = TextOutline.faces(of: text, frame: TextOutline.frame(for: text, in: sketch, solved: solved))
         return try Shape.faces(from: faces)
     }
     return try Shape.face(fromProfile: profileSegments(sketch: sketch, region: region))

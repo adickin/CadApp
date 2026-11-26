@@ -5,6 +5,30 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U13, round 3: from the iPhone
+
+### Added
+- Global length unit (Settings: mm / inches, `LengthUnit`) for fields,
+  labels, readouts, History, grid and snapping; documents stay in mm.
+- Long-press help on every tool button (`ToolHelp`, `ToolHelpView`).
+- Text hangs off a sketch point (`Placement.atPoint`), so text and a line
+  take a Distance; a point and a line too. Turn buttons for text.
+- A sketch on a face brings the face's body's edges in as references.
+- Mesh normals (`Mesh.normals`, `KMeshOut.normals`) and smooth shading.
+
+### Changed
+- The numpad: digits, point, minus, delete, Set -- no calculator or units.
+- Letters are exact lines and Béziers (`k_make_faces_from_curves`, replacing
+  `k_make_faces_from_polygons`).
+- Meshing limits facet angle too (0.08 rad) for display, edges and STL.
+- On the notch-free side of a landscape iPhone the chrome reaches the edge.
+
+### Fixed
+- A text-only sketch never closed after extruding, hiding the extrusion's
+  editor; text extrusions were slow.
+- Moving extruded text in an open sketch didn't move its extrusion.
+- Cylinders looked faceted.
+
 ## [Unreleased] — Phase U13, round 2: from the iPhone
 
 ### Added

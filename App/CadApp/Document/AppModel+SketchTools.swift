@@ -300,7 +300,8 @@ extension AppModel {
 
     /// The typed length, once it's a usable number.
     var typedLengthValue: Double? {
-        typedStrokeLength.flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil }
+        // Typed in the app's unit (round 3), kept in millimetres.
+        typedStrokeLength.flatMap(Double.init).flatMap { $0 > 0 ? LengthUnit.current.toMM($0) : nil }
     }
 
     // MARK: - Constraints panel
@@ -332,7 +333,7 @@ extension AppModel {
     }
 
     static func title(of c: SketchConstraint) -> String {
-        func mm(_ v: Double) -> String { String(format: "%.1f", v) }
+        func mm(_ v: Double) -> String { LengthUnit.current.formatFixed(v) }
         switch c {
         case .coincident: return "Coincident"
         case .horizontal: return "Horizontal"

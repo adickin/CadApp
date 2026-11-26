@@ -84,6 +84,17 @@ struct SettingsView: View {
                                              : "Fingers draw until an Apple Pencil is used, then the Pencil draws.")
                          : "Two fingers twist to orbit, whichever you pick.")
                 }
+                Section {
+                    Picker("Units", selection: $model.lengthUnit) {
+                        ForEach(LengthUnit.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } header: {
+                    Text("Units")
+                } footer: {
+                    Text("Every length is shown and typed in this. Models are kept in millimetres.")
+                }
                 Section("Tool panel") {
                     Picker("Tool panel", selection: $panelStyle) {
                         ForEach(PanelStyle.allCases) { Text($0.title).tag($0) }
@@ -162,19 +173,26 @@ struct TopBarCenter: View {
             .chromeCapsule()
         } else {
             // The grid's step beside the units (U13), so the grid reads as a scale.
-            Text("mm · grid \(Self.format(model.gridStep))")
+            Text("\(LengthUnit.current.symbol) · grid \(Self.format(model.gridStep))")
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(.secondary.opacity(0.3)))
                 .allowsHitTesting(false)
-                .accessibilityLabel("Units: millimetres, grid \(Self.format(model.gridStep)) millimetres")
+                .accessibilityLabel("Units: \(LengthUnit.current.title.lowercased()), grid \(Self.format(model.gridStep))")
                 .accessibilityIdentifier("gridStep")
         }
     }
 
+    /// The grid step in the app's unit: "10", "0.5", or "1/8" in inches.
     static func format(_ step: Double) -> String {
-        step < 1 ? String(format: "%.1f", step) : String(format: "%.0f", step)
+        let unit = LengthUnit.current
+        let v = unit.fromMM(step)
+        if unit == .inches, v < 1 {
+            let d = Int((1 / v).rounded())
+            return "1/\(d)"
+        }
+        return unit.format(step, decimals: v < 1 ? 1 : 0)
     }
 }
 
@@ -198,7 +216,7 @@ struct ToolRail: View {
                 sketchStrip
             } else {
                 VStack(spacing: 4) {
-                    button(icon: "pencil.and.outline", title: "Sketch", id: "rail.sketch",
+                    button(icon: "pencil.and.outline", title: "Sketch", id: "rail.sketch", tool: .sketch,
                            active: model.isChoosingSurface) {
                         openGroup = nil
                         model.invoke(.sketch)
@@ -206,7 +224,7 @@ struct ToolRail: View {
                     button(icon: "plus.square", title: "Create", id: "rail.create", active: openGroup == .create) {
                         openGroup = openGroup == .create ? nil : .create
                     }
-                    button(icon: "ruler", title: "Measure", id: "rail.measure", active: model.measureToolActive) {
+                    button(icon: "ruler", title: "Measure", id: "rail.measure", tool: .measure, active: model.measureToolActive) {
                         openGroup = nil
                         model.invoke(.measure)
                     }
@@ -229,7 +247,7 @@ struct ToolRail: View {
                     model.selectTool(.none)
                 }
                 ForEach(tools) { tool in
-                    button(icon: tool.icon, title: tool.title, id: "tool.\(tool.id.rawValue)",
+                    button(icon: tool.icon, title: tool.title, id: "tool.\(tool.id.rawValue)", tool: tool.id,
                            active: Self.isArmed(tool.id, model: model), enabled: model.canInvoke(tool.id)) {
                         model.invoke(tool.id)
                     }
@@ -245,9 +263,9 @@ struct ToolRail: View {
         return pen.toolID == id
     }
 
-    private func button(icon: String, title: String, id: String, active: Bool, enabled: Bool = true,
+    private func button(icon: String, title: String, id: String, tool: ToolID? = nil, active: Bool, enabled: Bool = true,
                         action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button { ToolHelpGate.run(action) } label: {
             Image(systemName: icon)
                 .font(.system(size: 19, weight: .medium))
                 .frame(width: 40, height: 40)
@@ -260,6 +278,7 @@ struct ToolRail: View {
         .opacity(enabled ? 1 : 0.3)
         .accessibilityLabel(title)
         .accessibilityIdentifier(id)
+        .toolHelp(tool, hotkeys: model.hotkeyMap)
     }
 }
 
@@ -278,8 +297,10 @@ struct RailFlyout: View {
             ForEach(ToolRegistry.tools(in: group, context: .model).filter { AppModel.implementedTools.contains($0.id) }) { tool in
                 let enabled = model.canInvoke(tool.id)
                 Button {
-                    model.invoke(tool.id)
-                    close()
+                    ToolHelpGate.run {
+                        model.invoke(tool.id)
+                        close()
+                    }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: tool.icon).frame(width: 22)
@@ -296,6 +317,7 @@ struct RailFlyout: View {
                 .opacity(enabled ? 1 : 0.35)
                 .accessibilityLabel(tool.title)
                 .accessibilityIdentifier("tool.\(tool.id.rawValue)")
+                .toolHelp(tool.id, hotkeys: model.hotkeyMap)
             }
         }
         .padding(6)

@@ -227,6 +227,16 @@ final class AppModel: ObservableObject {
     /// taking over drawing (U13). Shown in a sketch too, unlike
     /// `sketchErrorMessage`'s toast.
     @Published var notice: String?
+    /// The unit lengths show and are typed in (round 3; documents stay in
+    /// millimetres). Changing it redraws every label and readout.
+    @Published var lengthUnit: LengthUnit = .current {
+        didSet {
+            guard lengthUnit != oldValue else { return }
+            UserDefaults.standard.set(lengthUnit.rawValue, forKey: LengthUnit.defaultsKey)
+            textContourCache.removeAll()
+            updateSketchRenderGeometry()
+        }
+    }
     /// The Settings sheet (U13: input and panel options moved off the app
     /// menu). `-openSettings` opens it at launch, for UI tests.
     @Published var settingsOpen = ProcessInfo.processInfo.arguments.contains("-openSettings")
@@ -508,7 +518,9 @@ final class AppModel: ObservableObject {
     /// Extrude/Revolve tool.
     var selectedRegion: SketchRegionRef? {
         let regions = selection.regions
-        return regions.count == 1 ? regions[0] : nil
+        // The region alone (round 3): with a line selected too -- a text and
+        // the edge it's measured from -- an extrude isn't what's being asked.
+        return regions.count == 1 && selection.count == 1 ? regions[0] : nil
     }
     /// How many closed regions the active sketch currently has -- drives the
     /// sidebar's "tap a region to select it" hint, so the user can tell
@@ -748,7 +760,14 @@ final class AppModel: ObservableObject {
     var activeSketchIsPresent: Bool { activeSketch != nil }
 
     /// Whether the open sketch has anything in it -- discarding it then asks first.
-    var activeSketchHasContent: Bool { !(activeSketch?.entities.isEmpty ?? true) }
+    /// Whether the open sketch has anything the user made -- what Cancel
+    /// asks before throwing away. Projected references don't count (round 3:
+    /// every face sketch starts with them).
+    var activeSketchHasContent: Bool {
+        guard let sketch = activeSketch else { return false }
+        let projected = Set(sketch.projections.flatMap(\.entities))
+        return sketch.entities.keys.contains { !projected.contains($0) } || !sketch.texts.isEmpty
+    }
 
     /// Whether the current sketch session is editing an already-committed
     /// feature (Phase 5) rather than building a brand-new one -- lets
@@ -802,7 +821,11 @@ final class AppModel: ObservableObject {
     /// as `sketchDatum` above, since it only needs to be current at the
     /// moment `updateUIView` reads it, not drive its own view updates.
     var activeSketchPointPositions: [SketchPointID: Point2] {
-        solvedSketch?.points ?? activeSketch?.points ?? [:]
+        let all = solvedSketch?.points ?? activeSketch?.points ?? [:]
+        // A text's anchor sits among its letters: a tap there is a tap on the
+        // text, and dragging the text moves it (round 3).
+        guard let anchors = activeSketch?.textAnchors, !anchors.isEmpty else { return all }
+        return all.filter { !anchors.contains($0.key) }
     }
 
     /// Every line entity's *current* (possibly offset, ROADMAP.md Phase 5g)
@@ -907,6 +930,24 @@ final class AppModel: ObservableObject {
         }
         sketchCanUndo = sketchHistory?.canUndo ?? false
         sketchCanRedo = sketchHistory?.canRedo ?? false
+        pushOpenSketchToFeatures()
+    }
+
+    /// Round 3 (Adam: "if I extrude text, then move it, the extrusion
+    /// doesn't follow"): an open sketch that already feeds extrusions passes
+    /// each finished edit on to them as it's made. Into `doc` without an undo
+    /// step -- Finish records the sketch as one -- and Cancel puts it back.
+    private func pushOpenSketchToFeatures() {
+        guard let id = editingSketchID, let sketch = activeSketch, let stored = doc.sketches[id], stored != sketch else { return }
+        doc.setSketch(sketch, id: id)
+        evaluateAndAutosave()
+    }
+
+    /// The open sketch as it is now is where its undo history starts.
+    func resetSketchHistory() {
+        sketchHistory = activeSketch.map { ValueHistory(initial: $0) }
+        sketchCanUndo = false
+        sketchCanRedo = false
     }
 
     /// A touch gesture on the sketch starts / ends: it's one undo step.
@@ -930,6 +971,7 @@ final class AppModel: ObservableObject {
         refreshSketchSelectionOutlines()
         sketchCanUndo = h.canUndo
         sketchCanRedo = h.canRedo
+        pushOpenSketchToFeatures()
     }
 
     private func syncFromHistory() {
@@ -1145,6 +1187,7 @@ final class AppModel: ObservableObject {
         var vertices: [Float] = []
         var indices: [UInt32] = []
         var faceIds: [UInt32] = []
+        var normals: [Float] = []
         var polylines: [EdgePolylines.Polyline] = []
         var vertexOffset: UInt32 = 0
         var faceIdOffset: UInt32 = 0
@@ -1156,6 +1199,9 @@ final class AppModel: ObservableObject {
             vertices += piece.mesh.vertices
             indices += piece.mesh.indices.map { $0 + vertexOffset }
             faceIds += piece.mesh.faceIds.map { $0 + faceIdOffset }
+            // Every piece's normals, or none: a mix would misalign them.
+            normals += piece.mesh.normals.count == piece.mesh.vertices.count
+                ? piece.mesh.normals : [Float](repeating: 0, count: piece.mesh.vertices.count)
             polylines += piece.edges.polylines.map {
                 EdgePolylines.Polyline(points: $0.points, edgeIndex: $0.edgeIndex + edgeIndexOffset)
             }
@@ -1169,7 +1215,7 @@ final class AppModel: ObservableObject {
         }
 
         return (
-            Mesh(vertices: vertices, indices: indices, faceIds: faceIds),
+            Mesh(vertices: vertices, indices: indices, faceIds: faceIds, normals: normals),
             EdgePolylines(polylines: polylines),
             faceBounds,
             edgeBounds
@@ -1359,6 +1405,15 @@ final class AppModel: ObservableObject {
         openSketchSession(Sketch(plane: plane), datum: datum, drawTool: .line)
         sketchTargetBody = target
         sketchOpMode = .extrude
+        // Round 3 (Adam: "how do I put the text 10 mm from the top edge?"): a
+        // sketch on a face brings the face's body's edges in as references
+        // (fixed construction lines, following the body) -- tap one and the
+        // thing to place, and type the distance. It used to need Project.
+        if case .face = plane {
+            projectEdges()
+            sketchErrorMessage = nil
+            resetSketchHistory() // the references are where the sketch starts
+        }
         updateSketchRenderGeometry()
     }
 
@@ -1426,6 +1481,14 @@ final class AppModel: ObservableObject {
     }
 
     func cancelSketch() {
+        // Edits passed on to the sketch's extrusions while it was open go
+        // back to the sketch as last committed.
+        if let id = editingSketchID, let committed = history.current.sketches[id], doc.sketches[id] != committed {
+            doc.setSketch(committed, id: id)
+            resetSketchSession()
+            evaluateAndAutosave()
+            return
+        }
         resetSketchSession()
     }
 
@@ -1511,7 +1574,8 @@ final class AppModel: ObservableObject {
             applyExistingOperation(sketchID: sketchID, nodeID: editingNodeID)
         }
 
-        cancelSketch()
+        // Not `cancelSketch()`: that puts a sketch's committed copy back.
+        resetSketchSession()
         reevaluate() // still needed even when no *feature* changed -- the
                      // (possibly new) sketch is part of Document.sketches
                      // and must be autosaved/undo-tracked regardless.
@@ -1628,21 +1692,30 @@ final class AppModel: ObservableObject {
     /// on. A sketch with regions still to do stays open, which is what lets
     /// several regions go to different depths (Phase 6a).
     private func finishSketchIfFullyUsed(_ sketchID: SketchID) {
-        guard let sketch = activeSketch, let solved = solvedSketch,
-              let regions = try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved),
-              !regions.isEmpty else { return }
-        let seeds: [Point2] = doc.nodes.values.compactMap { node in
+        guard let sketch = activeSketch, let solved = solvedSketch else { return }
+        // A sketch of only text has no regions to build (round 3: such a
+        // sketch never closed, so its extrusion's editor never showed).
+        let regions: [[ProfileSegment]]
+        if sketch.entities.isEmpty {
+            regions = []
+        } else {
+            guard let built = try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved) else { return }
+            regions = built
+        }
+        guard !regions.isEmpty || !sketch.texts.isEmpty else { return }
+        let used: [SketchRegionRef] = doc.nodes.values.compactMap { node in
             switch node.operation {
             case .extrude(let id, let region, _, _), .revolve(let id, let region, _, _):
-                return id == sketchID ? region?.seedPoint : nil
+                return id == sketchID ? region : nil
             default:
                 return nil
             }
         }
         let remaining = regions.filter { region in
-            !seeds.contains { SketchProfileBuilder.contains(point: $0, region: region) }
+            !used.contains { $0.text == nil && SketchProfileBuilder.contains(point: $0.seedPoint, region: region) }
         }
-        if remaining.isEmpty { finishSketch() }
+        let textsLeft = sketch.texts.keys.filter { id in !used.contains { $0.text == id } }
+        if remaining.isEmpty && textsLeft.isEmpty { finishSketch() }
     }
 
 
@@ -1692,7 +1765,7 @@ final class AppModel: ObservableObject {
         resolvedMeasurements.map { item in
             let r = item.resolved
             let mid = SIMD3<Float>(Float((r.start.x + r.end.x) / 2), Float((r.start.y + r.end.y) / 2), Float((r.start.z + r.end.z) / 2))
-            return MeasureLabelGeometry(id: item.id, anchor: mid, text: String(format: "%.1f", r.value), editable: !r.isFixed)
+            return MeasureLabelGeometry(id: item.id, anchor: mid, text: LengthUnit.current.formatFixed(r.value), editable: !r.isFixed)
         }
     }
 
@@ -2074,7 +2147,7 @@ final class AppModel: ObservableObject {
         let axis = Vector3(x: Double(drag.axis.x), y: Double(drag.axis.y), z: Double(drag.axis.z))
         let result = GlyphSnap.snap(raw: raw, start: drag.start, anchor: anchor, axis: axis, scale: drag.scale,
                                     targets: drag.targets, threshold: Self.moveSnapPoints / max(pointsPerMM, 0.01),
-                                    step: GlyphSnap.step(pointsPerMM: pointsPerMM))
+                                    step: GlyphSnap.step(pointsPerMM: pointsPerMM, unit: .current))
         if let target = result.target {
             let moved = drag.anchor + simd_normalize(drag.axis) * Float((result.value - drag.start) * drag.scale)
             snapGuideLines = Self.dashed(from: f(target), to: moved)
@@ -2739,6 +2812,9 @@ final class AppModel: ObservableObject {
         case radius(SketchEntityID)
         case distance(SketchPointID, SketchPointID)
         case lineDistance(SketchEntityID, SketchEntityID)
+        /// A point and a line (round 3) -- or a text, by its anchor point,
+        /// and a line: "the text 10 mm from the top edge".
+        case pointLine(SketchPointID, SketchEntityID)
         case angle(SketchEntityID, SketchEntityID)
         case constraint(SketchConstraintID)
     }
@@ -2758,6 +2834,11 @@ final class AppModel: ObservableObject {
         }
         if sig.total == 2, sig[.point] == 2 {
             return .distance(selection.points[0], selection.points[1])
+        }
+        if sig.total == 2, sig[.line] == 1, let line = selection.entities.first {
+            if sig[.point] == 1, let p = selection.points.first { return .pointLine(p, line) }
+            if sig[.region] == 1, let id = selection.regions.first?.text,
+               case .atPoint(let p, _)? = sketch.texts[id]?.placement { return .pointLine(p, line) }
         }
         if sig.total == 2, sig[.line] == 2 {
             let lines = selection.entities
@@ -2844,6 +2925,11 @@ final class AppModel: ObservableObject {
                       case .line(let b1, let b2)? = sketch.entities[l2] else { return false }
                 return (line == l1 && (p == b1 || p == b2)) || (line == l2 && (p == a1 || p == a2))
             }?.key
+        case .pointLine(let p, let l):
+            return sketch.constraints.first { _, c in
+                guard case .pointLineDistance(.point(let q), let line, _) = c else { return false }
+                return q == p && line == l
+            }?.key
         case .angle(let l1, let l2):
             return sketch.constraints.first { _, c in
                 guard case .angle(let a, let b, _) = c else { return false }
@@ -2872,6 +2958,9 @@ final class AppModel: ObservableObject {
         case .lineDistance(let l1, let l2):
             guard let a = lineEnds(l1), let b = lineEnds(l2) else { return nil }
             return Self.distance(from: b.a, toLine: a.a, a.b)
+        case .pointLine(let p, let l):
+            guard let at = position(p), let e = lineEnds(l) else { return nil }
+            return Self.distance(from: at, toLine: e.a, e.b)
         case .angle(let l1, let l2):
             return signedAngle(l1, l2).map { abs($0) * 180 / .pi }
         case .constraint(let cid):
@@ -2913,6 +3002,8 @@ final class AppModel: ObservableObject {
         case .lineDistance(let l1, let l2):
             guard let b = lineEnds(l2) else { return }
             constraint = .pointLineDistance(.point(b.p1), l1, value)
+        case .pointLine(let p, let l):
+            constraint = .pointLineDistance(.point(p), l, value)
         case .angle(let l1, let l2):
             // Keep the turn direction the lines already have.
             let sign: Double = (signedAngle(l1, l2) ?? 1) < 0 ? -1 : 1
@@ -3374,7 +3465,14 @@ final class AppModel: ObservableObject {
         let points = Set(selection.points)
         for (id, entity) in sketch.entities where !points.isDisjoint(with: entity.pointIDs) { ids.insert(id) }
         for cid in selection.constraints { sketch.constraints[cid] = nil }
-        for ref in selection.regions { if let text = ref.text { sketch.texts[text] = nil } }
+        for ref in selection.regions {
+            guard let text = ref.text else { continue }
+            if case .atPoint(let p, _)? = sketch.texts[text]?.placement { sketch.removePoints([p]) }
+            sketch.texts[text] = nil
+        }
+        for (id, text) in sketch.texts {
+            if case .atPoint(let p, _) = text.placement, points.contains(p) { sketch.texts[id] = nil }
+        }
         // Text set along a circle that's going goes with it.
         for (id, text) in sketch.texts {
             if case .alongCircle(let circle, _, _) = text.placement, ids.contains(circle) { sketch.texts[id] = nil }
@@ -3421,7 +3519,11 @@ final class AppModel: ObservableObject {
             if let position = solved.points[pointID] { originals[pointID] = position }
         }
         var texts: [SketchTextID: SketchText] = [:]
-        for ref in selection.regions { if let id = ref.text, let text = sketch.texts[id] { texts[id] = text } }
+        for ref in selection.regions {
+            guard let id = ref.text, let text = sketch.texts[id] else { continue }
+            texts[id] = text
+            if case .atPoint(let p, _) = text.placement, let at = solved.points[p] ?? sketch.points[p] { originals[p] = at }
+        }
         guard !originals.isEmpty || !texts.isEmpty else { return }
         selectionMove = SelectionMove(start: point, originals: originals, texts: texts, outlines: sketchSelectionOutlines)
     }
@@ -3629,7 +3731,10 @@ final class AppModel: ObservableObject {
             sketch.constraints.values.contains { if case .radius(id, _) = $0 { return true } else { return false } }
         }
 
-        for (id, entity) in sketch.entities where !suppressing.contains(id) {
+        // Projected references (round 3: a face sketch brings its body's
+        // edges in) carry fixed sizes, not dimensions anyone set -- no labels.
+        let projected = Set(sketch.projections.flatMap(\.entities))
+        for (id, entity) in sketch.entities where !suppressing.contains(id) && !projected.contains(id) {
             switch entity {
             case .line(let p1, let p2):
                 guard let a = solved.points[p1], let b = solved.points[p2] else { continue }
@@ -3637,14 +3742,14 @@ final class AppModel: ObservableObject {
                 let driving = drivesLength(p1, p2)
                 if sketch.construction.contains(id), !driving { continue }
                 let placement = dimensionPlacements[id] ?? .inline
-                let text = String(format: "%.1f", a.distance(to: b))
+                let text = LengthUnit.current.formatFixed(a.distance(to: b))
                 add(id, text, DimensionLayout.linear(
                     a: a, b: b, offset: placement.perpendicular, alongFraction: placement.alongFraction,
                     labelWidthPoints: DimensionLayout.labelWidthPoints(for: text), unitsPerPoint: scale,
                     awayFrom: centroid), driving: driving)
             case .circle(let center, _), .arc(let center, _, _, _):
                 guard let c = solved.points[center], let r = solved.radii[id] else { continue }
-                let text = String(format: "R%.1f", r)
+                let text = "R" + LengthUnit.current.formatFixed(r)
                 add(id, text, DimensionLayout.radial(
                     center: c, radius: r,
                     labelWidthPoints: DimensionLayout.labelWidthPoints(for: text), unitsPerPoint: scale),
@@ -3653,7 +3758,7 @@ final class AppModel: ObservableObject {
         }
         for dim in Self.pointDimensions(in: sketch) {
             guard let a = solved.points[dim.a], let b = solved.points[dim.b] else { continue }
-            let text = String(format: "%.1f", a.distance(to: b))
+            let text = LengthUnit.current.formatFixed(a.distance(to: b))
             add(SketchEntityID(uuid: dim.id.uuid), text, DimensionLayout.linear(
                 a: a, b: b, labelWidthPoints: DimensionLayout.labelWidthPoints(for: text),
                 unitsPerPoint: scale, awayFrom: centroid))
@@ -3672,7 +3777,7 @@ final class AppModel: ObservableObject {
                 guard len > 1e-9 else { continue }
                 let t = ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (len * len)
                 let foot = Point2(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-                let text = String(format: "%.1f", foot.distance(to: p))
+                let text = LengthUnit.current.formatFixed(foot.distance(to: p))
                 add(SketchEntityID(uuid: cid.uuid), text, DimensionLayout.linear(
                     a: foot, b: p, labelWidthPoints: DimensionLayout.labelWidthPoints(for: text),
                     unitsPerPoint: scale, awayFrom: centroid))

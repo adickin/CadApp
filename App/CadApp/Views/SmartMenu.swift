@@ -36,7 +36,7 @@ struct SmartMenu: View {
                         .padding(.leading, 10).padding(.trailing, 4)
                 }
                 ForEach(shown) { tool in
-                    Button { model.invoke(tool.id) } label: {
+                    Button { ToolHelpGate.run { model.invoke(tool.id) } } label: {
                         Label(tool.title, systemImage: tool.icon)
                             .font(.caption)
                             .lineLimit(1)
@@ -48,6 +48,7 @@ struct SmartMenu: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(tool.title)
                     .accessibilityIdentifier("smart.\(tool.id.rawValue)")
+                    .toolHelp(tool.id, hotkeys: model.hotkeyMap)
                 }
                 if !more.isEmpty {
                     Menu {

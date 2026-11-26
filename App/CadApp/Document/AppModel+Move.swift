@@ -318,7 +318,7 @@ extension AppModel {
         snapGuideLines = []
         guard speed >= Self.moveSnapHoldOffSpeed, let b = drag.startBounds else { return raw }
         let result = MoveSnap.snap(raw: raw, axis: axis, min: b.min, max: b.max, targets: drag.targets,
-                                   threshold: Self.moveSnapPoints / max(pointsPerMM, 0.01), gridStep: GlyphSnap.step(pointsPerMM: pointsPerMM))
+                                   threshold: Self.moveSnapPoints / max(pointsPerMM, 0.01), gridStep: GlyphSnap.step(pointsPerMM: pointsPerMM, unit: .current))
         if let target = result.target {
             // From the target to the moved body's middle, square to the axis.
             var q = [(b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, (b.min.z + b.max.z) / 2]

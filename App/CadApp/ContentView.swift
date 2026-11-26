@@ -39,6 +39,21 @@ struct ContentView: View {
     /// floating panel is placed beside it once, not chased every frame.
     @State private var panelAnchor: CGPoint?
     @AppStorage("sidebarOpen") private var sidebarOpen = false
+    /// Bumped on rotation: which side the notch is on decides the margins.
+    @State private var orientationTick = 0
+    /// How far the trailing corner clusters stay in from the screen's edge
+    /// when the trailing margin is given up: the rounded corner intrudes
+    /// ~26 pt at the top bar's height on an iPhone 14 Pro.
+    private static let cornerClearance: CGFloat = 22
+
+    /// Whether the trailing side of a landscape iPhone has no notch (the
+    /// interface is landscape-right: the notch is on the leading side).
+    private var trailingIsClear: Bool {
+        _ = orientationTick
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return false }
+        return scene.interfaceOrientation == .landscapeRight
+    }
     @AppStorage("panelStyle") private var panelStyle: PanelStyle = .automatic
     @Environment(\.scenePhase) private var scenePhase
 
@@ -52,7 +67,15 @@ struct ContentView: View {
             KeyCommands(model: model)
             canvas
             GeometryReader { geo in
-                chrome(in: geo.size)
+                chrome(in: geo.size, cornerInset: trailingIsClear ? Self.cornerClearance : 0)
+            }
+            // Round 3 (Adam: "the right side UI can be pushed to the right
+            // more"): iOS keeps the notch's margin on both sides of a
+            // landscape iPhone; on the side without it the chrome comes out
+            // to the edge, the corner clusters held clear of the rounded corners.
+            .ignoresSafeArea(.container, edges: trailingIsClear ? .trailing : [])
+            .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+                orientationTick &+= 1
             }
         }
         // An unfinished sketch doesn't survive leaving the app -- finished
@@ -201,7 +224,7 @@ struct ContentView: View {
     // MARK: - Chrome
 
     @ViewBuilder
-    private func chrome(in size: CGSize) -> some View {
+    private func chrome(in size: CGSize, cornerInset: CGFloat) -> some View {
         let m = Self.margin
         let top = m + Self.topBarHeight + m
         let sidebarSpace = sidebarOpen ? Self.sidebarWidth + m : 0
@@ -220,6 +243,7 @@ struct ContentView: View {
                 TopBarLeading(model: model) { confirmingClear = true }
                 Spacer(minLength: 8)
                 TopBarTrailing(model: model, sidebarOpen: $sidebarOpen) { export($0) }
+                    .padding(.trailing, cornerInset)
             }
             .padding(.horizontal, m)
             .padding(.top, m)
@@ -267,7 +291,8 @@ struct ContentView: View {
                 ViewOptions(model: model)
                 ViewControls(model: model, camera: model.camera)
             }
-            .frame(width: size.width - sidebarSpace - m, height: size.height - m, alignment: .bottomTrailing)
+            .frame(width: size.width - sidebarSpace - m - (sidebarOpen ? 0 : cornerInset), height: size.height - m,
+                   alignment: .bottomTrailing)
 
             ToolPanelContainer(model: model, style: style, anchor: panelAnchor, free: panelArea)
 

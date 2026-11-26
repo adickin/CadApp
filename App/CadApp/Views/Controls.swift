@@ -108,3 +108,92 @@ extension ShapeStyle where Self == Color {
     /// saw it fine). The primary colour, faded, can't vanish that way.
     static var muted: Color { Color.primary.opacity(0.65) }
 }
+
+// MARK: - Tool help on a long press (ROADMAP.md U13 round 3)
+
+/// A long press on a tool button shows what the tool does and how to use it
+/// (Adam: "if I click and hold a tool it should pop up what it does").
+/// The press also swallows the tap its release would make, so holding a
+/// tool to read about it doesn't start it.
+@MainActor
+enum ToolHelpGate {
+    private static var suppressUntil = Date.distantPast
+
+    static func noteLongPress() { suppressUntil = Date().addingTimeInterval(1.0) }
+
+    /// Runs a tool button's action unless a long press just showed help.
+    static func run(_ action: () -> Void) {
+        guard Date() >= suppressUntil else { return }
+        action()
+    }
+}
+
+private struct ToolHelpModifier: ViewModifier {
+    let tool: ToolID?
+    let hotkeys: HotkeyMap
+    @State private var showing = false
+
+    func body(content: Content) -> some View {
+        if let tool {
+            content
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    ToolHelpGate.noteLongPress()
+                    showing = true
+                })
+                .popover(isPresented: $showing) {
+                    ToolHelpView(tool: tool, key: ToolHotkeys.key(for: tool, map: hotkeys))
+                        .presentationCompactAdaptation(.popover)
+                }
+                .accessibilityHint(ToolHelp.entry(for: tool).summary)
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// Long-press help for `tool` (nil: none).
+    func toolHelp(_ tool: ToolID?, hotkeys: HotkeyMap = .defaults) -> some View {
+        modifier(ToolHelpModifier(tool: tool, hotkeys: hotkeys))
+    }
+}
+
+/// The help card: the tool's picture, name, what it does, and the steps.
+struct ToolHelpView: View {
+    let tool: ToolID
+    let key: Character?
+    @State private var appeared = false
+
+    var body: some View {
+        let spec = ToolRegistry.spec(tool)
+        let help = ToolHelp.entry(for: tool)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: spec.icon)
+                    .font(.system(size: 30, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 52, height: 52)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    .symbolEffect(.bounce, value: appeared)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(spec.title).font(.headline)
+                    if let key { Text("Key: \(String(key).uppercased())").font(.caption).foregroundStyle(.muted) }
+                }
+            }
+            Text(help.summary).font(.callout).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(help.steps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(index + 1).").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Color.accentColor)
+                        Text(step).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 280, alignment: .leading)
+        .onAppear { appeared = true }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("toolHelp.\(tool.rawValue)")
+    }
+}

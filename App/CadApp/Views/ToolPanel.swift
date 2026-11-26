@@ -318,7 +318,7 @@ struct ToolPanelContent: View {
                         .foregroundStyle(row.editable ? Color.orange : Color.teal)
                         .font(.caption)
                         .accessibilityLabel(row.editable ? "Between bodies, editable" : "Same body, fixed")
-                    Text(String(format: "%.2f mm", row.value)).font(.caption.monospacedDigit())
+                    Text("\(LengthUnit.current.formatFixed(row.value)) \(LengthUnit.current.symbol)").font(.caption.monospacedDigit())
                     Spacer()
                     Button(role: .destructive) { model.deleteMeasurement(row.id) } label: {
                         Image(systemName: "trash")
@@ -422,7 +422,7 @@ struct ToolPanelContent: View {
 
         // ROADMAP.md Phase U9: typing while drawing fixes the length (⚠).
         if let typed = model.typedStrokeLength {
-            Text("\(model.toolMode == .circle ? "Radius" : "Length") \(typed) mm")
+            Text("\(model.toolMode == .circle ? "Radius" : "Length") \(typed) \(LengthUnit.current.symbol)")
                 .font(.caption.monospacedDigit().weight(.semibold))
                 .accessibilityIdentifier("typedLength")
         }
@@ -679,9 +679,11 @@ private struct MoveRotateSection: View {
     }
 }
 
-/// The selected text's settings (ROADMAP.md U13): its words, font and size,
-/// and where it sits -- turned, or round its circle. Drag it on the canvas to
-/// move it; Extrude below makes it solid, joined or cut.
+/// The selected text's settings (ROADMAP.md U13): its words, how it's
+/// turned, its size and font. Drag it on the canvas to move it; select it
+/// with an edge to set its distance from that edge; Extrude below makes it
+/// solid, joined or cut. Round 3: the turn comes right after the words, with
+/// 15-degree buttons -- at the end of the iPhone row it was out of sight.
 private struct SketchTextEditor: View {
     @ObservedObject var model: AppModel
     let text: SketchText
@@ -696,6 +698,34 @@ private struct SketchTextEditor: View {
         .frame(minWidth: 140)
         .accessibilityIdentifier("text.string")
 
+        switch text.placement {
+        case .atPoint(_, let angle), .straight(_, let angle):
+            HStack(spacing: 4) {
+                Button { model.turnSelectedText(by: 15) } label: { Image(systemName: "rotate.left") }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Turn left 15 degrees")
+                NumericField(title: "Angle", value: Binding(get: { angle * 180 / .pi }, set: { degrees in
+                    model.updateSelectedText {
+                        if case .atPoint(let p, _) = $0.placement { $0.placement = .atPoint(p, angle: degrees * .pi / 180) }
+                    }
+                }), unit: "°")
+                Button { model.turnSelectedText(by: -15) } label: { Image(systemName: "rotate.right") }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Turn right 15 degrees")
+            }
+        case .alongCircle(let circle, let centerAngle, let outside):
+            SegmentedButtons(selection: Binding(get: { outside }, set: { value in
+                model.updateSelectedText { $0.placement = .alongCircle(circle, centerAngle: centerAngle, outside: value) }
+            }), options: [.init(value: true, title: "Outside"), .init(value: false, title: "Inside")])
+            NumericField(title: "Position", value: Binding(get: { centerAngle * 180 / .pi }, set: { degrees in
+                model.updateSelectedText { $0.placement = .alongCircle(circle, centerAngle: degrees * .pi / 180, outside: outside) }
+            }), unit: "°")
+        }
+
+        NumericField(title: "Height", value: Binding(get: { text.height }, set: { value in
+            model.updateSelectedText { $0.height = max(0.1, value) }
+        }))
+
         Picker("Font", selection: Binding(get: { text.fontName }, set: { name in
             model.updateSelectedText { $0.fontName = name }
         })) {
@@ -709,27 +739,5 @@ private struct SketchTextEditor: View {
         }
         .pickerStyle(.menu)
         .accessibilityIdentifier("text.font")
-
-        NumericField(title: "Height", value: Binding(get: { text.height }, set: { value in
-            model.updateSelectedText { $0.height = max(0.1, value) }
-        }))
-
-        switch text.placement {
-        case .straight(_, let angle):
-            NumericField(title: "Angle", value: Binding(get: { angle * 180 / .pi }, set: { degrees in
-                model.updateSelectedText {
-                    if case .straight(let origin, _) = $0.placement {
-                        $0.placement = .straight(origin: origin, angle: degrees * .pi / 180)
-                    }
-                }
-            }), unit: "°")
-        case .alongCircle(let circle, let centerAngle, let outside):
-            SegmentedButtons(selection: Binding(get: { outside }, set: { value in
-                model.updateSelectedText { $0.placement = .alongCircle(circle, centerAngle: centerAngle, outside: value) }
-            }), options: [.init(value: true, title: "Outside"), .init(value: false, title: "Inside")])
-            NumericField(title: "Position", value: Binding(get: { centerAngle * 180 / .pi }, set: { degrees in
-                model.updateSelectedText { $0.placement = .alongCircle(circle, centerAngle: degrees * .pi / 180, outside: outside) }
-            }), unit: "°")
-        }
     }
 }

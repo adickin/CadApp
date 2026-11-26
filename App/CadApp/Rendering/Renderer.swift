@@ -40,6 +40,8 @@ private struct EdgeVertex {
 
 private struct FaceVertex {
     var position: SIMD3<Float>
+    /// The surface's normal (U13); zero shades flat (section caps).
+    var normal: SIMD3<Float> = .zero
     var faceId: UInt32
 }
 
@@ -376,8 +378,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         faceVertexDescriptor.attributes[0].offset = 0
         faceVertexDescriptor.attributes[0].bufferIndex = 0
         faceVertexDescriptor.attributes[1].format = .uint
-        faceVertexDescriptor.attributes[1].offset = MemoryLayout<SIMD3<Float>>.stride
+        faceVertexDescriptor.attributes[1].offset = MemoryLayout<FaceVertex>.offset(of: \FaceVertex.faceId)!
         faceVertexDescriptor.attributes[1].bufferIndex = 0
+        faceVertexDescriptor.attributes[2].format = .float3
+        faceVertexDescriptor.attributes[2].offset = MemoryLayout<FaceVertex>.offset(of: \FaceVertex.normal)!
+        faceVertexDescriptor.attributes[2].bufferIndex = 0
         faceVertexDescriptor.layouts[0].stride = MemoryLayout<FaceVertex>.stride
 
         let facePipelineDescriptor = MTLRenderPipelineDescriptor()
@@ -487,9 +492,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         var verts = [FaceVertex]()
         verts.reserveCapacity(mesh.vertexCount)
+        let hasNormals = mesh.normals.count == mesh.vertices.count
         for i in 0..<mesh.vertexCount {
             let position = SIMD3<Float>(mesh.vertices[i * 3], mesh.vertices[i * 3 + 1], mesh.vertices[i * 3 + 2])
-            verts.append(FaceVertex(position: position, faceId: mesh.faceIds[i]))
+            let normal = hasNormals ? SIMD3<Float>(mesh.normals[i * 3], mesh.normals[i * 3 + 1], mesh.normals[i * 3 + 2]) : .zero
+            verts.append(FaceVertex(position: position, normal: normal, faceId: mesh.faceIds[i]))
         }
         vertexBuffer = device.makeBuffer(
             bytes: verts, length: verts.count * MemoryLayout<FaceVertex>.stride, options: .storageModeShared)
@@ -841,8 +848,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// camera looks), majors ten times that.
     static func gridSteps(camera: Camera, viewHeightPoints: CGFloat) -> (minor: Double, major: Double) {
         let pointsPerMM = Double(viewHeightPoints) / Double(2 * camera.distance * tan(Camera.fovY / 2))
-        let minor = GlyphSnap.step(pointsPerMM: pointsPerMM)
-        return (minor, minor * 10)
+        let unit = LengthUnit.current
+        let minor = GlyphSnap.step(pointsPerMM: pointsPerMM, unit: unit)
+        return (minor, unit.majorStep(forMinor: minor))
     }
 
     /// An axis colour for a direction: red, green or blue when it lies along

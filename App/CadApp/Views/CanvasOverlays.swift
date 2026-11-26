@@ -191,7 +191,7 @@ struct DragHandleView: View {
             // numpad only, not also reach the arrow's tap-through gesture
             // (which, landing on the face, deselected it and ended the tool).
             Button { editing = true } label: {
-                Text(String(format: "%.1f", geometry.value))
+                Text(LengthUnit.current.formatFixed(geometry.value))
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.background, in: Capsule())
@@ -200,7 +200,9 @@ struct DragHandleView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("\(identifier).value")
             .popover(isPresented: $editing) {
-                NumpadView(title: handle.kind.title, initial: geometry.value) { model.setDragHandleValue(handle.kind, $0) }
+                NumpadView(title: handle.kind.title, initial: LengthUnit.current.fromMM(geometry.value), unit: LengthUnit.current.symbol) {
+                    model.setDragHandleValue(handle.kind, LengthUnit.current.toMM($0))
+                }
                     .presentationCompactAdaptation(.popover)
             }
             .position(x: position.x, y: position.y + 40)
@@ -320,7 +322,7 @@ struct MoveHandleView: View {
         .shadow(radius: 3)
         .overlay(alignment: .bottom) {
             Button { editing = true } label: {
-                Text("\(Self.names[handle.axis]) \(String(format: "%.1f", value))")
+                Text("\(Self.names[handle.axis]) \(LengthUnit.current.formatFixed(value))")
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.background, in: Capsule())
@@ -329,12 +331,14 @@ struct MoveHandleView: View {
             .buttonStyle(.plain)
             .offset(y: 28)
             .popover(isPresented: $editing) {
-                NumpadView(title: "\(Self.names[handle.axis]) offset", initial: value) {
+                NumpadView(title: "\(Self.names[handle.axis]) offset", initial: LengthUnit.current.fromMM(value),
+                           unit: LengthUnit.current.symbol) { typed in
+                    let entered = LengthUnit.current.toMM(typed)
                     var o = model.moveOffset
                     switch handle.axis {
-                    case 0: o.x = $0
-                    case 1: o.y = $0
-                    default: o.z = $0
+                    case 0: o.x = entered
+                    case 1: o.y = entered
+                    default: o.z = entered
                     }
                     model.setMoveOffset(o)
                 }
@@ -606,8 +610,9 @@ struct MeasureLabelView: View {
         .buttonStyle(.plain)
         .position(label.screenPosition)
         .popover(isPresented: $editing) {
-            NumpadView(title: "Distance", initial: Double(label.text) ?? 0) {
-                model.setMeasurement(label.id, to: $0)
+            NumpadView(title: "Distance", initial: Double(label.text) ?? 0, unit: LengthUnit.current.symbol) { typed in
+                let entered = LengthUnit.current.toMM(typed)
+                model.setMeasurement(label.id, to: entered)
             }
             .presentationCompactAdaptation(.popover)
         }
