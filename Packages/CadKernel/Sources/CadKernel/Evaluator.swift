@@ -181,6 +181,19 @@ public actor Evaluator {
     }
 }
 
+/// How far below `datum`'s plane (against its normal) `body` reaches, plus
+/// a millimetre so a through cut leaves no skin at the far side.
+func throughDepth(of body: Shape, below datum: Datum) throws -> Double {
+    let (lo, hi) = try body.boundingBox()
+    let n = datum.normal
+    var deepest = 0.0
+    for x in [lo.x, hi.x] { for y in [lo.y, hi.y] { for z in [lo.z, hi.z] {
+        let d = Vector3(x: datum.origin.x - x, y: datum.origin.y - y, z: datum.origin.z - z).dot(n)
+        deepest = max(deepest, d)
+    } } }
+    return max(deepest, 0) + 1
+}
+
 /// Translates one node's `Operation` given already-evaluated (or lazily
 /// resolved, via `resolve`) upstream shapes. `resolve` returns a `Result`
 /// (not throwing) so a failed dependency surfaces as a normal
@@ -238,6 +251,12 @@ private func evaluateOperation(
                 0, 0, 0, 1,
             ]))
             extrudeVector = Vector3(x: 0, y: 0, z: distance)
+        case .through:
+            var depth = distance
+            if case .face(let ref) = sketch.plane, let body = try? shape(for: ref.node) {
+                depth = try throughDepth(of: body, below: datum)
+            }
+            extrudeVector = Vector3(x: 0, y: 0, z: -depth)
         }
 
         let extruded = try face.extruded(by: extrudeVector)

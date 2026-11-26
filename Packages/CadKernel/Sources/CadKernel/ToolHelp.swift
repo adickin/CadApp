@@ -101,7 +101,8 @@ public enum ToolHelp {
                          steps: ["Select what to mirror, then the line to mirror it in -- last."])
         case .extrude:
             return Entry(summary: "Make a solid from a closed shape or text.",
-                         steps: ["Tap inside a shape, or on text.", "Drag the arrow or type the distance; on a face, out joins and in cuts."])
+                         steps: ["Tap inside a shape, or on text.", "Drag the arrow or type the distance; on a face, out joins and in cuts.",
+                                 "Cut Through makes a hole right through the body under the sketch."])
         case .revolve:
             return Entry(summary: "Spin a closed shape round an axis into a solid.",
                          steps: ["Tap inside a shape.", "Set the angle."])

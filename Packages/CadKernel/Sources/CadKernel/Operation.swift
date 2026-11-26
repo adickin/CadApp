@@ -7,6 +7,12 @@ public enum ExtrudeDirection: Codable, Hashable, Sendable {
     case positive
     case negative
     case symmetric
+    /// ROADMAP.md U13 round 5 (Adam: "a cut that makes a hole through the
+    /// object it's on"): into the body a face sketch sits on, all the way
+    /// through it -- however the body changes later. The stored distance is
+    /// ignored. On a plane sketch (no body under it) it's `.negative` by the
+    /// distance.
+    case through
 }
 
 public enum BooleanOp: Codable, Hashable, Sendable {

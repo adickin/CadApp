@@ -5,6 +5,15 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U13, round 5: a hole through
+
+### Added
+- Cut Through (extrude panel, face sketches): the selected shape cut right
+  through the body under it.
+- `ExtrudeDirection.through`: depth found at evaluation from the face's
+  body, so it stays through as the body changes; a Through choice under
+  More and in a selected extrusion's panel.
+
 ## [Unreleased] — Phase U13, round 4: centring
 
 ### Added

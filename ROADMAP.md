@@ -2791,6 +2791,34 @@ outer one**, and a sketch could close as if a region were used when only
 the one inside it was. The smallest containing region wins now
 (`SketchProfileBuilder.region(containing:in:)`), in the kernel and the app.
 
+### Round 5 -- a hole through (2026-11-26)
+
+Adam: "a cylinder, a rectangle centred on top, text above it -- I want to
+cut the rectangle as a hole through the cylinder. I tried Cut and it
+doesn't seem to work." Reproduced in the kernel: Cut *did* cut, but only
+as deep as Distance (10 mm by default) -- a pocket, not a hole -- and
+nothing could say "all the way". The unextruded text kept the sketch
+open, its outline drawn over the pocket, so it looked like nothing had
+happened.
+
+1. [x] **Cut Through** (extrude panel, on a face sketch): one tap cuts the
+   selected shape right through the body under the sketch. A one-off --
+   the next extrude is as it was.
+2. [x] **`ExtrudeDirection.through`** in the kernel: the depth is worked
+   out at evaluation from the face's body (its far side plus 1 mm), so the
+   hole stays through when the body gets thicker. The stored distance is
+   ignored; on a plane sketch it falls back to `.negative`. Also a
+   **Through** choice under More and in a selected extrusion's panel (no
+   Distance field, no arrow -- there's no depth to set).
+
+**Found while testing:** opening a sketch on a cylinder's top leaves the
+camera where it was -- from the default view the face is nearly edge-on
+and hard to draw on (Views > Top fixes it). Not changed yet: worth
+turning the view to the face on open (open question for Adam).
+
+**Tests:** kernel 345 (new: `CutThroughTests` -- through a cylinder, and
+still through once it's 40 mm tall). UI: `CutThroughUITests`.
+
 **Tests:** kernel 344, UI 72 -- full run green (new: `SketchCentringTests` -- a rectangle centred
 keeps its size; circles, lines, odd shapes; `NestedRegionTests`). UI:
 `SketchCentreUITests` (2).

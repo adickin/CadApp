@@ -1416,6 +1416,8 @@ final class AppModel: ObservableObject {
             projectEdges()
             sketchErrorMessage = nil
             resetSketchHistory() // the references are where the sketch starts
+        } else if extrudeDirection == .through {
+            extrudeDirection = .negative // nothing under a plane to go through
         }
         updateSketchRenderGeometry()
     }
@@ -1631,6 +1633,19 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// ROADMAP.md U13 round 5 (Adam: "a cut that makes a hole through the
+    /// object it's on"): the selected shape cut all the way through the body
+    /// under the sketch, in one tap -- and through it still if the body gets
+    /// thicker. A one-off: the next extrude is as it was.
+    func cutThroughSelectedRegion() {
+        let (result, direction) = (extrudeResult, extrudeDirection)
+        extrudeResult = .cut
+        extrudeDirection = .through
+        extrudeSelectedRegion()
+        extrudeResult = result
+        extrudeDirection = direction
+    }
+
     func revolveSelectedRegion() {
         commitRegionOperation { sketchID, region in
             .revolve(sketch: sketchID, region: region, axis: .datum(BuiltInDatum.worldXY), angle: revolveAngle)
@@ -1658,7 +1673,8 @@ final class AppModel: ObservableObject {
         let operation = makeOperation(sketchID, region)
         var onFace = false
         if case .face = sketch.plane { onFace = true }
-        let result = extrudeResult.resolved(outward: extrudeDirection != .negative, onFace: onFace)
+        let inward = extrudeDirection == .negative || extrudeDirection == .through
+        let result = extrudeResult.resolved(outward: !inward, onFace: onFace)
         let tool = commitSketchSolid(operation, on: sketch.plane, result: result)
         reevaluate()
         if case .extrude = operation { selectExtrude(tool) }
@@ -2263,6 +2279,7 @@ final class AppModel: ObservableObject {
     var extrudeHandleGeometry: ExtrudeHandleGeometry? {
         guard let step = selectedExtrude,
               case .extrude(let sketchID, let region, let distance, let direction) = step.operation,
+              direction != .through, // all the way through: no depth to drag
               let sketch = sketches[sketchID],
               let datum = try? SketchPlaneResolver.datum(
                   for: sketch.plane, datums: doc.datums,

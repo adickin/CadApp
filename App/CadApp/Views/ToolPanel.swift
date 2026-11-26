@@ -362,8 +362,10 @@ struct ToolPanelContent: View {
     private var extrudeEditor: some View {
         if let step = model.selectedExtrude, case .extrude(_, _, _, let direction) = step.operation {
             panelHeader("Extrusion")
-            NumericField(title: "Distance", value: $model.extrudeEditDistance) {
-                model.applyExtrudeDistance(model.extrudeEditDistance)
+            if direction != .through {
+                NumericField(title: "Distance", value: $model.extrudeEditDistance) {
+                    model.applyExtrudeDistance(model.extrudeEditDistance)
+                }
             }
             SegmentedButtons(
                 selection: Binding(get: { direction }, set: { model.setSelectedExtrudeDirection($0) }),
@@ -371,7 +373,7 @@ struct ToolPanelContent: View {
                     .init(value: .positive, title: model.selectedExtrudeIsOnFace ? "Out" : "Up"),
                     .init(value: .negative, title: model.selectedExtrudeIsOnFace ? "Into" : "Down"),
                     .init(value: .symmetric, title: "Both"),
-                ])
+                ] + (model.selectedExtrudeIsOnFace ? [.init(value: .through, title: "Through")] : []))
         }
     }
 
@@ -537,13 +539,22 @@ struct ToolPanelContent: View {
             SegmentedButtons(selection: $model.sketchOpMode,
                              options: [.init(value: .extrude, title: "Extrude"), .init(value: .revolve, title: "Revolve")])
             if model.sketchOpMode == .extrude {
-                NumericField(title: "Distance", value: $model.extrudeDistance)
+                if model.extrudeDirection != .through {
+                    NumericField(title: "Distance", value: $model.extrudeDistance)
+                }
                 // Before More, not after: opened, More's two rows pushed the
                 // button off the end of the iPhone's one-row panel (found by
                 // the U13 UI tests).
                 Button(Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("extrude.apply")
+                // Round 5 (Adam: "a cut that makes a hole through the object
+                // it's on -- how?"): the hole, in one tap, on a face.
+                if model.isSketchingOnAFace, model.extrudeDirection != .through {
+                    Button("Cut Through") { model.cutThroughSelectedRegion() }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("extrude.cutThrough")
+                }
                 ExtrudeMoreOptions(model: model)
             } else {
                 NumericField(title: "Angle", value: $model.revolveAngle, unit: "°")
@@ -627,7 +638,7 @@ private struct ExtrudeMoreOptions: View {
                         .init(value: .positive, title: model.isSketchingOnAFace ? "Out" : "Up"),
                         .init(value: .negative, title: model.isSketchingOnAFace ? "Into" : "Down"),
                         .init(value: .symmetric, title: "Both"),
-                    ])
+                    ] + (model.isSketchingOnAFace ? [.init(value: .through, title: "Through")] : []))
                 SegmentedButtons(
                     selection: $model.extrudeResult,
                     options: [
@@ -643,6 +654,7 @@ private struct ExtrudeMoreOptions: View {
     private var summary: String {
         var parts: [String] = []
         if model.extrudeDirection == .symmetric { parts.append("both ways") }
+        else if model.extrudeDirection == .through { parts.append("through") }
         else if model.extrudeDirection == .negative, model.extrudeResult != .cut { parts.append(model.isSketchingOnAFace ? "into" : "down") }
         switch model.extrudeResult {
         case .auto: break
