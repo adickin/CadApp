@@ -178,10 +178,31 @@ public enum SketchProfileBuilder {
         sketch: Sketch, solved: SolvedSketch, region ref: SketchRegionRef
     ) throws -> [ProfileSegment] {
         let regions = try buildRegions(sketch: sketch, solved: solved)
-        guard let match = regions.first(where: { contains(point: ref.seedPoint, region: $0) }) else {
+        guard let match = region(containing: ref.seedPoint, in: regions) else {
             throw SketchProfileError.noRegionAtPoint(ref.seedPoint)
         }
         return match
+    }
+
+    /// The region a point is in: the smallest that contains it (U13 round 4).
+    /// A rectangle drawn inside a circle is two regions, and a point inside
+    /// the rectangle is in both -- it means the rectangle. Taking the first
+    /// one found picked either, so selecting or extruding the inner shape
+    /// could pick the outer one.
+    public static func region(containing point: Point2, in regions: [[ProfileSegment]]) -> [ProfileSegment]? {
+        regions.filter { contains(point: point, region: $0) }.min { area($0) < area($1) }
+    }
+
+    /// A region's area, from its flattened outline.
+    public static func area(_ region: [ProfileSegment]) -> Double {
+        let p = flattened(region)
+        guard p.count >= 3 else { return 0 }
+        var sum = 0.0
+        for i in p.indices {
+            let a = p[i], b = p[(i + 1) % p.count]
+            sum += a.x * b.y - b.x * a.y
+        }
+        return abs(sum) / 2
     }
 
     /// Whether `point` is inside the closed loop, by even-odd ray casting

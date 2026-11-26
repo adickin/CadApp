@@ -433,6 +433,12 @@ struct ToolPanelContent: View {
                 model.selectTool(form)
             }), options: [.init(value: .arc, title: "3 points"), .init(value: .arcCenter, title: "Centre")])
         }
+        if model.toolMode == .rectangle {
+            // Round 4: from a corner, or from its centre (snap that to a
+            // circle's centre and the rectangle stays centred on it).
+            SegmentedButtons(selection: $model.rectangleFromCentre,
+                             options: [.init(value: false, title: "Corner"), .init(value: true, title: "Centre")])
+        }
         if model.toolMode == .polygon {
             Stepper("\(model.polygonSides) sides", value: $model.polygonSides, in: 3...24)
                 .font(.caption)

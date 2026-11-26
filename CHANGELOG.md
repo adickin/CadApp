@@ -5,6 +5,18 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U13, round 4: centring
+
+### Added
+- Centre (sketch, Smart menu): a shape, line, circle or text held centred
+  on a circle's centre or a point -- `SketchConstraint.symmetric`,
+  `SketchCentring`, bridge `k_sketch_add_constraint_symmetric`.
+- Centre marks on circles and arcs; Rectangle's Corner / Centre form.
+
+### Fixed
+- A point inside nested shapes resolved to whichever region came first;
+  the smallest now (`SketchProfileBuilder.region(containing:in:)`).
+
 ## [Unreleased] — Phase U13, round 3: from the iPhone
 
 ### Added

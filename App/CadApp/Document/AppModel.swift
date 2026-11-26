@@ -335,6 +335,9 @@ final class AppModel: ObservableObject {
     /// The Offset just made, while its distance can still change.
     var offsetSession: OffsetSession?
     @Published var polygonSides = 6
+    /// The Rectangle tool draws from its centre out (round 4) -- the centre
+    /// snaps to a circle's centre, and the rectangle stays centred on it.
+    @Published var rectangleFromCentre = false
     @Published var polygonCircumscribed = false
     @Published var sketchOffsetDistance: Double = 2
     /// Digits typed while a line or circle is being drawn (⚠ prototype).
@@ -1712,7 +1715,9 @@ final class AppModel: ObservableObject {
             }
         }
         let remaining = regions.filter { region in
-            !used.contains { $0.text == nil && SketchProfileBuilder.contains(point: $0.seedPoint, region: region) }
+            // A seed means the smallest region round it (round 4): inside
+            // a rectangle inside a circle, the rectangle -- not the circle too.
+            !used.contains { $0.text == nil && SketchProfileBuilder.region(containing: $0.seedPoint, in: regions) == region }
         }
         let textsLeft = sketch.texts.keys.filter { id in !used.contains { $0.text == id } }
         if remaining.isEmpty && textsLeft.isEmpty { finishSketch() }
@@ -2195,7 +2200,7 @@ final class AppModel: ObservableObject {
                   guard let shape = evaluatedShapes[node] else { throw EvaluationError.missingNode(node) }
                   return shape
               }) else { return nil }
-        let match = region.flatMap { r in regions.first { SketchProfileBuilder.contains(point: r.seedPoint, region: $0) } } ?? regions.first
+        let match = region.flatMap { r in SketchProfileBuilder.region(containing: r.seedPoint, in: regions) } ?? regions.first
         guard let match, let base = Self.worldOutline(of: match, datum: datum), !base.isEmpty else { return nil }
         let centre = base.reduce(SIMD3<Float>.zero, +) / Float(base.count)
         let shift = e.anchor - centre
@@ -2715,12 +2720,26 @@ final class AppModel: ObservableObject {
             return true
 
         case .rectangle:
-            let width = abs(end.x - start.x)
-            let height = abs(end.y - start.y)
+            let fromCentre = rectangleFromCentre
+            let width = abs(end.x - start.x) * (fromCentre ? 2 : 1)
+            let height = abs(end.y - start.y) * (fromCentre ? 2 : 1)
             guard width > 1e-6, height > 1e-6 else { return false }
-            let corner = Point2(x: min(start.x, end.x), y: min(start.y, end.y))
+            let corner = fromCentre
+                ? Point2(x: start.x - width / 2, y: start.y - height / 2)
+                : Point2(x: min(start.x, end.x), y: min(start.y, end.y))
             let existing = sketch.points
+            let existingEntities = Set(sketch.entities.keys)
             SketchConstructionHelpers.rectangle(in: &sketch, corner: corner, width: width, height: height)
+            if fromCentre {
+                // Held on its centre: the point it was drawn from (a circle's
+                // centre, when it snapped to one), or a new one there.
+                let centre = strokeStartSnap ?? sketch.addPoint(start)
+                let edges = Set(sketch.entities.keys).subtracting(existingEntities)
+                if let hold = SketchCentring.constraint(centring: edges, on: .point(centre), in: sketch, solved: nil) {
+                    sketch.addConstraint(hold)
+                }
+                return true
+            }
             // A corner that landed exactly on an existing point (snapped) is
             // joined to it, not just left sitting on top of it.
             for (newID, position) in sketch.points where existing[newID] == nil {
@@ -3065,6 +3084,35 @@ final class AppModel: ObservableObject {
             }
         }
         switch tool {
+        case .centre:
+            // Round 4: the selected shape (or line, circle, text) held centred
+            // on the selected circle's centre or point.
+            let target: SketchPointID?
+            let circles = round.filter { center($0) != nil }
+            if points.count == 1 { target = points[0] }
+            else if circles.count == 1, lines.count + selection.regions.count >= 1 || round.count == 2 { target = center(circles.last!) }
+            else { target = nil }
+            guard let target else {
+                sketchErrorMessage = "Select the shape, then the circle or point to centre it on."
+                return
+            }
+            let hold: SketchConstraint?
+            if let region = resolvedSelectedRegions.first {
+                if let id = region.text, case .atPoint(let anchor, _)? = sketch.texts[id]?.placement {
+                    hold = .coincident(.point(anchor), .point(target))
+                } else {
+                    hold = SketchCentring.constraint(centring: region.entities, on: .point(target), in: sketch, solved: solvedSketch)
+                }
+            } else if let line = lines.first {
+                hold = SketchCentring.constraint(centring: [line], on: .point(target), in: sketch, solved: solvedSketch)
+            } else {
+                hold = nil
+            }
+            guard let hold else {
+                sketchErrorMessage = "Centre works on rectangles and other even-sided shapes, circles, lines and text."
+                return
+            }
+            sketch.addConstraint(hold)
         case .horizontal:
             for line in lines { sketch.addConstraint(.horizontal(line)) }
         case .vertical:
@@ -3226,8 +3274,10 @@ final class AppModel: ObservableObject {
         case .line:
             preview = [strokeStart, current]
         case .rectangle:
-            let minX = min(strokeStart.x, current.x), maxX = max(strokeStart.x, current.x)
-            let minY = min(strokeStart.y, current.y), maxY = max(strokeStart.y, current.y)
+            // From its centre (round 4): the drag is half the rectangle.
+            let far = rectangleFromCentre ? Point2(x: 2 * strokeStart.x - current.x, y: 2 * strokeStart.y - current.y) : strokeStart
+            let minX = min(far.x, current.x), maxX = max(far.x, current.x)
+            let minY = min(far.y, current.y), maxY = max(far.y, current.y)
             preview = [
                 Point2(x: minX, y: minY), Point2(x: maxX, y: minY),
                 Point2(x: maxX, y: maxY), Point2(x: minX, y: maxY),
@@ -3336,7 +3386,7 @@ final class AppModel: ObservableObject {
         let regions = (try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)) ?? []
         regionCount = regions.count
         func region(containing point: Point2) -> [ProfileSegment]? {
-            regions.first { SketchProfileBuilder.contains(point: point, region: $0) }
+            SketchProfileBuilder.region(containing: point, in: regions)
         }
 
         var pruned = selection
@@ -3601,7 +3651,7 @@ final class AppModel: ObservableObject {
             return
         }
         let regions = solvedSketch.flatMap { try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: $0) } ?? []
-        let match = regions.first(where: { SketchProfileBuilder.contains(point: point, region: $0) })
+        let match = SketchProfileBuilder.region(containing: point, in: regions)
         if let id = nearestEntity(to: point), let entity = sketch.entities[id] {
             // ROADMAP.md U12: inside a shape, construction geometry (a
             // polygon's spokes) takes a precise tap -- a casual one picks
@@ -3619,7 +3669,9 @@ final class AppModel: ObservableObject {
         }
         // Each tap inside the same shape lands on a different seed point, so
         // "already selected" means "a selected seed is in this shape".
-        if let existing = selection.regions.first(where: { SketchProfileBuilder.contains(point: $0.seedPoint, region: match) }) {
+        if let existing = selection.regions.first(where: {
+            $0.text == nil && SketchProfileBuilder.region(containing: $0.seedPoint, in: regions) == match
+        }) {
             selection.tap(.sketchRegion(existing))
         } else {
             // The stored reference is the tap point itself rather than, say,
@@ -3854,6 +3906,20 @@ final class AppModel: ObservableObject {
             let h = markSize / 2
             result.append([Point2(x: p.x - h, y: p.y - h), Point2(x: p.x + h, y: p.y + h)])
             result.append([Point2(x: p.x - h, y: p.y + h), Point2(x: p.x + h, y: p.y - h)])
+        }
+        // Round 4: a "+" at every circle's and arc's centre (the part's own
+        // too, on a face sketch) -- something to see and tap to centre on.
+        var centres: Set<SketchPointID> = []
+        for entity in sketch.entities.values {
+            switch entity {
+            case .circle(let c, _), .arc(let c, _, _, _): centres.insert(c)
+            case .line: break
+            }
+        }
+        for c in centres {
+            guard let p = solved.points[c] else { continue }
+            result.append([Point2(x: p.x - markSize, y: p.y), Point2(x: p.x + markSize, y: p.y)])
+            result.append([Point2(x: p.x, y: p.y - markSize), Point2(x: p.x, y: p.y + markSize)])
         }
         return result
     }

@@ -490,7 +490,7 @@ public struct FacePlane: Hashable, Sendable {
 /// Built by `Evaluator` from a `SolvedSketch`, not stored on `Sketch`
 /// itself (SS5's sketch layer is kernel-independent; this type is the
 /// kernel-facing translation of one).
-public enum ProfileSegment: Sendable {
+public enum ProfileSegment: Sendable, Equatable {
     case line(p1: Point2, p2: Point2)
     /// `reversed`: traverse the arc from `endAngle` to `startAngle` instead
     /// of `startAngle` to `endAngle` -- needed when `SketchProfileBuilder`

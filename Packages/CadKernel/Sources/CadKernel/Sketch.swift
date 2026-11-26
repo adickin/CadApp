@@ -138,6 +138,10 @@ public enum SketchConstraint: Codable, Hashable, Sendable {
     /// ROADMAP.md Phase U9: a point on a line (unbounded), circle, or an
     /// arc's circle -- a trimmed end held on the curve that cut it.
     case pointOnEntity(SketchPointRef, SketchEntityID)
+    /// ROADMAP.md U13 round 4: the first two points mirror each other through
+    /// the third -- a rectangle's diagonal corners about a circle's centre
+    /// keep the rectangle centred on it.
+    case symmetric(SketchPointRef, SketchPointRef, about: SketchPointRef)
 }
 
 /// A fuzzy reference to a planar face of an evaluated body -- which node
@@ -392,6 +396,8 @@ extension SketchConstraint {
             return [e]
         case .pointLineDistance(let p, let line, _), .pointOnEntity(let p, let line):
             return Set([p.entityID, line].compactMap { $0 })
+        case .symmetric(let a, let b, let c):
+            return Set([a.entityID, b.entityID, c.entityID].compactMap { $0 })
         case .fixed:
             return []
         case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b),
@@ -409,6 +415,8 @@ extension SketchConstraint {
             return Set([p.pointID].compactMap { $0 })
         case .fixed(let p):
             return [p]
+        case .symmetric(let a, let b, let c):
+            return Set([a.pointID, b.pointID, c.pointID].compactMap { $0 })
         default:
             return []
         }

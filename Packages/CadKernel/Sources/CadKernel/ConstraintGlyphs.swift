@@ -23,6 +23,8 @@ public enum ConstraintGlyphs {
         case concentric = "◎"
         case fixed = "⚓︎"
         case onCurve = "⦿"
+        /// Centred on a point (round 4's symmetric).
+        case centred = "⌖"
     }
 
     public struct Glyph: Equatable, Sendable {
@@ -53,6 +55,7 @@ public enum ConstraintGlyphs {
             return isCentre(a) && isCentre(b) ? .concentric : .coincident
         case .fixed: return .fixed
         case .pointOnEntity: return .onCurve
+        case .symmetric: return .centred
         case .distance, .angle, .radius, .pointLineDistance:
             return nil
         }
@@ -133,6 +136,9 @@ public enum ConstraintGlyphs {
                 }
             case .coincident(let a, _), .pointOnEntity(let a, _):
                 if let p = besidePoint(a) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
+            case .symmetric(_, _, let centre):
+                // Beside the centre the shape is held on.
+                if let p = besidePoint(centre) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
             default:
                 break
             }

@@ -2762,6 +2762,39 @@ listed as deviations 3-6 below, and the doc should be updated to match.
    turns (0.08 rad, ~80 round a circle; edges and STL too), and the mesh
    carries the surface's normals for smooth shading.
 
+### Round 4 -- centring (2026-11-26)
+
+Adam: "I made a cylinder, sketched a rectangle on top, and want it centred
+on the middle of the cylinder -- I can't find which button does that."
+There wasn't one; it took two point-to-line distances and arithmetic.
+
+1. [x] **Centre** (Smart menu, for a shape and a circle, a shape and a
+   point, or a line and either): the shape's middle goes on the circle's
+   centre and stays there through resizing. A real constraint --
+   `SketchConstraint.symmetric(a, b, about:)` (planegcs's
+   `addConstraintP2PSymmetric` about a point; bridge
+   `k_sketch_add_constraint_symmetric`) -- with a ⌖ glyph and a
+   "Centred" row in Constraints. `SketchCentring` picks what to hold: a
+   rectangle's (or any even-sided shape's) diagonal corners, a line's ends,
+   a circle's centre (coincident), text's anchor. On a face sketch the
+   part's own edge -- the cylinder's top circle -- is already there.
+2. [x] **Centre marks**: a small + at every circle's and arc's centre,
+   references included -- something to see and tap.
+3. [x] **Rectangle from its centre**: Corner / Centre in the Rectangle
+   panel. From the centre, the drag is half the rectangle; started on a
+   circle's centre it snaps there and is held centred on it.
+
+**Found while testing:** a shape inside another (a rectangle inside a
+circle) is two regions, and the first region containing a tap was taken --
+so selecting, highlighting or **extruding the inner shape could take the
+outer one**, and a sketch could close as if a region were used when only
+the one inside it was. The smallest containing region wins now
+(`SketchProfileBuilder.region(containing:in:)`), in the kernel and the app.
+
+**Tests:** kernel 344, UI 72 -- full run green (new: `SketchCentringTests` -- a rectangle centred
+keeps its size; circles, lines, odd shapes; `NestedRegionTests`). UI:
+`SketchCentreUITests` (2).
+
 **Tests (round 3, 2026-11-26):** kernel 341, all passing (new: exact
 letter curves, text at a point dimensioned from a line, old fixed-position
 text migrating, `LengthUnit`, inch snap steps, a round cylinder mesh with

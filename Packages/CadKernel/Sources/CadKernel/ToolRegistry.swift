@@ -36,6 +36,8 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     // In a sketch: act on the selection
     case extrude, revolve, dimension
     case horizontal, vertical, parallel, perpendicular, equal, tangent, coincident, concentric
+    // In a sketch: centre a shape on a circle's centre or a point (U13 round 4)
+    case centre
     case deleteSketchItems
 }
 
@@ -262,6 +264,13 @@ public enum ToolRegistry {
         ToolSpec(id: .tangent, title: "Tangent", icon: "circle.and.line.horizontal", context: .sketch, group: nil,
                  accepts: [p([.line: .exactly(1), .circle: .exactly(1)]), p([.circle: .exactly(2)])],
                  priority: 64, isDefault: false, isModal: false),
+        // U13 round 4: a shape (rectangle, line, circle, text) and a circle or
+        // point -- the shape's middle on the circle's centre / the point.
+        ToolSpec(id: .centre, title: "Centre", icon: "plus.viewfinder", context: .sketch, group: nil,
+                 accepts: [p([.region: .exactly(1), .circle: .exactly(1)]), p([.region: .exactly(1), .point: .exactly(1)]),
+                           p([.line: .exactly(1), .circle: .exactly(1)]), p([.line: .exactly(1), .point: .exactly(1)])],
+                 priority: 62, isDefault: false, isModal: false,
+                 aliases: ["center", "middle", "symmetric", "align"]),
         ToolSpec(id: .coincident, title: "Coincident", icon: "smallcircle.filled.circle", context: .sketch, group: nil,
                  accepts: [p([.point: .exactly(2)])], priority: 62, isDefault: false, isModal: false),
         ToolSpec(id: .concentric, title: "Concentric", icon: "circle.circle", context: .sketch, group: nil,

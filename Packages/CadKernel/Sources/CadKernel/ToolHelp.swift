@@ -122,6 +122,11 @@ public enum ToolHelp {
             return Entry(summary: "Make a line or circle just touch a circle.", steps: ["Select the two, then this."])
         case .coincident:
             return Entry(summary: "Join two points.", steps: ["Select two points, then this."])
+        case .centre:
+            return Entry(summary: "Centre a shape on a circle's centre or a point -- and keep it there.",
+                         steps: ["Tap inside the shape (a rectangle, even-sided shape, circle, a line or text).",
+                                 "Tap the circle to centre on (the part's own edges are there on a face sketch), or a point.",
+                                 "Tap Centre in the menu."])
         case .concentric:
             return Entry(summary: "Give two circles the same centre.", steps: ["Select two circles, then this."])
         case .deleteSketchItems:

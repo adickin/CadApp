@@ -107,6 +107,9 @@ KSketchResult k_sketch_add_arc(KSketchSystem* sys, KPointRef center, double radi
                                 double startAngle, double endAngle, uint32_t* outIndex);
 
 KSketchResult k_sketch_add_constraint_coincident(KSketchSystem* sys, KPointRef p1, KPointRef p2);
+/// ROADMAP.md U13 round 4: p1 and p2 mirror each other through `center` --
+/// what puts a rectangle's middle (its diagonal's) on a circle's centre.
+KSketchResult k_sketch_add_constraint_symmetric(KSketchSystem* sys, KPointRef p1, KPointRef p2, KPointRef center);
 KSketchResult k_sketch_add_constraint_horizontal(KSketchSystem* sys, uint32_t lineIndex);
 KSketchResult k_sketch_add_constraint_vertical(KSketchSystem* sys, uint32_t lineIndex);
 KSketchResult k_sketch_add_constraint_parallel(KSketchSystem* sys, uint32_t line1Index, uint32_t line2Index);

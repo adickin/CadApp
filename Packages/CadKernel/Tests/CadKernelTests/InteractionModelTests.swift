@@ -111,7 +111,11 @@ final class ToolRegistryTests: XCTestCase {
 
         let lineAndCircle = Selection([.sketchEntity(SketchEntityID(), .line), .sketchEntity(SketchEntityID(), .circle)])
         XCTAssertEqual(ids(ToolRegistry.ranked(for: lineAndCircle, context: .sketch)),
-                       [.tangent, .offset, .mirrorSketch, .construction, .deleteSketchItems])
+                       [.tangent, .offset, .centre, .mirrorSketch, .construction, .deleteSketchItems])
+
+        // U13 round 4: a shape and a circle offer Centre first.
+        let shapeAndCircle = Selection([.sketchRegion(SketchRegionRef(seedPoint: .zero)), .sketchEntity(SketchEntityID(), .circle)])
+        XCTAssertEqual(ids(ToolRegistry.ranked(for: shapeAndCircle, context: .sketch)).first, .centre)
 
         let region = Selection([.sketchRegion(SketchRegionRef(seedPoint: .zero))])
         XCTAssertEqual(ToolRegistry.defaultTool(for: region, context: .sketch), .extrude)

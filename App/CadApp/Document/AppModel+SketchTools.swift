@@ -349,6 +349,7 @@ extension AppModel {
         case .pointLineDistance(_, _, let v): return "Distance \(mm(v))"
         case .fixed: return "Fixed"
         case .pointOnEntity: return "On curve"
+        case .symmetric: return "Centred"
         }
     }
 
