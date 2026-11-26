@@ -80,7 +80,7 @@ struct CommandSearchView: View {
             .filter { AppModel.implementedTools.contains($0.id) }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(.muted)
                 TextField("Search tools", text: $query)
                     .focused($focused)
                     .textInputAutocapitalization(.never)
@@ -154,7 +154,7 @@ struct SelectionFilterButton: View {
                      "Selection filter", active: !filter.isAll) { open = true }
             .popover(isPresented: $open) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Taps pick").font(.caption).foregroundStyle(.secondary)
+                    Text("Taps pick").font(.caption).foregroundStyle(.muted)
                     toggle("Faces", "square", filter.faces) { model.setFilter(faces: !filter.faces) }
                     toggle("Edges", "line.diagonal", filter.edges) { model.setFilter(edges: !filter.edges) }
                     toggle("Bodies", "cube", filter.bodies) { model.setFilter(bodies: !filter.bodies) }
@@ -171,7 +171,7 @@ struct SelectionFilterButton: View {
                 Image(systemName: icon).frame(width: 20)
                 Text(title)
                 Spacer()
-                Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? Color.accentColor : .secondary)
+                Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? Color.accentColor : Color.muted)
             }
             .padding(.horizontal, 6).frame(height: 34)
             .contentShape(Rectangle())
@@ -221,7 +221,7 @@ struct HotkeyEditorView: View {
                 section("Sketch", context: .sketch)
                 Section {
                     Text("X always opens command search. Keys only act when the tool can run.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.muted)
                 }
             }
             .navigationTitle("Keyboard Shortcuts")

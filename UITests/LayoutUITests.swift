@@ -72,6 +72,18 @@ final class LayoutUITests: XCTestCase {
         XCTAssertTrue(app.buttons["field.Radius"].exists)
     }
 
+    /// Adam (U13): on iPhone, opening a tool puts the sidebar away so the
+    /// panel's settings all fit.
+    @MainActor
+    func testOpeningAToolClosesTheSidebarOnIPhone() throws {
+        let app = XCUIApplication.launchFresh()
+        app.buttons["Show sidebar"].tap(); sleep(1)
+        XCTAssertTrue(app.buttons["Outliner"].exists)
+        app.useTool("box", in: "create")
+        XCTAssertFalse(app.buttons["Outliner"].exists, "the sidebar closed")
+        XCTAssertTrue(app.buttons["field.Height (Z)"].isHittable, "all three sizes in reach")
+    }
+
     /// U13: the rail is Sketch, Create and Measure -- no Modify / Arrange
     /// flyouts -- and in a sketch it's the sketch tools, one tap each.
     @MainActor

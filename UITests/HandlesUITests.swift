@@ -51,6 +51,8 @@ final class HandlesUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Finish Sketch"].exists, "a sketch should be open on the box's top face")
         app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["Body 1"].exists, "the box should still be there")
+        // Undo in an open sketch is the sketch's own since U13; out of it, the box is a step.
+        app.buttons["Cancel Sketch"].tap(); sleep(1)
         XCTAssertTrue(app.buttons["Undo"].isEnabled, "the box is an undoable step")
     }
 

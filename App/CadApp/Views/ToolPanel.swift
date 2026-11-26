@@ -97,7 +97,7 @@ struct ToolPanelContent: View {
 
     /// A line saying what the tool is waiting for.
     private func waiting(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).panelText()
+        Text(text).font(.caption).foregroundStyle(.muted).panelText()
     }
 
     // MARK: - A History step's settings (ROADMAP.md Phase U7)
@@ -266,7 +266,7 @@ struct ToolPanelContent: View {
         panelHeader("Shell")
         if model.hasShellSession {
             Text("\(model.shellOpenFaceCount) open face(s) -- tap more to open them.")
-                .font(.caption).foregroundStyle(.secondary).panelText()
+                .font(.caption).foregroundStyle(.muted).panelText()
         } else {
             waiting("Tap the faces to leave open.")
         }
@@ -285,7 +285,7 @@ struct ToolPanelContent: View {
         panelHeader("Replace Face")
         if let plan = model.replaceFacePlan {
             Text("The face moves onto \(plan.targetName).")
-                .font(.caption).foregroundStyle(.secondary).panelText()
+                .font(.caption).foregroundStyle(.muted).panelText()
         } else {
             waiting(model.replaceFaceHint)
         }
@@ -339,7 +339,7 @@ struct ToolPanelContent: View {
                              options: [.init(value: false, title: "Move"), .init(value: true, title: "Copy")])
             if model.isMovingACopy {
                 HStack {
-                    Text("A copy of \(model.moveCopySourceName ?? target).").font(.caption).foregroundStyle(.secondary)
+                    Text("A copy of \(model.moveCopySourceName ?? target).").font(.caption).foregroundStyle(.muted)
                     Button("New Copy") { model.startNewCopy() }.buttonStyle(.bordered).font(.caption)
                 }
             }
@@ -444,6 +444,10 @@ struct ToolPanelContent: View {
                                                          set: { model.setOffsetDistance($0) }))
         }
 
+        if let text = model.selectedText {
+            SketchTextEditor(model: model, text: text)
+        }
+
         if let selection = model.sketchSelectionDescription {
             HStack {
                 Text(selection).font(.caption.weight(.semibold))
@@ -503,6 +507,7 @@ struct ToolPanelContent: View {
         case .arcCenter: return "Drag centre to start, then touch where it ends."
         case .polygon: return "Drag from the centre out."
         case .trim: return "Tap a piece to cut it away."
+        case .text: return "Tap where the text goes."
         case .extend: return "Tap near an end to grow it."
         }
     }
@@ -569,7 +574,7 @@ struct ToolPanelContent: View {
             let edges = model.pickedEdgePoints.count
             Text(edges == 0 ? "\(body.name): every edge -- or tap edges to pick them."
                  : "\(body.name): \(edges) edge\(edges == 1 ? "" : "s")")
-                .font(.caption).foregroundStyle(.secondary).panelText()
+                .font(.caption).foregroundStyle(.muted).panelText()
             NumericField(title: model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue) {
                 // With a step already made, a typed value changes it (U8).
                 if model.hasFilletSession { model.applyFilletOrChamfer() }
@@ -580,13 +585,35 @@ struct ToolPanelContent: View {
     }
 }
 
-/// Extrude's direction and what it makes, folded away (U13).
+/// Extrude's direction and what it makes, folded away (U13). In the
+/// iPhone's one-row panel they open in a popover: unfolded inline they ran
+/// off the end of the row, out of reach (found by the U13 UI tests).
 private struct ExtrudeMoreOptions: View {
     @ObservedObject var model: AppModel
     @State private var open = false
+    @Environment(\.toolPanelIsSheet) private var isSheet
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open) {
+        if isSheet {
+            Button(summary) { open = true }
+                .font(.caption)
+                .buttonStyle(.bordered)
+                .popover(isPresented: $open) {
+                    options
+                        .padding(12)
+                        .environment(\.toolPanelIsSheet, false)
+                        .presentationCompactAdaptation(.popover)
+                }
+        } else {
+            DisclosureGroup(isExpanded: $open) {
+                options.padding(.top, 4)
+            } label: {
+                Text(summary).font(.caption)
+            }
+        }
+    }
+
+    private var options: some View {
             VStack(alignment: .leading, spacing: 8) {
                 SegmentedButtons(
                     selection: $model.extrudeDirection,
@@ -604,10 +631,6 @@ private struct ExtrudeMoreOptions: View {
                         .init(value: .cut, title: "Cut"),
                     ])
             }
-            .padding(.top, 4)
-        } label: {
-            Text(summary).font(.caption)
-        }
     }
 
     /// What's chosen, so a non-default choice isn't hidden behind the fold.
@@ -652,6 +675,61 @@ private struct MoveRotateSection: View {
             .padding(.top, 4)
         } label: {
             Text("Rotate").font(.caption)
+        }
+    }
+}
+
+/// The selected text's settings (ROADMAP.md U13): its words, font and size,
+/// and where it sits -- turned, or round its circle. Drag it on the canvas to
+/// move it; Extrude below makes it solid, joined or cut.
+private struct SketchTextEditor: View {
+    @ObservedObject var model: AppModel
+    let text: SketchText
+
+    var body: some View {
+        TextField("Text", text: Binding(get: { text.string }, set: { value in
+            model.updateSelectedText { $0.string = value }
+        }))
+        .textFieldStyle(.roundedBorder)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .frame(minWidth: 140)
+        .accessibilityIdentifier("text.string")
+
+        Picker("Font", selection: Binding(get: { text.fontName }, set: { name in
+            model.updateSelectedText { $0.fontName = name }
+        })) {
+            // A font we don't list (say, from another device) still shows.
+            if !model.textFonts.contains(where: { $0.postScriptName == text.fontName }) {
+                Text(text.fontName).tag(text.fontName)
+            }
+            ForEach(model.textFonts, id: \.postScriptName) { font in
+                Text(font.family).font(.custom(font.postScriptName, size: 15)).tag(font.postScriptName)
+            }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("text.font")
+
+        NumericField(title: "Height", value: Binding(get: { text.height }, set: { value in
+            model.updateSelectedText { $0.height = max(0.1, value) }
+        }))
+
+        switch text.placement {
+        case .straight(_, let angle):
+            NumericField(title: "Angle", value: Binding(get: { angle * 180 / .pi }, set: { degrees in
+                model.updateSelectedText {
+                    if case .straight(let origin, _) = $0.placement {
+                        $0.placement = .straight(origin: origin, angle: degrees * .pi / 180)
+                    }
+                }
+            }), unit: "°")
+        case .alongCircle(let circle, let centerAngle, let outside):
+            SegmentedButtons(selection: Binding(get: { outside }, set: { value in
+                model.updateSelectedText { $0.placement = .alongCircle(circle, centerAngle: centerAngle, outside: value) }
+            }), options: [.init(value: true, title: "Outside"), .init(value: false, title: "Inside")])
+            NumericField(title: "Position", value: Binding(get: { centerAngle * 180 / .pi }, set: { degrees in
+                model.updateSelectedText { $0.placement = .alongCircle(circle, centerAngle: degrees * .pi / 180, outside: outside) }
+            }), unit: "°")
         }
     }
 }

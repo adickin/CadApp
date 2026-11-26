@@ -64,7 +64,18 @@ struct ContentView: View {
                 model.flushAutosave()
             }
         }
-        .onChange(of: panelKey) { _, _ in panelAnchor = anchorOverlay.point }
+        .onChange(of: panelKey) { _, _ in
+            panelAnchor = anchorOverlay.point
+            // On iPhone the sidebar takes a third of the width and squeezes
+            // the tool panel's row (Adam, U13: "adding a box should hide the
+            // menu on the right so we can see all the params"). A panel
+            // opening puts it away; the sidebar button brings it back.
+            // Only for a tool or a sketch: a History step's settings open
+            // *from* the sidebar, which mustn't vanish from under the finger.
+            if panelStyle.resolved == .bottomSheet, model.activeTool != nil || model.activeSketchIsPresent, sidebarOpen {
+                withAnimation(.easeInOut(duration: 0.2)) { sidebarOpen = false }
+            }
+        }
         .onChange(of: model.activeSketchIsPresent) { _, _ in openRailGroup = nil }
         .confirmationDialog("Clear everything?", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("Clear All", role: .destructive) { model.clearDocument() }

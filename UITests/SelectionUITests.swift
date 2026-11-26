@@ -29,6 +29,34 @@ final class SelectionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Body 1"].exists, "Select Body selects the whole body")
     }
 
+    /// U13 (Adam, on the phone: "it's hard to select an edge"): a tap within
+    /// a fingertip of an edge picks the edge. Tapping down from the top face's
+    /// middle, the taps that pick an edge must span at least 10 pt -- an edge
+    /// is ~2 px, so only the tolerance makes a band that wide.
+    @MainActor
+    func testATapNearAnEdgePicksTheEdge() throws {
+        let app = XCUIApplication.launchFresh()
+        app.addBox()
+        app.at(700, 330).tap(); sleep(1)
+        let c = XCUIApplication.centre
+        var edgeHits: [CGFloat] = []
+        for dy in stride(from: CGFloat(0), through: 80, by: 3) {
+            app.at(c.x, c.y + dy).tap(); sleep(1)
+            if app.staticTexts["Edge of Body 1"].exists { edgeHits.append(dy) }
+            app.at(700, 330).tap(); sleep(1)
+        }
+        XCTAssertFalse(edgeHits.isEmpty, "some tap picked an edge")
+        // The longest unbroken run of edge picks (3 pt apart): 4 in a row is
+        // a band at least 9 pt wide around one edge, not two exact hits.
+        var longest = 0, run = 0, previous: CGFloat?
+        for dy in edgeHits {
+            run = previous.map { dy - $0 == 3 } == true ? run + 1 : 1
+            longest = max(longest, run)
+            previous = dy
+        }
+        XCTAssertGreaterThanOrEqual(longest, 4, "a band, not a pixel: \(edgeHits)")
+    }
+
     /// U13: a finger double-tap on a face only looks at it -- no sketch opens,
     /// and the face is still selected (its two taps don't cancel out).
     @MainActor

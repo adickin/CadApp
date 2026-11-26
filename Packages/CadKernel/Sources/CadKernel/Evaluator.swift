@@ -215,8 +215,7 @@ private func evaluateOperation(
         let sketch = SketchProjection.refreshed(stored, datums: document.datums, shapeFor: shape(for:))
         let datum = try SketchPlaneResolver.datum(
             for: sketch.plane, datums: document.datums, shapeForNode: shape(for:))
-        let profile = try profileSegments(sketch: sketch, region: region)
-        var face = try Shape.face(fromProfile: profile)
+        var face = try profileFace(sketch: sketch, region: region)
 
         // Extrude direction is local +Z (the sketch plane's own normal
         // before datum placement) -- placement happens afterward via
@@ -250,8 +249,7 @@ private func evaluateOperation(
         let sketch = SketchProjection.refreshed(stored, datums: document.datums, shapeFor: shape(for:))
         let datum = try SketchPlaneResolver.datum(
             for: sketch.plane, datums: document.datums, shapeForNode: shape(for:))
-        let profile = try profileSegments(sketch: sketch, region: region)
-        let face = try Shape.face(fromProfile: profile)
+        let face = try profileFace(sketch: sketch, region: region)
 
         // Unlike extrude, the revolve axis isn't expressible purely in the
         // sketch's own local frame (AxisRef.explicit gives a 3D world-space
@@ -373,6 +371,20 @@ private func evaluateOperation(
 /// geometry, or -- for an operation carrying no reference, i.e. one authored
 /// before multi-region sketches or decoded from an older document -- the
 /// sketch's single region (ROADMAP.md Phase 6a).
+/// The face an extrude or revolve builds from: one region's loop, or (U13)
+/// every letter of a text block, holes and all.
+private func profileFace(sketch: Sketch, region: SketchRegionRef?) throws -> Shape {
+    if let id = region?.text {
+        guard let text = sketch.texts[id] else {
+            throw KernelError(message: "the text this was made from is gone from its sketch")
+        }
+        let solved = try SketchSolver.solve(sketch)
+        let faces = TextOutline.faces(of: text, circle: TextOutline.circle(for: text, in: sketch, solved: solved))
+        return try Shape.faces(from: faces)
+    }
+    return try Shape.face(fromProfile: profileSegments(sketch: sketch, region: region))
+}
+
 private func profileSegments(sketch: Sketch, region: SketchRegionRef?) throws -> [ProfileSegment] {
     let solved = try SketchSolver.solve(sketch)
     guard let region else {

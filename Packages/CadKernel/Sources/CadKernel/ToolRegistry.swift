@@ -29,6 +29,8 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     case line, rectangle, circle, arc, polygon, point, trim
     // In a sketch: extend (U12)
     case extend
+    // In a sketch: text, as geometry (U13)
+    case text
     // In a sketch: build from what's there (U9)
     case offset, project, construction, mirrorSketch
     // In a sketch: act on the selection
@@ -222,6 +224,10 @@ public enum ToolRegistry {
                  accepts: [.nothing], priority: 68, isDefault: false, isModal: true),
         ToolSpec(id: .extend, title: "Extend", icon: "arrow.right.to.line", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 66, isDefault: false, isModal: true),
+        // U13: tap to place; with a circle or arc selected, set along it.
+        ToolSpec(id: .text, title: "Text", icon: "textformat", context: .sketch, group: .sketch,
+                 accepts: [.nothing, p([.circle: .exactly(1)])], priority: 62, isDefault: false, isModal: true,
+                 aliases: ["letters", "engrave", "emboss", "label"]),
         ToolSpec(id: .project, title: "Project", icon: "square.stack.3d.down.right", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 60, isDefault: false, isModal: false),
         ToolSpec(id: .offset, title: "Offset", icon: "square.dashed", context: .sketch, group: .sketch,

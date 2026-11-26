@@ -502,7 +502,9 @@ struct MetalView: UIViewRepresentable {
 
         @objc func handleRotation(_ gesture: UIRotationGestureRecognizer) {
             renderer?.cancelCameraAnimation()
-            renderer?.camera.orbit(deltaAzimuth: Float(gesture.rotation), deltaElevation: 0)
+            // Negated (Adam, U13 on device): the model now turns the way the
+            // fingers twist, like turning a part on a table.
+            renderer?.camera.orbit(deltaAzimuth: -Float(gesture.rotation), deltaElevation: 0)
             gesture.rotation = 0
             if let view = gesture.view { cameraMoved(view) }
         }
@@ -543,7 +545,12 @@ struct MetalView: UIViewRepresentable {
             let pick = renderer.pick(at: location, viewSize: view.bounds.size)
             let ray = renderer.unprojectRay(at: location, viewSize: view.bounds.size)
             let nearbyEdge = renderer.pickEdge(near: location, radius: 12, viewSize: view.bounds.size)
-            onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent, ray: ray, nearbyEdge: nearbyEdge))
+            // U13 (Adam, on the phone: "it's hard to select an edge"): an
+            // edge is ~2 px wide and a fingertip lands within ~8 pt of where
+            // it meant to, so an edge that close beats the face it borders.
+            let touchedEdge = renderer.pickEdge(near: location, radius: pointer == .pencil ? 4 : 8, viewSize: view.bounds.size)
+            onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent, ray: ray, nearbyEdge: nearbyEdge,
+                             touchedEdge: touchedEdge))
             view.setNeedsDisplay()
         }
 

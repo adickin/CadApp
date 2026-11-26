@@ -145,12 +145,12 @@ struct OutlinerView: View {
 
     private func sketchRow(_ row: AppModel.SketchRow) -> some View {
         HStack {
-            Image(systemName: "pencil.and.outline").foregroundStyle(.secondary)
+            Image(systemName: "pencil.and.outline").foregroundStyle(.muted)
             VStack(alignment: .leading, spacing: 0) {
                 Text(row.name).font(.caption)
                 Text(row.isProfile ? "\(row.entityCount) entities, not used yet" : "Used by \(row.usedBy.map { OperationLabel.text(for: $0.operation) } ?? "")")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.muted)
             }
             Spacer()
             Button {
@@ -197,9 +197,9 @@ struct OutlinerView: View {
         HStack(spacing: 8) {
             Button { model.toggleBodySelection(body) } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "cube").foregroundStyle(body.isHidden ? .secondary : .primary)
+                    Image(systemName: "cube").foregroundStyle(body.isHidden ? Color.muted : Color.primary)
                     Text(body.name).font(.caption.weight(.semibold))
-                        .foregroundStyle(body.isHidden ? .secondary : .primary)
+                        .foregroundStyle(body.isHidden ? Color.muted : Color.primary)
                 }
                 .padding(.horizontal, 6).padding(.vertical, 3)
                 .background(model.isSelected(body) ? Color.accentColor.opacity(0.25) : Color.clear,
@@ -232,8 +232,8 @@ struct OutlinerView: View {
         let indent = CGFloat(depth) * 14
         return AnyView(VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: "folder").foregroundStyle(dimmed ? .secondary : .primary)
-                Text(folder.name).font(.caption.weight(.semibold)).foregroundStyle(dimmed ? .secondary : .primary)
+                Image(systemName: "folder").foregroundStyle(dimmed ? Color.muted : Color.primary)
+                Text(folder.name).font(.caption.weight(.semibold)).foregroundStyle(dimmed ? Color.muted : Color.primary)
                     .accessibilityIdentifier("folder.\(folder.name)")
                 Spacer()
                 Button { model.setFolderHidden(!folder.isHidden, id) } label: {
@@ -270,13 +270,13 @@ struct OutlinerView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title.uppercased())
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.muted)
             content()
         }
     }
 
     private func empty(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.caption).foregroundStyle(.muted).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -291,7 +291,7 @@ struct HistoryView: View {
         Toggle("Only the selection's steps", isOn: $model.historyFilterOn)
             .font(.caption)
         if model.historyRows.isEmpty {
-            Text("Nothing yet.").font(.caption).foregroundStyle(.secondary)
+            Text("Nothing yet.").font(.caption).foregroundStyle(.muted)
         }
         if let relevant = model.historyRelevance {
             // ⚠ prototype (UI design doc SS9): steps unrelated to the
@@ -304,7 +304,7 @@ struct HistoryView: View {
                 DisclosureGroup(isExpanded: $showOthers) {
                     ForEach(others) { row in HistoryRowView(model: model, row: row) }
                 } label: {
-                    Text("Other steps (\(others.count))").font(.caption).foregroundStyle(.secondary)
+                    Text("Other steps (\(others.count))").font(.caption).foregroundStyle(.muted)
                 }
                 .accessibilityIdentifier("history.others")
             }
@@ -325,13 +325,13 @@ struct HistoryRowView: View {
         let selected = model.selectedExtrudeID == step.nodeID || model.editingStepID == step.nodeID
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text("\(row.index)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
+                Text("\(row.index)").font(.caption2.monospacedDigit()).foregroundStyle(.muted).frame(width: 20, alignment: .trailing)
                 Button {
                     model.openStep(step.nodeID)
                 } label: {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(OperationLabel.text(for: step.operation)).font(.caption)
-                        if let body = row.bodyName { Text(body).font(.caption2).foregroundStyle(.secondary) }
+                        if let body = row.bodyName { Text(body).font(.caption2).foregroundStyle(.muted) }
                     }
                 }
                 .buttonStyle(.plain)
@@ -381,7 +381,7 @@ struct ConstraintsView: View {
         let rows = model.constraintRows
         if rows.isEmpty {
             Text("No constraints yet -- they're added as you draw, or from the Smart menu.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(.muted).fixedSize(horizontal: false, vertical: true)
         }
         ForEach(rows) { row in
             let selected = model.selection.constraints.contains(row.id)

@@ -56,7 +56,8 @@ final class ModifyUITests: XCTestCase {
         app.useTool("cylinder", in: "create")
         app.done()
         app.centre.tap(); sleep(1)
-        XCTAssertTrue(app.staticTexts["Curved face of Body 1"].exists, "the side of the cylinder")
+        let picked = app.staticTexts.allElementsBoundByIndex.map(\.label).filter { $0.contains("Body 1") }
+        XCTAssertTrue(app.staticTexts["Curved face of Body 1"].exists, "the side of the cylinder; picked: \(picked)")
         app.useTool("pushPull", in: "modify")
         XCTAssertTrue(app.descendants(matching: .any)["offsetFaceArrow"].exists)
         app.buttons["offsetFaceArrow.value"].tap(); sleep(1)
@@ -73,8 +74,7 @@ final class ModifyUITests: XCTestCase {
         app.addBox()
         app.showSidebar("Outliner")
         app.buttons["Body 1"].tap(); sleep(1) // Body 2 was selected; add Body 1
-        app.buttons["smart.more"].tap(); sleep(1)
-        app.buttons["Group"].tap(); sleep(1)
+        app.buttons["smart.group"].tap(); sleep(1) // all five fit since U13 merged Combine: no More
         XCTAssertTrue(app.staticTexts["folder.Folder 1"].exists)
         app.buttons["Hide Folder 1"].tap(); sleep(1)
         XCTAssertTrue(app.buttons["Show Folder 1"].exists)

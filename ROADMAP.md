@@ -2648,7 +2648,77 @@ listed as deviations 3-6 below, and the doc should be updated to match.
 6. [x] **The sketch grid's buffer was rebuilt on every SwiftUI update**;
    replaced by the procedural grid (no buffer).
 
-**Tests (at commit, 2026-11-25):** kernel 321, all passing (3 new: merged
+### Round 2 -- from Adam on the iPhone (2026-11-25)
+
+1. [x] **Two-finger twist turned the wrong way** -- negated in
+   `handleRotation`: the model turns with the fingers.
+2. [x] **The sidebar crowded the iPhone panel** ("adding a box should hide
+   the menu on the right so we can see all the params"): opening a tool or
+   a sketch on iPhone closes the sidebar. Not a History step's settings --
+   those open *from* the sidebar.
+3. [x] **Lining a sketch up with the box under it** ("how do I set a
+   measurement from one side to another?"): already possible -- Project
+   brings the face's edges in, then a sketch line and a projected edge,
+   both selected, take a Distance. Not yet automatic (see open items).
+4. [x] **Undo in a sketch took away the box** ("it removes the whole box
+   and doesn't undo the last thing I did"). An open sketch is session
+   state; it reaches the document -- and its undo history -- on Finish, so
+   Undo skipped everything drawn and popped the step before the sketch. The
+   open sketch now has its own history (`ValueHistory<Sketch>`): every
+   change is a step, a touch gesture (a stroke, a drag) is one step when it
+   ends, and Undo / Redo walk it -- never past the sketch as it opened.
+   Out of the sketch, the document's history as before. A region extruded
+   with the sketch still open is undone once the sketch is closed.
+5. [x] **Text** ("make a circle and put text on top -- I don't see any
+   options"). New: `SketchText` in the sketch (string, font, cap height,
+   placement), real geometry. **Text** on the sketch strip places a block
+   where you tap; with a circle or arc selected (the Smart menu offers it)
+   it's set along that, outside or inside, following the circle when it
+   changes. A tap on a letter selects the block; a drag moves it (round the
+   circle for text along one); its panel edits the words, font (every font
+   on the device), height and angle / side and position. Extrude, Join and
+   Cut take the whole block in one step. Underneath: `TextOutline` (CoreText
+   glyph outlines, flattened; faces with their holes by nesting depth),
+   `SketchRegionRef.text`, and a new bridge call
+   `k_make_faces_from_polygons` (faces with holes, a compound for a word).
+   Old documents load unchanged.
+6. [x] **Edges were hard to hit on the phone:** a tap within 8 pt of an edge
+   (4 for the Pencil) picks the edge over the face beside it.
+
+**Found while testing round 2:**
+
+- **Push/Pull on a curved face did nothing** -- nor did U11's Offset Face.
+  A curved face is remembered by its area centroid, which for a full
+  cylinder's side is on the axis, inside the part: it projects nowhere on
+  the surface, so there was no normal, no arrow, and (typed values go
+  through the arrow) no offset at all. U11's test used a flat face. The
+  arrow now stands on the face as drawn, at its mesh vertex nearest the
+  camera.
+- **On iPhone, More's options were out of reach**: unfolded inline they ran
+  off the end of the one-row panel. They open in a popover there now.
+- **Every grey hint and field label in the panels was invisible.** Text
+  styled `.secondary` drawn straight onto the frosted chrome came out
+  unseen -- laid out (the UI tests, reading the accessibility tree, found
+  it every time) but not drawn. Found by screenshot: a panel holding only a
+  hint looked empty. A shared `.muted` style (primary at 65%) replaces it
+  across the views. Likely why some panels felt like they gave no guidance.
+  Also, a new panel subject now starts scrolled to its beginning on iPhone
+  (a precaution added while chasing this; not the cause).
+- **The debounced autosave crashed the app at launch**: a `DispatchWorkItem`
+  closure formed in a `@MainActor` method is main-actor isolated and traps
+  on the autosave queue. Built in a `nonisolated` function now.
+
+**Tests (round 2, 2026-11-25):** kernel 334, all passing (13 new:
+`SketchTextTests` -- cap height, centring, angle, holes, pieces, along a
+circle outside / inside, hit testing, an extruded O's real hole, a word in
+one step, following the circle, saving, fonts -- and `ValueHistoryTests`).
+UI 67: the full run passed 66, the 67th (`testDraggingThePushPullArrow`)
+timed out synthesizing a tap while a device build loaded the Mac, and
+passed on its own re-run. New: `SketchTextUITests` (2), undo in a sketch,
+tap-near-an-edge, the sidebar closing for a tool. Verified by screenshot:
+the grid, text along a circle, the panel hints now visible.
+
+**Tests (first U13 commit, 2026-11-25):** kernel 321, all passing (3 new: merged
 tools found by old names, stored remaps of removed tools skipped, twist
 always orbits). UI: updated for the new flows, plus new tests for ✕ undoing
 a tool's work, tap-replaces / Select Multiple, double-tap only looking, the
@@ -2674,6 +2744,15 @@ this phase done. Installed on Adam's iPhone 14 Pro for Phase D.
 - [ ] ✕ after Measure removes the measurements it added, like any other
   tool's work. Consistent, but measurements are annotations, not geometry
   -- revisit if it surprises on device.
+- [ ] **Sketch on a face should bring the face's edges in by itself** as
+  references, so lining up with the part is: tap a side, tap an edge, type.
+  Today it needs Project first.
+- [ ] Text: one line only (no line breaks); text along a circle reads
+  clockwise only; letters are flattened curves (8 steps a curve) -- fine
+  for printing and STEP, not true splines. The font list is the device's,
+  so a document opened on another device may fall back to the system font.
+- [ ] The iPad wasn't reachable for install this round (devicectl:
+  unavailable); only the iPhone has these builds.
 
 ## Phase 6 — Export, Files, polish (= M6, in full)
 

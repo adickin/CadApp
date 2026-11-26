@@ -187,6 +187,10 @@ extension AppModel {
     /// shape, left of the first line for an open chain) and selects the copy;
     /// while it stays selected, the panel's distance re-makes it.
     func offsetSelection() {
+        if selection.regions.contains(where: { $0.text != nil }) {
+            sketchErrorMessage = "Offset works on lines, arcs and shapes, not text."
+            return
+        }
         guard let chain = selectionChain else {
             sketchErrorMessage = "Offset needs a shape, a circle, or lines and arcs that join end to end."
             return

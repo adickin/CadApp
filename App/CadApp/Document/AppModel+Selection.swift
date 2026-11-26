@@ -23,6 +23,9 @@ struct CanvasTap {
     /// The edge nearest the tap within a finger's width, if any -- what an
     /// edges-only selection filter (U10) picks when the tap hit a face.
     var nearbyEdge: PickResult? = nil
+    /// An edge within a fingertip of the tap (8 pt; 4 for the Pencil): it
+    /// wins over the face it borders (U13).
+    var touchedEdge: PickResult? = nil
 }
 
 /// ROADMAP.md Phase U1: selection, tools and input intents.
@@ -255,6 +258,12 @@ extension AppModel {
         // away -- it used to stay up until "Done", sitting on the face you'd
         // want to tap next.
         if selectedExtrudeID != nil { selectExtrude(nil) }
+        // U13: a tap on a face right beside an edge picks the edge.
+        var tap = tap
+        if case .face? = tap.pick, selectionFilter.edges, let edge = tap.touchedEdge, selectionItem(for: edge) != nil {
+            tap = CanvasTap(pick: edge, sketchPoint: tap.sketchPoint, intent: tap.intent, ray: tap.ray,
+                            nearbyEdge: tap.nearbyEdge, touchedEdge: nil)
+        }
         // ROADMAP.md Phase U10: the selection filter has its say first; a hit
         // it turns away does nothing (it isn't a tap on empty canvas).
         if let pick = tap.pick, let raw = selectionItem(for: pick),

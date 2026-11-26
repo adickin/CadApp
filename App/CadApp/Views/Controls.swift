@@ -99,3 +99,12 @@ extension View {
     /// Wrapping help text: full width in a column, a fixed column in a row.
     func panelText() -> some View { modifier(PanelText()) }
 }
+
+extension ShapeStyle where Self == Color {
+    /// Muted text and icons on the app's frosted chrome (U13). SwiftUI's
+    /// `.secondary` drawn straight onto these materials came out invisible
+    /// -- every grey hint in the tool panel was laid out but never seen
+    /// (found by screenshot; the UI tests, reading the accessibility tree,
+    /// saw it fine). The primary colour, faded, can't vanish that way.
+    static var muted: Color { Color.primary.opacity(0.65) }
+}

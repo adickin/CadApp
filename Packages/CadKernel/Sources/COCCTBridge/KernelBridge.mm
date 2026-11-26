@@ -42,6 +42,8 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <ShapeFix_Face.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -1358,6 +1360,83 @@ KResult k_make_face_from_profile(const KProfileSegment* segments, uint32_t count
         }
 
         *outFace = new KShape{face};
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    }
+    return result;
+}
+
+KResult k_make_faces_from_polygons(const double* xy, const uint32_t* loopPointCounts, uint32_t loopCount,
+                                   const uint32_t* loopsPerFace, uint32_t faceCount, KShape** outShape) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    *outShape = nullptr;
+    if (xy == nullptr || loopPointCounts == nullptr || loopsPerFace == nullptr || faceCount == 0) {
+        setError(result, "k_make_faces_from_polygons: nothing to build");
+        return result;
+    }
+    try {
+        // Each loop as a closed polygon wire, skipping repeated points.
+        std::vector<TopoDS_Wire> wires;
+        size_t offset = 0;
+        for (uint32_t l = 0; l < loopCount; ++l) {
+            BRepBuilderAPI_MakePolygon polygon;
+            gp_Pnt last;
+            uint32_t added = 0;
+            for (uint32_t i = 0; i < loopPointCounts[l]; ++i) {
+                gp_Pnt p(xy[2 * (offset + i)], xy[2 * (offset + i) + 1], 0);
+                if (added > 0 && p.Distance(last) < 1e-7) continue;
+                polygon.Add(p);
+                last = p;
+                ++added;
+            }
+            offset += loopPointCounts[l];
+            if (added < 3) {
+                setError(result, "k_make_faces_from_polygons: a loop has fewer than three distinct points");
+                return result;
+            }
+            polygon.Close();
+            if (!polygon.IsDone()) {
+                setError(result, "k_make_faces_from_polygons: a loop didn't make a wire");
+                return result;
+            }
+            wires.push_back(polygon.Wire());
+        }
+
+        std::vector<TopoDS_Shape> faces;
+        uint32_t next = 0;
+        for (uint32_t f = 0; f < faceCount; ++f) {
+            uint32_t n = loopsPerFace[f];
+            if (n == 0 || next + n > wires.size()) {
+                setError(result, "k_make_faces_from_polygons: face loop counts don't add up");
+                return result;
+            }
+            BRepBuilderAPI_MakeFace mkFace(wires[next], true);
+            if (!mkFace.IsDone()) {
+                setError(result, "k_make_faces_from_polygons: an outline didn't make a face");
+                return result;
+            }
+            for (uint32_t h = 1; h < n; ++h) mkFace.Add(wires[next + h]);
+            next += n;
+            // Orient the outline and the holes properly, whichever way they
+            // were drawn (a font's contours go either way).
+            ShapeFix_Face fix(mkFace.Face());
+            fix.FixOrientation();
+            fix.Perform();
+            faces.push_back(fix.Face());
+        }
+
+        if (faces.size() == 1) {
+            *outShape = new KShape{faces[0]};
+        } else {
+            BRep_Builder builder;
+            TopoDS_Compound compound;
+            builder.MakeCompound(compound);
+            for (const auto& face : faces) builder.Add(compound, face);
+            *outShape = new KShape{compound};
+        }
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);

@@ -45,9 +45,13 @@ public enum SketchProfileError: Error, CustomStringConvertible, Sendable {
 /// `Sketch.points` and `SolvedSketch`.
 public struct SketchRegionRef: Codable, Hashable, Sendable {
     public var seedPoint: Point2
+    /// ROADMAP.md U13: the region is a whole text block -- every letter,
+    /// holes and all, as one profile. `seedPoint` is unused then.
+    public var text: SketchTextID?
 
-    public init(seedPoint: Point2) {
+    public init(seedPoint: Point2, text: SketchTextID? = nil) {
         self.seedPoint = seedPoint
+        self.text = text
     }
 }
 

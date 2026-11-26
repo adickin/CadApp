@@ -25,6 +25,7 @@ final class BodiesUITests: XCTestCase {
     @MainActor
     func testTwoBoxesCombineIntoOneBody() throws {
         let app = twoBoxesUnited()
+        app.showSidebar("Outliner") // a tool opening put it away on iPhone (U13)
         XCTAssertTrue(app.buttons["Body 1"].exists)
         XCTAssertFalse(app.buttons["Body 2"].exists, "Body 2 is now part of Body 1")
         app.buttons["History"].tap(); sleep(1)
@@ -35,7 +36,7 @@ final class BodiesUITests: XCTestCase {
     @MainActor
     func testRemovingTheBooleanGivesTheBodyBack() throws {
         let app = twoBoxesUnited()
-        app.buttons["History"].tap(); sleep(1)
+        app.showSidebar("History") // a tool opening put it away on iPhone (U13)
         // History: box, box, union -- the union is the third step.
         app.buttons.matching(identifier: "Remove step").element(boundBy: 2).tap(); sleep(2)
         app.buttons["Outliner"].tap(); sleep(1)

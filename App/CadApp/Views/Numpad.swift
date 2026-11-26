@@ -21,13 +21,13 @@ struct NumericField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if showsTitle { Text(title).font(.caption).foregroundStyle(.secondary) }
+            if showsTitle { Text(title).font(.caption).foregroundStyle(.muted) }
             Button { editing = true } label: {
                 HStack {
                     Text(NumpadView.format(value))
                         .font(.body.monospacedDigit())
                     Spacer(minLength: 4)
-                    Text(unit).font(.caption2).foregroundStyle(.secondary)
+                    Text(unit).font(.caption2).foregroundStyle(.muted)
                 }
                 .padding(.horizontal, 8).frame(height: 34)
                 .frame(width: isSheet ? 110 : nil)
@@ -94,7 +94,7 @@ struct NumpadView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(.caption).foregroundStyle(.muted)
             Text(text.isEmpty ? " " : text)
                 .font(.title3.monospacedDigit())
                 .lineLimit(1)
@@ -105,7 +105,7 @@ struct NumpadView: View {
                 .accessibilityIdentifier("numpad.display")
             Group {
                 switch result {
-                case .success(let v): Text("= \(Self.format(v)) \(unit)").foregroundStyle(.secondary)
+                case .success(let v): Text("= \(Self.format(v)) \(unit)").foregroundStyle(.muted)
                 case .failure(let f): Text(f.message).foregroundStyle(.orange)
                 }
             }

@@ -5,6 +5,32 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U13, round 2: from the iPhone
+
+### Added
+- **Sketch text, as geometry** (`SketchText`, `Sketch.texts`): the Text tool
+  places a block where you tap, or along a selected circle or arc (outside
+  or inside, following the circle). Edit words, font (device fonts),
+  height, angle / position; drag to move; Extrude / Join / Cut take the
+  whole block. `TextOutline` (CoreText outlines, faces with holes),
+  `SketchRegionRef.text`, bridge `k_make_faces_from_polygons`.
+- The open sketch's own undo history (`ValueHistory`): Undo in a sketch
+  steps back through its edits, never past where it opened.
+
+### Changed
+- Two-finger twist orbits the other way (with the fingers).
+- Opening a tool or a sketch on iPhone closes the sidebar.
+- A tap within 8 pt of an edge (4 for the Pencil) picks the edge.
+- On iPhone, Extrude's More opens in a popover.
+- Muted text uses `.muted` (primary at 65%) instead of `.secondary`.
+
+### Fixed
+- Grey hints and field labels on the frosted chrome were invisible.
+- Push/Pull on a curved face (and U11's Offset Face) did nothing: the arrow
+  was anchored at the face's centroid, on a cylinder's axis.
+- Debounced autosave crashed at launch (main-actor closure on a background
+  queue).
+
 ## [Unreleased] — Phase U13: Simplify, and make it fast
 
 From "it feels so complex to use": 19 simplifications across the panels,

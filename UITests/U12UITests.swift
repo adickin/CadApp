@@ -104,6 +104,7 @@ final class U12UITests: XCTestCase {
         app.buttons["Body 1"].tap(); sleep(1)
         app.useTool("pattern", in: "modify")
         app.buttons["Circular"].tap(); sleep(1)
+        app.showSidebar("Outliner") // the tool put it away on iPhone (U13)
         app.buttons["plane.Plane 1"].tap(); sleep(3)
         XCTAssertTrue(app.buttons["Picked"].exists, "the plane is the axis")
         XCTAssertFalse(app.staticTexts["pattern.axisHint"].exists, "no hint once an axis is picked")

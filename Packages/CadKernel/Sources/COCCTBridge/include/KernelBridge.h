@@ -238,6 +238,16 @@ typedef struct {
 /// transaction (cad-app-design.md SS4.4).
 KResult k_make_face_from_profile(const KProfileSegment* segments, uint32_t count, KShape** outFace);
 
+/// ROADMAP.md U13 (sketch text): planar faces in the z = 0 plane from
+/// polygon loops, holes allowed -- what glyph outlines need ("O", "A", "8").
+/// `xy` holds every loop's points (x, y pairs, not closed: the last point
+/// joins the first); `loopPointCounts[i]` is loop i's point count; the faces
+/// take `loopsPerFace[f]` consecutive loops each, the first its outline and
+/// the rest its holes. Loop orientation doesn't matter. One face comes back
+/// as a face, several as a compound (one extrude makes the whole word).
+KResult k_make_faces_from_polygons(const double* xy, const uint32_t* loopPointCounts, uint32_t loopCount,
+                                   const uint32_t* loopsPerFace, uint32_t faceCount, KShape** outShape);
+
 /// Extrudes a planar face along (dx,dy,dz).
 KResult k_extrude_face(const KShape* face, double dx, double dy, double dz, KShape** outShape);
 

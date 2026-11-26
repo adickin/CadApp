@@ -31,7 +31,7 @@ struct SmartMenu: View {
                 if let label = model.selectionLabel {
                     Text(label)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.muted)
                         .lineLimit(1)
                         .padding(.leading, 10).padding(.trailing, 4)
                 }

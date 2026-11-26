@@ -306,14 +306,38 @@ extension AppModel {
               let body = bodies.first(where: { $0.base == face.base }) else { return nil }
         let input: NodeID
         if let node = offsetFaceNode, case .offsetFace(let i, _, _, _)? = doc.nodes[node]?.operation { input = i } else { input = body.head }
-        var normal = face.normal
-        if normal == nil, let shape = evaluatedShapes[input],
-           let index = try? shape.faceIndex(nearestTo: face.point, normal: nil) {
-            normal = try? shape.faceNormal(at: index, near: face.point)
-        }
-        guard let n = normal else { return nil }
-        return DragHandleGeometry(kind: .offsetFace, anchor: f(face.point), axis: simd_normalize(f(n)), symmetric: false,
+        // U13 fix: a curved face is remembered by its centroid, which for a
+        // full cylinder's side lies on its axis, inside the part -- every
+        // surface point is equally far from it, so it projects nowhere and
+        // there was no normal, no arrow, and (typed values go through the
+        // arrow) no way to offset at all. The arrow now stands on the face
+        // as drawn: its mesh vertex nearest the camera, visible by construction.
+        guard let anchor = curvedFaceAnchor(base: face.base, centroid: face.point),
+              let shape = evaluatedShapes[input],
+              let index = try? shape.faceIndex(nearestTo: face.point, normal: nil),
+              let n = try? shape.faceNormal(at: index, near: Point3(x: Double(anchor.x), y: Double(anchor.y), z: Double(anchor.z)))
+        else { return nil }
+        return DragHandleGeometry(kind: .offsetFace, anchor: anchor, axis: simd_normalize(f(n)), symmetric: false,
                                   outline: [], value: offsetFaceDistance)
+    }
+
+    /// The point of a curved face, as drawn now, nearest the camera.
+    private func curvedFaceAnchor(base: NodeID, centroid: Point3) -> SIMD3<Float>? {
+        guard let body = bodies.first(where: { $0.base == base }),
+              let range = bodyRanges.first(where: { $0.nodeID == body.head }), let mesh,
+              let local = try? range.shape.faceIndex(nearestTo: centroid, normal: nil) else { return nil }
+        let id = UInt32(range.faces.lowerBound + local)
+        let vertices: [SIMD3<Float>]
+        if let cached = faceOutlineCache, cached.meshRevision == meshRevision, cached.faceID == id {
+            vertices = cached.outline
+        } else {
+            vertices = (0..<mesh.vertexCount).filter { mesh.faceIds[$0] == id }.map {
+                SIMD3<Float>(mesh.vertices[$0 * 3], mesh.vertices[$0 * 3 + 1], mesh.vertices[$0 * 3 + 2])
+            }
+            faceOutlineCache = (meshRevision, id, vertices)
+        }
+        guard let eye = camera.snapshot?()?.eye else { return vertices.first }
+        return vertices.min { simd_distance_squared($0, eye) < simd_distance_squared($1, eye) }
     }
 
     /// From the drag's snapshot: the session's step at `distance`, or a new one.

@@ -108,8 +108,8 @@ struct TopBarTrailing: View {
     var body: some View {
         HStack(spacing: 2) {
             chromeButton("magnifyingglass", "Search tools") { model.commandSearchOpen = true }
-            chromeButton("arrow.uturn.backward", "Undo", enabled: model.canUndo) { model.undo() }
-            chromeButton("arrow.uturn.forward", "Redo", enabled: model.canRedo) { model.redo() }
+            chromeButton("arrow.uturn.backward", "Undo", enabled: model.undoAvailable) { model.undo() }
+            chromeButton("arrow.uturn.forward", "Redo", enabled: model.redoAvailable) { model.redo() }
             Menu {
                 Button("STEP") { onExport(model.exportSTEP) }
                 Button("STL") { onExport(model.exportSTL) }
@@ -145,7 +145,7 @@ struct TopBarCenter: View {
                 // What draws (U13): the switch to the Pencil used to be silent.
                 Image(systemName: model.inputPreset == .touchAndPen ? "applepencil" : "hand.point.up")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.muted)
                     .accessibilityLabel(model.inputPreset == .touchAndPen ? "Pencil draws" : "Fingers draw")
                 Text(model.isEditingExistingSketch ? "Editing Sketch" : "Sketch")
                     .font(.caption.weight(.semibold))
@@ -273,7 +273,7 @@ struct RailFlyout: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(group == .create ? "CREATE" : "SKETCH")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.muted)
                 .padding(.horizontal, 8).padding(.top, 4)
             ForEach(ToolRegistry.tools(in: group, context: .model).filter { AppModel.implementedTools.contains($0.id) }) { tool in
                 let enabled = model.canInvoke(tool.id)
@@ -407,6 +407,12 @@ struct ToolPanelContainer: View {
 
     static let floatingWidth: CGFloat = 300
 
+    /// What the panel is showing, coarsely -- a change resets its scroll.
+    private var scrollIdentity: String {
+        "\(String(describing: model.activeTool))|\(model.activeSketchIsPresent)|\(model.toolMode)|"
+            + "\(model.selection.count)|\(String(describing: model.selectedTextID))|\(String(describing: model.editingStepID))"
+    }
+
     private struct HeightKey: PreferenceKey {
         static let defaultValue: CGFloat = 0
         static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
@@ -437,6 +443,11 @@ struct ToolPanelContainer: View {
                     ScrollView { measured }
                 }
             }
+            // A new subject starts scrolled to its beginning: the iPhone row
+            // kept the offset it had scrolled to for a wide panel (a text
+            // field with the keyboard up), so a short one that followed sat
+            // off to the side and the panel looked empty (found in U13).
+            .id(scrollIdentity)
             .onPreferenceChange(HeightKey.self) { contentHeight = $0 }
             .onPreferenceChange(WidthKey.self) { contentWidth = $0 }
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -495,7 +506,7 @@ struct StatusToast: View {
                 .fixedSize(horizontal: false, vertical: true)
             Button(action: dismiss) { Image(systemName: "xmark.circle.fill") }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.muted)
                 .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

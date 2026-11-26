@@ -19,6 +19,8 @@ enum ToolMode: Equatable {
     case trim
     // ROADMAP.md Phase U12.
     case extend
+    // ROADMAP.md U13: a tap places text.
+    case text
 
     init(_ tool: SketchDrawTool?) {
         switch tool {
@@ -32,6 +34,7 @@ enum ToolMode: Equatable {
         case .point?: self = .point
         case .trim?: self = .trim
         case .extend?: self = .extend
+        case .text?: self = .text
         }
     }
 
@@ -47,6 +50,7 @@ enum ToolMode: Equatable {
         case .point: return .point
         case .trim: return .trim
         case .extend: return .extend
+        case .text: return .text
         }
     }
 }
@@ -524,7 +528,9 @@ final class AppModel: ObservableObject {
         let sig = selection.signature
         var parts: [String] = []
         func add(_ n: Int, _ one: String, _ many: String) { if n > 0 { parts.append(n == 1 ? "1 \(one)" : "\(n) \(many)") } }
-        add(sig[.region], "shape", "shapes")
+        let texts = selection.regions.filter { $0.text != nil }.count
+        add(texts, "text", "texts")
+        add(sig[.region] - texts, "shape", "shapes")
         add(sig[.line], "line", "lines")
         add(sig[.circle], "circle", "circles")
         add(sig[.point], "point", "points")
@@ -595,8 +601,17 @@ final class AppModel: ObservableObject {
     private let evaluator = Evaluator()
     let history: DocumentHistory
 
-    var activeSketch: Sketch?
+    var activeSketch: Sketch? { didSet { recordSketchCheckpointIfIdle() } }
     private(set) var solvedSketch: SolvedSketch?
+    /// The open sketch's own undo history (U13): Undo mid-sketch steps back
+    /// through what was drawn, never past the sketch as it opened. Every
+    /// change outside a touch gesture is a step; a gesture (a stroke, a drag)
+    /// is one step when it ends.
+    private var sketchHistory: ValueHistory<Sketch>?
+    private var sketchGestureActive = false
+    private var restoringSketch = false
+    @Published private(set) var sketchCanUndo = false
+    @Published private(set) var sketchCanRedo = false
     /// Where a draw stroke begins *after* snapping to an existing point.
     private var strokeStart: Point2?
     /// Where the finger actually went down -- tap-vs-drag is judged against
@@ -643,13 +658,40 @@ final class AppModel: ObservableObject {
         let ref: SketchRegionRef
         let segments: [ProfileSegment]
         let entities: Set<SketchEntityID>
+        /// A whole text block (U13): its letters' outlines instead of one loop.
+        var text: SketchTextID? = nil
+        var textContours: [[Point2]] = []
+
+        /// Every closed outline, local: the loop, or each letter's.
+        var loops: [[Point2]] { text == nil ? [SketchProfileBuilder.flattened(segments)] : textContours }
+
+        func contains(_ point: Point2) -> Bool {
+            loops.contains { loop in
+                var inside = false
+                var j = loop.count - 1
+                for i in loop.indices {
+                    let a = loop[i], b = loop[j]
+                    if (a.y > point.y) != (b.y > point.y), point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x { inside.toggle() }
+                    j = i
+                }
+                return inside
+            }
+        }
     }
     private var resolvedSelectedRegions: [ResolvedRegion] = []
+    /// Sketch text outlines by text and circle (U13, `AppModel+Text`).
+    var textContourCache: [TextContourKey: [[Point2]]] = [:]
+    /// The font the last text used: the next one starts in it.
+    var lastTextFont: String = UserDefaults.standard.string(forKey: "lastTextFont") ?? TextOutline.defaultFontName {
+        didSet { UserDefaults.standard.set(lastTextFont, forKey: "lastTextFont") }
+    }
 
     /// A move of the current selection in flight (drag from its body).
     private struct SelectionMove {
         let start: Point2
         let originals: [SketchPointID: Point2]
+        /// Selected text, as it was (U13): it moves with the drag too.
+        var texts: [SketchTextID: SketchText] = [:]
         let outlines: [[SIMD3<Float>]]
         var delta = Point2.zero
     }
@@ -836,16 +878,58 @@ final class AppModel: ObservableObject {
         reevaluate()
     }
 
+    /// With a sketch open, Undo / Redo walk the sketch's own history (U13);
+    /// otherwise the document's.
     func undo() {
+        if activeSketchIsPresent { stepSketchHistory(back: true); return }
         guard history.canUndo else { return }
         history.undo()
         syncFromHistory()
     }
 
     func redo() {
+        if activeSketchIsPresent { stepSketchHistory(back: false); return }
         guard history.canRedo else { return }
         history.redo()
         syncFromHistory()
+    }
+
+    /// What the top bar's Undo / Redo can do now.
+    var undoAvailable: Bool { activeSketchIsPresent ? sketchCanUndo : canUndo }
+    var redoAvailable: Bool { activeSketchIsPresent ? sketchCanRedo : canRedo }
+
+    private func recordSketchCheckpointIfIdle() {
+        guard !restoringSketch, !sketchGestureActive else { return }
+        if let sketch = activeSketch {
+            if sketchHistory == nil { sketchHistory = ValueHistory(initial: sketch) } else { sketchHistory?.commit(sketch) }
+        } else {
+            sketchHistory = nil
+        }
+        sketchCanUndo = sketchHistory?.canUndo ?? false
+        sketchCanRedo = sketchHistory?.canRedo ?? false
+    }
+
+    /// A touch gesture on the sketch starts / ends: it's one undo step.
+    func noteSketchGesture(active: Bool) {
+        sketchGestureActive = active
+        if !active { recordSketchCheckpointIfIdle() }
+    }
+
+    private func stepSketchHistory(back: Bool) {
+        guard var h = sketchHistory, let sketch = back ? h.undo() : h.redo() else { return }
+        sketchHistory = h
+        restoringSketch = true
+        defer { restoringSketch = false }
+        pendingArc = nil
+        offsetSession = nil
+        selection.clear()
+        solvedSketch = try? SketchSolver.solve(sketch)
+        activeSketch = sketch
+        sketchErrorMessage = nil
+        updateSketchRenderGeometry()
+        refreshSketchSelectionOutlines()
+        sketchCanUndo = h.canUndo
+        sketchCanRedo = h.canRedo
     }
 
     private func syncFromHistory() {
@@ -1419,7 +1503,7 @@ final class AppModel: ObservableObject {
     /// revolve choice, so re-finishing it re-applies that same choice
     /// rather than leaving it stranded as an unattached profile.
     func finishSketch() {
-        guard let sketch = activeSketch, !sketch.entities.isEmpty else { return }
+        guard let sketch = activeSketch, !sketch.entities.isEmpty || !sketch.texts.isEmpty else { return }
         let sketchID = editingSketchID ?? SketchID()
         doc.setSketch(sketch, id: sketchID)
 
@@ -1490,7 +1574,7 @@ final class AppModel: ObservableObject {
         _ makeOperation: (SketchID, SketchRegionRef) -> CadKernel.Operation
     ) {
         guard canExtrudeSelectedRegion,
-              let sketch = activeSketch, !sketch.entities.isEmpty,
+              let sketch = activeSketch, !sketch.entities.isEmpty || !sketch.texts.isEmpty,
               let region = selectedRegion else { return }
 
         // Re-use the same `SketchID` across repeated extrudes of the same
@@ -1803,9 +1887,12 @@ final class AppModel: ObservableObject {
     // Region extrude
 
     private var regionHandle: DragHandleGeometry? {
-        guard canExtrudeSelectedRegion, resolvedSelectedRegions.count == 1, let datum = sketchDatum,
-              let outline = Self.worldOutline(of: resolvedSelectedRegions[0].segments, datum: datum), !outline.isEmpty
-        else { return nil }
+        guard canExtrudeSelectedRegion, resolvedSelectedRegions.count == 1, let datum = sketchDatum else { return nil }
+        let outline = resolvedSelectedRegions[0].loops.flatMap { $0 }.map { p -> SIMD3<Float> in
+            let w = datum.worldPoint(from: p)
+            return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
+        }
+        guard !outline.isEmpty else { return nil }
         let centre = outline.reduce(SIMD3<Float>.zero, +) / Float(outline.count)
         let n = datum.normal
         let live: Double
@@ -2160,6 +2247,7 @@ final class AppModel: ObservableObject {
     /// `sketchTouchMoved`/`sketchTouchEnded` machinery `sketchTouchBegan`'s
     /// `.dimension` case already drives for a grab on the line itself.
     func beginDimensionDrag(for entityID: SketchEntityID) {
+        noteSketchGesture(active: true) // ends in sketchTouchEnded / Cancelled
         draggedDimensionEntityID = entityID
         dimensionDragMoved = true // the label's own gesture already passed its tap threshold
         interaction.send(.beginHandleDrag(.dimension))
@@ -2174,6 +2262,7 @@ final class AppModel: ObservableObject {
     /// fires at all while `toolMode == .none`, since raw touches are
     /// otherwise only routed here while a draw tool is armed.
     func sketchTouchBegan(_ point: Point2, grabbedTarget: SketchGrabTarget?) {
+        noteSketchGesture(active: true)
         switch grabbedTarget {
         case .point(let pointID):
             draggedPointID = pointID
@@ -2274,6 +2363,7 @@ final class AppModel: ObservableObject {
     /// `start.distance(to: end) > 1e-6` guard) into "select the nearest
     /// existing entity for dimensioning" instead of drawing a new one.
     func sketchTouchEnded(_ point: Point2) {
+        defer { noteSketchGesture(active: false) }
         if selectionMove != nil {
             commitSelectionMove(endingAt: point)
             endSketchHandleDrag()
@@ -2327,6 +2417,9 @@ final class AppModel: ObservableObject {
             let at = snapped(point)
             placePoint(at: at.position, snapped: at.pointID)
             return
+        case .text:
+            if isTap { placeText(at: point) }
+            return
         case .trim:
             // Stays armed: trimming is usually several taps.
             if isTap { trim(at: point) }
@@ -2377,7 +2470,10 @@ final class AppModel: ObservableObject {
     }
 
     func sketchTouchCancelled() {
-        defer { endSketchHandleDrag() }
+        defer {
+            endSketchHandleDrag()
+            noteSketchGesture(active: false)
+        }
         strokeStart = nil
         strokeRawStart = nil
         strokeStartSnap = nil
@@ -2580,7 +2676,7 @@ final class AppModel: ObservableObject {
                                               sides: polygonSides, circumscribed: polygonCircumscribed)
             return true
 
-        case .arc, .arcCenter, .point, .trim, .extend:
+        case .arc, .arcCenter, .point, .trim, .extend, .text:
             return false // finished in `sketchTouchEnded`
         }
     }
@@ -2915,6 +3011,7 @@ final class AppModel: ObservableObject {
         case .point: selectTool(.point)
         case .trim: selectTool(.trim)
         case .extend: selectTool(.extend)
+        case .text: startText()
         case .offset: offsetSelection()
         case .project: projectEdges()
         case .construction: toggleConstruction()
@@ -3029,7 +3126,7 @@ final class AppModel: ObservableObject {
         let current = typedEnd(from: strokeStart, toward: end.position)
         let preview: [Point2]
         switch toolMode {
-        case .none, .point, .trim, .extend:
+        case .none, .point, .trim, .extend, .text:
             preview = []
         case .arc, .arcCenter:
             preview = pendingArc != nil ? pendingArcPreview(to: current) : [strokeStart, current]
@@ -3088,6 +3185,10 @@ final class AppModel: ObservableObject {
         var localPolylines: [[Point2]] = []
         if let solvedSketch {
             localPolylines += Self.committedPolylines(sketch: sketch, solved: solvedSketch, markSize: 5 * sketchPlaneUnitsPerPoint)
+        }
+        // Text (U13): every letter's outline, closed.
+        for id in sketch.texts.keys {
+            localPolylines += textContours(id).map { $0 + [$0[0]] }
         }
         if let previewPolyline {
             localPolylines.append(previewPolyline)
@@ -3153,7 +3254,9 @@ final class AppModel: ObservableObject {
             case .sketchEntity(let id, _): return sketch.entities[id] == nil
             case .sketchPoint(let id): return solved.points[id] == nil
             case .sketchConstraint(let id): return sketch.constraints[id] == nil
-            case .sketchRegion(let ref): return region(containing: ref.seedPoint) == nil
+            case .sketchRegion(let ref):
+                if let text = ref.text { return sketch.texts[text] == nil }
+                return region(containing: ref.seedPoint) == nil
             default: return false
             }
         }
@@ -3163,7 +3266,10 @@ final class AppModel: ObservableObject {
         }
 
         resolvedSelectedRegions = selection.regions.compactMap { ref in
-            region(containing: ref.seedPoint).map {
+            if let text = ref.text {
+                return ResolvedRegion(ref: ref, segments: [], entities: [], text: text, textContours: textContours(text))
+            }
+            return region(containing: ref.seedPoint).map {
                 ResolvedRegion(ref: ref, segments: $0, entities: entities(bounding: $0, in: sketch, solved: solved))
             }
         }
@@ -3173,7 +3279,10 @@ final class AppModel: ObservableObject {
                 return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
             }
         }
-        var outlines = resolvedSelectedRegions.compactMap { Self.worldOutline(of: $0.segments, datum: datum) }
+        var outlines = resolvedSelectedRegions.flatMap { region -> [[SIMD3<Float>]] in
+            if region.text != nil { return region.textContours.map { world($0 + [$0[0]]) } }
+            return Self.worldOutline(of: region.segments, datum: datum).map { [$0] } ?? []
+        }
         for id in selection.entities {
             if let local = Self.entityPolyline(id, sketch: sketch, solved: solved) { outlines.append(world(local)) }
         }
@@ -3265,12 +3374,17 @@ final class AppModel: ObservableObject {
         let points = Set(selection.points)
         for (id, entity) in sketch.entities where !points.isDisjoint(with: entity.pointIDs) { ids.insert(id) }
         for cid in selection.constraints { sketch.constraints[cid] = nil }
+        for ref in selection.regions { if let text = ref.text { sketch.texts[text] = nil } }
+        // Text set along a circle that's going goes with it.
+        for (id, text) in sketch.texts {
+            if case .alongCircle(let circle, _, _) = text.placement, ids.contains(circle) { sketch.texts[id] = nil }
+        }
         sketch.removeEntities(ids)
         sketch.removePoints(points) // placed points (U9) have no entity to take them
         for id in ids { dimensionPlacements.removeValue(forKey: id) }
         selection.clear()
         activeSketch = sketch
-        if sketch.entities.isEmpty && sketch.points.isEmpty {
+        if sketch.entities.isEmpty && sketch.points.isEmpty && sketch.texts.isEmpty {
             solvedSketch = nil
             sketchErrorMessage = nil
             updateSketchRenderGeometry()
@@ -3284,9 +3398,10 @@ final class AppModel: ObservableObject {
     /// Select-mode touch-down starts moving the selection instead of orbiting.
     func isPointOnSketchSelection(_ point: Point2, radius: Double) -> Bool {
         guard let sketch = activeSketch else { return false }
-        for region in resolvedSelectedRegions where SketchProfileBuilder.contains(point: point, region: region.segments) {
+        for region in resolvedSelectedRegions where region.contains(point) {
             return true
         }
+        if let id = text(at: point), selection.regions.contains(where: { $0.text == id }) { return true }
         for id in selectionEntityIDs {
             if let entity = sketch.entities[id],
                (distance(from: point, to: entity, id: id, in: sketch) ?? .infinity) <= radius { return true }
@@ -3305,8 +3420,10 @@ final class AppModel: ObservableObject {
         for pointID in selection.points {
             if let position = solved.points[pointID] { originals[pointID] = position }
         }
-        guard !originals.isEmpty else { return }
-        selectionMove = SelectionMove(start: point, originals: originals, outlines: sketchSelectionOutlines)
+        var texts: [SketchTextID: SketchText] = [:]
+        for ref in selection.regions { if let id = ref.text, let text = sketch.texts[id] { texts[id] = text } }
+        guard !originals.isEmpty || !texts.isEmpty else { return }
+        selectionMove = SelectionMove(start: point, originals: originals, texts: texts, outlines: sketchSelectionOutlines)
     }
 
     /// Shows the selection at its dragged position without touching the
@@ -3338,6 +3455,7 @@ final class AppModel: ObservableObject {
             updateSketchRenderGeometry()
             return
         }
+        for (id, text) in move.texts { sketch.texts[id] = movedText(text, from: move.start, by: move.delta) }
         let moved = Set(move.originals.keys)
         for (id, original) in move.originals {
             sketch.points[id] = Point2(x: original.x + move.delta.x, y: original.y + move.delta.y)
@@ -3355,7 +3473,7 @@ final class AppModel: ObservableObject {
         // Selected regions are remembered by a point inside; it moves too.
         for ref in selection.regions {
             selection.replace(.sketchRegion(ref), with: .sketchRegion(SketchRegionRef(seedPoint: Point2(
-                x: ref.seedPoint.x + move.delta.x, y: ref.seedPoint.y + move.delta.y))))
+                x: ref.seedPoint.x + move.delta.x, y: ref.seedPoint.y + move.delta.y), text: ref.text)))
         }
         activeSketch = sketch
         resolveActiveSketch()
@@ -3367,6 +3485,19 @@ final class AppModel: ObservableObject {
     /// space -- the sketch selection clears.
     func sketchTapped(_ point: Point2) {
         guard let sketch = activeSketch else { return }
+        // U13: the Text tool places; a tap on a letter picks the whole text.
+        if toolMode == .text {
+            placeText(at: point)
+            return
+        }
+        if let id = text(at: point) {
+            if let existing = selection.regions.first(where: { $0.text == id }) {
+                selection.tap(.sketchRegion(existing))
+            } else {
+                selection.tap(.sketchRegion(SketchRegionRef(seedPoint: point, text: id)))
+            }
+            return
+        }
         let regions = solvedSketch.flatMap { try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: $0) } ?? []
         let match = regions.first(where: { SketchProfileBuilder.contains(point: point, region: $0) })
         if let id = nearestEntity(to: point), let entity = sketch.entities[id] {

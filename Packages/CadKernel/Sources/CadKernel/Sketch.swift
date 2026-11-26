@@ -18,6 +18,42 @@ public struct SketchEntityID: Hashable, Codable, Sendable {
     public init(uuid: UUID) { self.uuid = uuid }
 }
 
+/// ROADMAP.md U13: a block of text in a sketch.
+public struct SketchTextID: Hashable, Codable, Sendable {
+    public let uuid: UUID
+    public init() { self.uuid = UUID() }
+    public init(uuid: UUID) { self.uuid = uuid }
+}
+
+/// Text in a sketch (ROADMAP.md U13): real geometry -- its letters are
+/// closed shapes (with their holes) that extrude, join and cut like any
+/// region. Kept as text, not as the lines it becomes, so it stays editable
+/// and follows the circle it's set along. `TextOutline` makes the shapes.
+public struct SketchText: Codable, Hashable, Sendable {
+    public enum Placement: Codable, Hashable, Sendable {
+        /// The baseline's middle at `origin`, turned `angle` radians.
+        case straight(origin: Point2, angle: Double)
+        /// Set along a circle or arc, its middle at `centerAngle` (radians,
+        /// from the sketch's +X), reading clockwise -- standing on the circle
+        /// (`outside`) or hanging just inside it.
+        case alongCircle(SketchEntityID, centerAngle: Double, outside: Bool)
+    }
+
+    public var string: String
+    /// A font's PostScript name; an unknown one falls back to the system font.
+    public var fontName: String
+    /// The height of a capital letter, mm.
+    public var height: Double
+    public var placement: Placement
+
+    public init(string: String, fontName: String = TextOutline.defaultFontName, height: Double = 5, placement: Placement) {
+        self.string = string
+        self.fontName = fontName
+        self.height = height
+        self.placement = placement
+    }
+}
+
 public struct SketchConstraintID: Hashable, Codable, Sendable {
     public let uuid: UUID
     public init() { self.uuid = UUID() }
@@ -190,6 +226,8 @@ public struct Sketch: Codable, Hashable, Sendable {
     /// made (`SketchProjection.refreshed`). Absent in older files, whose
     /// projections stay snapshots.
     public var projections: [SketchProjectionLink] = []
+    /// ROADMAP.md U13: text, as geometry. Absent in older files.
+    public var texts: [SketchTextID: SketchText] = [:]
 
     public init(
         plane: SketchPlaneRef,
@@ -215,7 +253,7 @@ public struct Sketch: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case plane, datum, points, entities, constraints, construction, suppressed, projections
+        case plane, datum, points, entities, constraints, construction, suppressed, projections, texts
     }
 
     /// Hand-written purely for backward compatibility: through Phase 6a a
@@ -236,6 +274,7 @@ public struct Sketch: Codable, Hashable, Sendable {
         construction = try container.decodeIfPresent(Set<SketchEntityID>.self, forKey: .construction) ?? []
         suppressed = try container.decodeIfPresent(Set<SketchConstraintID>.self, forKey: .suppressed) ?? []
         projections = try container.decodeIfPresent([SketchProjectionLink].self, forKey: .projections) ?? []
+        texts = try container.decodeIfPresent([SketchTextID: SketchText].self, forKey: .texts) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -247,6 +286,7 @@ public struct Sketch: Codable, Hashable, Sendable {
         if !construction.isEmpty { try container.encode(construction, forKey: .construction) }
         if !suppressed.isEmpty { try container.encode(suppressed, forKey: .suppressed) }
         if !projections.isEmpty { try container.encode(projections, forKey: .projections) }
+        if !texts.isEmpty { try container.encode(texts, forKey: .texts) }
     }
 
     @discardableResult

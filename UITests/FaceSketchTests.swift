@@ -25,8 +25,9 @@ final class FaceSketchTests: XCTestCase {
         app.useTool("circle", in: "sketch")
         app.centre.press(forDuration: 0.3, thenDragTo: app.at(c.x + 45, c.y)); sleep(1)
         app.at(c.x - 15, c.y + 10).tap(); sleep(1) // inside the circle: select its region
-        app.buttons["More"].tap(); sleep(1)
+        app.buttons["More"].tap(); sleep(1) // a popover on iPhone
         app.buttons["New Body"].tap(); sleep(1) // Auto would join it to the box (U5)
+        app.at(600, 60).tap(); sleep(1) // close the popover
         app.buttons["extrude.apply"].tap(); sleep(2)
         app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["Body 2"].exists, "the extrusion should be a body of its own")
@@ -80,8 +81,11 @@ final class FaceSketchTests: XCTestCase {
         // Inside the circle, clear of its centre point (12pt grab radius) and
         // its outline (10pt hit radius).
         app.at(top.x - 20, top.y).tap(); sleep(1)
-        app.buttons["More"].tap(); sleep(1)
+        // "More: new body" -- the last extrude's choice carries over, and the
+        // button says so.
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'More'")).firstMatch.tap(); sleep(1)
         app.buttons["Join"].tap(); sleep(1)
+        app.at(600, 60).tap(); sleep(1) // close the popover
         app.buttons["Extrude and Join"].tap(); sleep(2)
         app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["Body 1"].exists)
@@ -91,17 +95,26 @@ final class FaceSketchTests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(identifier: "Boolean union").count, 1)
     }
 
-    /// Undo with a sketch open on a body that the undo removes closes the
-    /// sketch (Phase 6l) instead of leaving it pointing at a missing node.
+    /// Adam (U13): "make a box, start a sketch on top, draw, change it, hit
+    /// undo -- it removes the whole box". With a sketch open, Undo steps
+    /// back through the sketch's own edits and never past where it opened.
     @MainActor
-    func testUndoRemovingTheSketchedBodyClosesTheSketch() throws {
+    func testUndoInASketchUndoesTheSketchNotTheBody() throws {
         buildBoxWithCylinderBodyOnTop()
         cylinderTop.tap(); sleep(1)
         app.useTool("sketch", in: "sketch")
         XCTAssertTrue(app.buttons["Finish Sketch"].exists)
-        // Undo is always on the top bar since U2 (it used to scroll off a phone's rail).
-        app.buttons["Undo"].tap(); sleep(2)
-        XCTAssertFalse(app.buttons["Finish Sketch"].exists, "the sketch should have closed")
-        XCTAssertTrue(app.staticTexts["Undo removed the body this sketch was drawn on, so the sketch was closed."].exists)
+        XCTAssertFalse(app.buttons["Undo"].isEnabled, "nothing drawn yet: nothing to undo in this sketch")
+        let c = XCUIApplication.centre
+        app.useTool("circle", in: "sketch")
+        app.at(c.x, c.y - 55).press(forDuration: 0.3, thenDragTo: app.at(c.x + 30, c.y - 55)); sleep(1)
+        XCTAssertTrue(app.dimensionLabels.firstMatch.exists, "a circle")
+        app.buttons["Undo"].tap(); sleep(1)
+        XCTAssertFalse(app.dimensionLabels.firstMatch.exists, "the circle is undone")
+        XCTAssertTrue(app.buttons["Finish Sketch"].exists, "the sketch is still open")
+        app.buttons["Redo"].tap(); sleep(1)
+        XCTAssertTrue(app.dimensionLabels.firstMatch.exists, "and redone")
+        app.showSidebar("Outliner")
+        XCTAssertTrue(app.buttons["Body 2"].exists, "the body under the sketch is untouched")
     }
 }

@@ -63,3 +63,44 @@ public final class DocumentHistory {
         current = next
     }
 }
+
+/// Undo/redo over any value (ROADMAP.md U13): the open sketch's own history.
+/// An open sketch is session state -- it only reaches the document, and so
+/// `DocumentHistory`, on Finish -- so Undo mid-sketch used to skip everything
+/// drawn and take away the step before the sketch (the box it sat on).
+public struct ValueHistory<Value: Equatable> {
+    private var undoStack: [Value] = []
+    private var redoStack: [Value] = []
+    public private(set) var current: Value
+
+    public init(initial: Value) {
+        current = initial
+    }
+
+    public var canUndo: Bool { !undoStack.isEmpty }
+    public var canRedo: Bool { !redoStack.isEmpty }
+
+    /// `value` as one undo step; the same value again is no step.
+    public mutating func commit(_ value: Value) {
+        guard value != current else { return }
+        undoStack.append(current)
+        redoStack.removeAll()
+        current = value
+    }
+
+    @discardableResult
+    public mutating func undo() -> Value? {
+        guard let previous = undoStack.popLast() else { return nil }
+        redoStack.append(current)
+        current = previous
+        return previous
+    }
+
+    @discardableResult
+    public mutating func redo() -> Value? {
+        guard let next = redoStack.popLast() else { return nil }
+        undoStack.append(current)
+        current = next
+        return next
+    }
+}
