@@ -12,18 +12,21 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     case box, cylinder, plane
     // Sketch
     case sketch
-    // Modify
-    case pushPull, fillet, chamfer, union, subtract, intersect
+    // Modify. Since U13 one tool each for Push/Pull (flat or curved face,
+    // was Push/Pull + Offset Face), Fillet (its panel also chamfers) and
+    // Combine (join, cut or intersect -- was Union / Subtract / Intersect).
+    case pushPull, fillet, combine
     // Modify (U11)
-    case mirror, pattern, shell, offsetFace, group
+    case mirror, pattern, shell, group
     // Modify (U12)
     case replaceFace
     // Arrange
     case move, measure
     // Selection helpers
     case selectBody, hide, delete
-    // In a sketch: draw (arc, arcCenter, polygon, point and trim since U9)
-    case line, rectangle, circle, arc, arcCenter, polygon, point, trim
+    // In a sketch: draw (arc, polygon, point and trim since U9; the arc's
+    // three-point and centre forms are one tool since U13)
+    case line, rectangle, circle, arc, polygon, point, trim
     // In a sketch: extend (U12)
     case extend
     // In a sketch: build from what's there (U9)
@@ -41,9 +44,12 @@ public enum ToolContext: Hashable, Sendable {
     case sketch
 }
 
-/// The four flyouts on the slim rail (UI design doc SS3).
+/// What the slim rail lists (UI design doc SS3). Since U13 only the tools
+/// that start from nothing: the sketch tools (a flat strip while a sketch is
+/// open) and Create. Modify and Arrange tools all act on a selection, so the
+/// Smart menu offers them -- plus search and hotkeys, as before.
 public enum RailGroup: String, CaseIterable, Hashable, Sendable {
-    case sketch, create, modify, arrange
+    case sketch, create
 }
 
 /// How many of a kind a pattern wants.
@@ -118,6 +124,9 @@ public struct ToolSpec: Identifiable, Hashable, Sendable {
     /// Opens a panel or a mode the user then finishes, rather than acting at
     /// once (Union acts at once; Fillet opens a radius panel).
     public let isModal: Bool
+    /// Other names command search finds it by (U13: "chamfer" finds Fillet,
+    /// "offset face" Push/Pull, "union" Combine).
+    public var aliases: [String] = []
 
     public func accepts(_ selection: Selection) -> Bool {
         accepts.contains { $0.matches(selection) }
@@ -145,40 +154,41 @@ public enum ToolRegistry {
                  priority: 90, isDefault: false, isModal: true),
 
         // Modify
-        ToolSpec(id: .pushPull, title: "Push/Pull", icon: "arrow.up.and.down.square", context: .model, group: .modify,
-                 accepts: [p([.face: .exactly(1)], planar: true)], priority: 85, isDefault: true, isModal: true),
-        ToolSpec(id: .fillet, title: "Fillet", icon: "rectangle.roundedtop", context: .model, group: .modify,
-                 accepts: [p([.edge: .atLeast(1)]), p([.body: .exactly(1)])], priority: 80, isDefault: false, isModal: true),
-        ToolSpec(id: .chamfer, title: "Chamfer", icon: "triangle", context: .model, group: .modify,
-                 accepts: [p([.edge: .atLeast(1)]), p([.body: .exactly(1)])], priority: 70, isDefault: false, isModal: true),
-        ToolSpec(id: .union, title: "Union", icon: "square.on.square.squareshape.controlhandles", context: .model, group: .modify,
-                 accepts: [p([.body: .atLeast(2)])], priority: 80, isDefault: false, isModal: false),
-        ToolSpec(id: .subtract, title: "Subtract", icon: "square.on.square.intersection.dashed", context: .model, group: .modify,
-                 accepts: [p([.body: .atLeast(2)])], priority: 75, isDefault: false, isModal: false),
-        ToolSpec(id: .intersect, title: "Intersect", icon: "square.on.square.dashed", context: .model, group: .modify,
-                 accepts: [p([.body: .atLeast(2)])], priority: 60, isDefault: false, isModal: false),
+        // U13: any one face -- a flat one pushes or pulls (adding or cutting
+        // material), a curved one is offset. Not a default any more: selecting
+        // a face only selects it (UI design doc SS4 deviation, ROADMAP U13).
+        ToolSpec(id: .pushPull, title: "Push/Pull", icon: "arrow.up.and.down.square", context: .model, group: nil,
+                 accepts: [p([.face: .exactly(1)])], priority: 85, isDefault: false, isModal: true,
+                 aliases: ["offset face", "offset"]),
+        ToolSpec(id: .fillet, title: "Fillet", icon: "rectangle.roundedtop", context: .model, group: nil,
+                 accepts: [p([.edge: .atLeast(1)]), p([.body: .exactly(1)])], priority: 80, isDefault: false, isModal: true,
+                 aliases: ["chamfer", "round", "bevel"]),
+        ToolSpec(id: .combine, title: "Combine", icon: "square.on.square.squareshape.controlhandles", context: .model, group: nil,
+                 accepts: [p([.body: .atLeast(2)])], priority: 80, isDefault: false, isModal: true,
+                 aliases: ["union", "join", "subtract", "cut", "intersect", "boolean"]),
 
         ToolSpec(id: .mirror, title: "Mirror", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right", context: .model,
-                 group: .modify, accepts: [p([.body: .exactly(1)])], priority: 55, isDefault: false, isModal: true),
-        ToolSpec(id: .pattern, title: "Pattern", icon: "square.grid.3x1.below.line.grid.1x2", context: .model, group: .modify,
+                 group: nil, accepts: [p([.body: .exactly(1)])], priority: 55, isDefault: false, isModal: true),
+        ToolSpec(id: .pattern, title: "Pattern", icon: "square.grid.3x1.below.line.grid.1x2", context: .model, group: nil,
                  accepts: [p([.body: .exactly(1)])], priority: 50, isDefault: false, isModal: true),
-        ToolSpec(id: .shell, title: "Shell", icon: "shippingbox", context: .model, group: .modify,
+        ToolSpec(id: .shell, title: "Shell", icon: "shippingbox", context: .model, group: nil,
                  accepts: [p([.face: .atLeast(1)])], priority: 58, isDefault: false, isModal: true),
-        ToolSpec(id: .offsetFace, title: "Offset Face", icon: "square.on.square", context: .model, group: .modify,
-                 accepts: [p([.face: .exactly(1)])], priority: 72, isDefault: false, isModal: true),
         // U12: two faces (UI design doc SS4: "two faces on different bodies
         // suggests ... Replace Face"), or a face and a plane. The first face
         // moves onto the second.
         ToolSpec(id: .replaceFace, title: "Replace Face", icon: "square.2.layers.3d.top.filled", context: .model,
-                 group: .modify, accepts: [p([.face: .exactly(2)]), p([.face: .exactly(1), .plane: .exactly(1)])],
+                 group: nil, accepts: [p([.face: .exactly(2)]), p([.face: .exactly(1), .plane: .exactly(1)])],
                  priority: 70, isDefault: false, isModal: true),
         ToolSpec(id: .group, title: "Group", icon: "folder.badge.plus", context: .model, group: nil,
                  accepts: [p([.body: .atLeast(1)])], priority: 12, isDefault: false, isModal: false),
 
         // Arrange
-        ToolSpec(id: .move, title: "Move", icon: "arrow.up.and.down.and.arrow.left.and.right", context: .model, group: .arrange,
-                 accepts: [p([.body: .exactly(1)])], priority: 95, isDefault: true, isModal: true),
-        ToolSpec(id: .measure, title: "Measure", icon: "ruler", context: .model, group: .arrange,
+        // U13: not a default -- selecting a body no longer puts the gizmo on it.
+        ToolSpec(id: .move, title: "Move", icon: "arrow.up.and.down.and.arrow.left.and.right", context: .model, group: nil,
+                 accepts: [p([.body: .exactly(1)])], priority: 95, isDefault: false, isModal: true,
+                 aliases: ["copy", "rotate"]),
+        // Its own button on the rail (U13): it starts from nothing.
+        ToolSpec(id: .measure, title: "Measure", icon: "ruler", context: .model, group: nil,
                  accepts: [.nothing, p([.face: .exactly(2)]), p([.edge: .exactly(2)]), p([.face: .exactly(1), .edge: .exactly(1)]),
                            p([.body: .exactly(2)])],
                  priority: 65, isDefault: false, isModal: true),
@@ -200,10 +210,10 @@ public enum ToolRegistry {
                  accepts: [.nothing], priority: 85, isDefault: false, isModal: true),
         ToolSpec(id: .circle, title: "Circle", icon: "circle", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 80, isDefault: false, isModal: true),
+        // Three-point or centre, chosen in its panel (U13).
         ToolSpec(id: .arc, title: "Arc", icon: "arrow.uturn.up", context: .sketch, group: .sketch,
-                 accepts: [.nothing], priority: 78, isDefault: false, isModal: true),
-        ToolSpec(id: .arcCenter, title: "Centre Arc", icon: "arrow.counterclockwise", context: .sketch, group: .sketch,
-                 accepts: [.nothing], priority: 76, isDefault: false, isModal: true),
+                 accepts: [.nothing], priority: 78, isDefault: false, isModal: true,
+                 aliases: ["centre arc", "center arc", "three point arc"]),
         ToolSpec(id: .polygon, title: "Polygon", icon: "hexagon", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 74, isDefault: false, isModal: true),
         ToolSpec(id: .point, title: "Point", icon: "circle.fill", context: .sketch, group: .sketch,
@@ -226,9 +236,9 @@ public enum ToolRegistry {
                  priority: 40, isDefault: false, isModal: false),
 
         // Sketch: act on the selection
-        ToolSpec(id: .extrude, title: "Extrude", icon: "arrow.up.to.line", context: .sketch, group: .modify,
+        ToolSpec(id: .extrude, title: "Extrude", icon: "arrow.up.to.line", context: .sketch, group: nil,
                  accepts: [p([.region: .exactly(1)])], priority: 95, isDefault: true, isModal: true),
-        ToolSpec(id: .revolve, title: "Revolve", icon: "arrow.triangle.2.circlepath", context: .sketch, group: .modify,
+        ToolSpec(id: .revolve, title: "Revolve", icon: "arrow.triangle.2.circlepath", context: .sketch, group: nil,
                  accepts: [p([.region: .exactly(1)])], priority: 60, isDefault: false, isModal: true),
         ToolSpec(id: .dimension, title: "Dimension", icon: "arrow.left.and.right", context: .sketch, group: nil,
                  accepts: [p([.line: .exactly(1)]), p([.circle: .exactly(1)]), p([.point: .exactly(2)]), p([.line: .exactly(2)])],

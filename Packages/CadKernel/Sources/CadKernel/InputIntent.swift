@@ -55,13 +55,10 @@ public struct IntentContext: Hashable, Sendable {
     /// The touch landed on something draggable (a handle, sketch point,
     /// dimension, or the body of the sketch selection).
     public var overHandle: Bool
-    /// Settings: a two-finger twist orbits (doc SS2: "optional setting").
-    public var twistOrbits: Bool
 
-    public init(drawToolArmed: Bool = false, overHandle: Bool = false, twistOrbits: Bool = false) {
+    public init(drawToolArmed: Bool = false, overHandle: Bool = false) {
         self.drawToolArmed = drawToolArmed
         self.overHandle = overHandle
-        self.twistOrbits = twistOrbits
     }
 }
 
@@ -101,10 +98,12 @@ public enum IntentMapper {
         case .drag(_, let touches) where touches >= 2:
             return .pan
         case .twist:
-            // Finger-only with a pen armed has given one-finger orbit to
-            // drawing, so the twist is how it orbits at all.
-            if preset == .fingerOnly && context.drawToolArmed { return .orbit }
-            return context.twistOrbits ? .orbit : .ignore
+            // ROADMAP.md U13: always orbits. It was a setting (doc SS2:
+            // "optional"), off by default, except with Finger-only and a pen
+            // armed, where it was the only way to orbit -- so the same twist
+            // orbited or did nothing depending on two things the user
+            // couldn't see.
+            return .orbit
         case .drag(.finger, _):
             if context.overHandle { return .dragHandle }
             if preset == .fingerOnly && context.drawToolArmed { return .drawStroke }

@@ -1,15 +1,14 @@
 import XCTest
 
 /// ROADMAP.md Phase U9: more sketch tools. Each test sketches on the ground
-/// grid, looking straight down (double-tap), so screen directions are the
-/// plane's.
+/// grid, looking straight down, so screen directions are the plane's.
 final class SketchToolsUITests: XCTestCase {
     private let c = CGPoint(x: 437, y: 201) // XCUIApplication.centre
 
     @MainActor
     private func sketchOnGrid() -> XCUIApplication {
         let app = XCUIApplication.launchFresh(preset: "fingerOnly")
-        app.centre.doubleTap(); sleep(2)
+        app.sketchOnGrid()
         XCTAssertTrue(app.buttons["Finish Sketch"].exists)
         return app
     }
@@ -49,7 +48,7 @@ final class SketchToolsUITests: XCTestCase {
         let app = sketchOnGrid()
         app.useTool("point", in: "sketch")
         app.at(c.x + 30, c.y + 30).tap(); sleep(1)
-        XCTAssertTrue(app.staticTexts["Selected: 1 point"].exists)
+        XCTAssertTrue(app.staticTexts["1 point"].exists)
     }
 
     /// Trim: a horizontal line crossed by a vertical one; trimming its left
@@ -75,7 +74,7 @@ final class SketchToolsUITests: XCTestCase {
         app.useTool("circle", in: "sketch")
         drag(app, CGPoint(x: c.x, y: c.y), CGPoint(x: c.x + 60, y: c.y))
         app.at(c.x, c.y - 60).tap(); sleep(1) // on the circle
-        XCTAssertTrue(app.staticTexts["Selected: 1 circle"].exists)
+        XCTAssertTrue(app.staticTexts["1 circle"].exists)
         app.buttons["smart.offset"].tap(); sleep(1)
         let radii = app.buttons.matching(NSPredicate(format: "label MATCHES 'R[0-9.]+'"))
         XCTAssertEqual(radii.count, 2)
@@ -103,7 +102,9 @@ final class SketchToolsUITests: XCTestCase {
         let app = XCUIApplication.launchFresh(preset: "fingerOnly")
         app.addBox()
         app.at(700, 330).tap(); sleep(1)
-        app.centre.doubleTap(); sleep(2)
+        app.centre.doubleTap(); sleep(2) // look straight at the top face
+        app.centre.tap(); sleep(1)
+        app.useTool("sketch", in: "sketch")
         XCTAssertTrue(app.buttons["Finish Sketch"].exists)
         app.useTool("project", in: "sketch")
         app.showSidebar("Constraints")

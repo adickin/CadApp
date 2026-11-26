@@ -38,11 +38,16 @@ extension AppModel {
         return usage
     }
 
-    /// The first Pencil touch flips the automatic preset to Touch + Pen.
+    /// The first Pencil touch flips the automatic preset to Touch + Pen --
+    /// and from then on a finger orbits instead of drawing. U13: that used to
+    /// happen silently; now it says so, once.
     func notePencilSeen() {
         guard !pencilSeen else { return }
         pencilSeen = true
         UserDefaults.standard.set(true, forKey: "pencilSeen")
+        if inputPresetSetting == .automatic {
+            notice = "Apple Pencil found: the Pencil draws now, and fingers move the view. Change it in Settings."
+        }
     }
 
     // MARK: - Tools
@@ -68,7 +73,7 @@ extension AppModel {
         if spec.accepts.contains(.nothing) { return spec.isModal || selection.isEmpty }
         // A modal tool can also be started first and fed a selection after.
         switch tool {
-        case .move, .fillet, .chamfer: return !bodies.isEmpty
+        case .move, .fillet: return !bodies.isEmpty
         default: return false
         }
     }
@@ -82,13 +87,6 @@ extension AppModel {
     /// taps feed it); an immediate one acts on the selection now.
     func invoke(_ tool: ToolID) {
         recordUsage(of: tool)
-        // Picking the tool that started by itself keeps it, now as the user's
-        // choice -- it shouldn't toggle off.
-        if tool == autoStartedTool, activeTool == tool {
-            autoStartedTool = nil
-            return
-        }
-        autoStartedTool = nil
         if ToolRegistry.spec(tool).context == .sketch {
             invokeSketchTool(tool)
             return
@@ -97,9 +95,9 @@ extension AppModel {
         if selectedExtrudeID != nil { selectExtrude(nil) }
         switch tool {
         case .group: groupSelectedBodies()
-        case .union: combineSelectedBodies(.union)
-        case .subtract: combineSelectedBodies(.subtract)
-        case .intersect: combineSelectedBodies(.intersect)
+        case .combine:
+            interaction.send(.invoke(.combine))
+            if activeTool == .combine { startCombineSession() }
         case .selectBody:
             for item in selection.items where item.kind == .face || item.kind == .edge { selection.promote(item) }
         case .hide:
@@ -125,43 +123,85 @@ extension AppModel {
         case .measure:
             interaction.send(.invoke(.measure))
             if measureToolActive { measureSelectionIfComplete() }
-        case .fillet, .chamfer:
-            filletChamferKind = tool == .fillet ? .fillet : .chamfer
-            // Edges already picked are what it rounds (U8); none, every edge.
-            edgeSelectionMode = selection.edges.isEmpty ? .all : .tapToSelect
-            interaction.send(.invoke(tool))
+        case .mirror:
+            interaction.send(.invoke(.mirror))
+            refreshMirrorSession()
+        case .shell:
+            // Faces already picked hollow the body at once (U13: live).
+            interaction.send(.invoke(.shell))
+            refreshShellSession()
+        case .pattern:
+            // Live from the start (U13): the copies show as soon as there's a body.
+            interaction.send(.invoke(.pattern))
+            if activeTool == .pattern, modifyBody != nil, !hasPatternSession { applyPattern() }
         default:
             interaction.send(.invoke(tool))
         }
     }
 
-    /// Ends the active modal tool (its panel's Done / Cancel).
+    /// Puts the active modal tool down, keeping what it did.
     func endTool() {
         if measureToolActive { measureMessage = nil }
-        autoStartedTool = nil
         interaction.send(.endTool)
         endPushPullSessionIfNeeded()
     }
 
-    /// ROADMAP.md Phase U3 (UI design doc SS4: "a default tool can start on
-    /// its own"): when the selection has a modal default -- one body: Move --
-    /// and nothing is running, it starts. A tool started that way ends by
-    /// itself as soon as the selection stops fitting it, and doesn't change
-    /// what a tap does meanwhile (picking a face after a body still picks the
-    /// face); one the user picked stays until they put it down.
-    private func autoStartDefaultTool() {
-        guard !activeSketchIsPresent else { return }
-        if let auto = autoStartedTool {
-            guard activeTool == auto else { autoStartedTool = nil; return }
-            if ToolRegistry.spec(auto).accepts(selection) { return }
-            autoStartedTool = nil
-            interaction.send(.endTool)
+    // MARK: - The panel's ✓ and ✕ (ROADMAP.md U13)
+    //
+    // Every tool panel -- and an extrusion's editor, and a History step's
+    // settings -- finishes the same two ways. Before U13 there were six:
+    // Done, Cancel + Add Box, Add Plane, Apply (then live), a one-shot
+    // Mirror/Replace, and Finish on the top bar.
+
+    /// ✓: whatever the panel shows becomes part of the model, and it closes.
+    func confirmPanel() {
+        if let tool = activeTool {
+            switch tool {
+            case .box: addPrimitive(.box)
+            case .cylinder: addPrimitive(.cylinder)
+            case .plane: addConstructionPlane()
+            case .fillet where !hasFilletSession: applyFilletOrChamfer()
+            case .shell where !hasShellSession && !selection.faces.isEmpty: applyShell()
+            case .pattern where !hasPatternSession: applyPattern()
+            case .mirror where mirrorSessionNode == nil: refreshMirrorSession()
+            case .replaceFace where replaceFacePlan != nil: applyReplaceFace()
+            case .sketch: cancelChoosingSurface()
+            default: break
+            }
+            if activeTool != nil { endTool() }
+        } else if selectedExtrudeID != nil {
+            selectExtrude(nil)
+        } else if editingStepID != nil {
+            closeStep()
         }
-        guard activeTool == nil, !selection.isEmpty,
-              let tool = ToolRegistry.defaultTool(for: selection, context: .model),
-              Self.implementedTools.contains(tool), ToolRegistry.spec(tool).isModal else { return }
-        interaction.send(.invoke(tool))
-        autoStartedTool = tool
+        panelStartDoc = nil
+    }
+
+    /// ✕: back to the model as it was when the panel opened, and it closes.
+    /// One undo step (undo brings the tool's work back).
+    func cancelPanel() {
+        let start = panelStartDoc
+        panelStartDoc = nil
+        if activeTool == .sketch {
+            cancelChoosingSurface()
+            return
+        }
+        if activeTool != nil {
+            endTool() // drops a Box/Cylinder preview by itself
+        } else if selectedExtrudeID != nil {
+            selectExtrude(nil)
+        } else if editingStepID != nil {
+            closeStep()
+        }
+        guard let start, start != doc else { return }
+        doc = start
+        selection.remove { item in item.body.map { base in !doc.bodies.contains { $0.base == base } } ?? false }
+        reevaluate()
+    }
+
+    /// The panel's subject changed: remember the model as it is, for ✕.
+    func notePanelOpened() {
+        panelStartDoc = doc
     }
 
     private func recordUsage(of tool: ToolID) {
@@ -174,16 +214,32 @@ extension AppModel {
         selection.wholeBodies.compactMap { base in bodies.first { $0.base == base } }
     }
 
+    // MARK: - Combine (U13: Union / Subtract / Intersect as one tool)
+
     /// The first selected body is the target; each further one is merged in
-    /// (or cut away) in selection order.
-    private func combineSelectedBodies(_ op: BooleanOp) {
+    /// (or cut away) in selection order -- applied at once with the current
+    /// choice, and re-made in place when the choice changes.
+    private func startCombineSession() {
         let chosen = selectedWholeBodies
         guard let target = chosen.first, chosen.count >= 2 else { return }
         var head = target.head
+        combineSessionNodes = []
         for tool in chosen.dropFirst() {
-            if let combined = doc.combine(op, target: head, tool: tool.head) { head = combined }
+            if let combined = doc.combine(combineOp, target: head, tool: tool.head) {
+                head = combined
+                combineSessionNodes.append(combined)
+            }
         }
         selection.set([.body(target.base)])
+        reevaluate()
+    }
+
+    func refreshCombineSession() {
+        guard activeTool == .combine, !combineSessionNodes.isEmpty else { return }
+        for node in combineSessionNodes {
+            guard case .boolean(_, let target, let tool)? = doc.nodes[node]?.operation else { continue }
+            doc.replaceOperation(of: node, with: .boolean(op: combineOp, target: target, tool: tool))
+        }
         reevaluate()
     }
 
@@ -211,36 +267,37 @@ extension AppModel {
                 switch tap.intent {
                 case .select:
                     if activeTool == .sketch {
-                        selection.set([.plane(plane)])
+                        // Choosing where to draw: tapping the plane is the choice (U13).
+                        beginSketchOnPlane(plane)
                     } else if activeTool == .mirror || activeTool == .pattern {
                         selectFromTap(.plane(plane))
                     } else {
-                        selection.tap(.plane(plane))
+                        tapSelect(.plane(plane))
                     }
                 case .lookAt:
-                    lookAtAndSketch(on: .datum(plane))
+                    lookAt(.datum(plane))
                 default:
                     break
                 }
                 return
             }
-            if tap.intent == .select { selection.clear() }
-            // Double-tapping the ground grid sketches on it, looking straight down.
+            if tap.intent == .select, !multiSelect { selection.clear() }
+            // Double-tapping the ground grid looks straight down on it.
             if tap.intent == .lookAt, let ray = tap.ray, groundGridHit(ray) {
-                lookAtAndSketch(on: .datum(BuiltInDatum.worldXY))
+                camera.perform?(.standard(.top, bounds: sceneBounds))
             }
             return
         }
         switch tap.intent {
         case .lookAt:
-            // ROADMAP.md Phase U4 (UI design doc SS2/SS5): a finger double-tap
-            // on a flat face turns the camera to look straight at it and opens
-            // a sketch there. Anything that can't be sketched on -- a curved
-            // face, an edge -- selects upward instead, as a pen double-tap does.
+            // ROADMAP.md U13: a finger double-tap only looks -- square on at a
+            // flat face, or framing the body for anything else. Before, on a
+            // flat face it also opened a sketch, and on a curved face or edge
+            // it changed the selection instead of looking at all.
             if case .face(let base, let point, let normal?) = item, let body = bodies.first(where: { $0.base == base }) {
-                lookAtAndSketch(on: .face(FaceRef(node: body.head, point: point, normal: normal)))
-            } else {
-                selection.promote(item)
+                lookAt(.face(FaceRef(node: body.head, point: point, normal: normal)))
+            } else if let base = item.body, let body = bodies.first(where: { $0.base == base }), let b = bounds(of: body) {
+                camera.perform?(.fit(b))
             }
         case .selectUpward:
             selection.promote(item)
@@ -255,19 +312,22 @@ extension AppModel {
         switch activeTool {
         case .move? where pickingMovePivot:
             pickMovePivot(item)
-        case .move? where autoStartedTool != .move:
+        case .move?:
             // Move acts on whole bodies.
             if let body = item.body { selection.set([.body(body)]) }
         case .sketch?:
-            // Choosing where to draw: one face at a time.
+            // Choosing where to draw: a flat face is the choice -- drawing
+            // starts on it (U13; it used to wait for a second tap on "Draw on
+            // Selected Face"). A curved one stays selected so the panel can say why not.
             selection.set([item])
+            if selectedFace != nil { beginSketchOnSelectedFace() }
         case .measure?:
             measureTap(item)
         case .mirror?:
             mirrorTap(item)
         case .pattern?:
             patternTap(item)
-        case .fillet?, .chamfer?:
+        case .fillet?:
             // A fillet is one step on one body: an edge of another body
             // starts over there.
             if let body = item.body, selection.bodies.contains(where: { $0 != body }) {
@@ -275,8 +335,23 @@ extension AppModel {
             } else {
                 selection.tap(item)
             }
-        default:
+        case .shell?, .replaceFace?:
+            // These collect several faces, so a tap always adds.
             selection.tap(item)
+        default:
+            tapSelect(item)
+        }
+    }
+
+    /// A plain tap (U13): it replaces the selection, as everywhere else -- a
+    /// tap on what's already the whole selection leaves it, so a double-tap's
+    /// two taps don't select and then deselect. With Select Multiple on, a tap
+    /// adds the item or takes it away (what every tap did before U13).
+    func tapSelect(_ item: SelectionItem) {
+        if multiSelect {
+            selection.tap(item)
+        } else if !(selection.count == 1 && selection.items[0].matches(item)) {
+            selection.set([item])
         }
     }
 
@@ -301,8 +376,8 @@ extension AppModel {
         }
     }
 
-    /// Turns the camera to face `plane` square on and opens a sketch on it.
-    func lookAtAndSketch(on plane: SketchPlaneRef) {
+    /// Turns the camera to face `plane` square on (a finger double-tap, U13).
+    func lookAt(_ plane: SketchPlaneRef) {
         guard let datum = resolveSketchDatum(for: plane) else { return }
         let radius: Double
         if case .face(let face) = plane, let body = doc.body(containing: face.node), let b = bounds(of: body) {
@@ -312,17 +387,14 @@ extension AppModel {
         }
         camera.perform?(.lookAt(point: datum.origin, normal: datum.normal, radius: radius,
                                 azimuthIfVertical: ViewMath.azimuth(puttingOnScreenRight: datum.xAxis)))
-        if isChoosingSurface { interaction.send(.endTool) }
-        beginSketch(on: plane)
     }
 
-    /// Whether a ray meets world XY inside the drawn reference grid.
+    /// Whether a ray meets the ground grid where it's drawn: in front of the
+    /// camera, and not at a grazing angle (the grid fades out there, U13).
     private func groundGridHit(_ ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)) -> Bool {
-        guard abs(ray.direction.z) > 1e-6 else { return false }
-        let t = -ray.origin.z / ray.direction.z
-        guard t > 0 else { return false }
-        let hit = ray.origin + ray.direction * t
-        return abs(hit.x) <= 100 && abs(hit.y) <= 100
+        let d = simd_normalize(ray.direction)
+        guard abs(d.z) > 0.1 else { return false }
+        return -ray.origin.z / d.z > 0
     }
 
     /// Selects a body from a list (Features tab now, U2's Outliner later).
@@ -434,17 +506,21 @@ extension AppModel {
     /// Called by `selection`'s didSet.
     func selectionDidChange(from old: Selection) {
         interaction.send(.selectionChanged(isEmpty: selection.isEmpty))
-        autoStartDefaultTool()
         endPushPullSessionIfNeeded()
-        if activeTool == .fillet || activeTool == .chamfer {
-            if !selection.edges.isEmpty { edgeSelectionMode = .tapToSelect }
-            refreshFilletSession()
-        }
+        if activeTool == .fillet { refreshFilletSession() }
+        if activeTool == .shell { refreshShellSession() }
         endMoveCopySessionIfNeeded()
         endModifySessionsIfNeeded()
         refreshSelectionHighlight()
         if selection.hasSketchItems || old.hasSketchItems {
             refreshSketchSelectionOutlines()
+            let selected = Set(selection.entities)
+            let relabelled = sketchDimensionLabels.map { label -> SketchDimensionLabel in
+                var label = label
+                label.emphasized = label.driving || selected.contains(label.id)
+                return label
+            }
+            if relabelled.map(\.emphasized) != sketchDimensionLabels.map(\.emphasized) { sketchDimensionLabels = relabelled }
             if selection != old { seedDimensionValue() }
         }
     }

@@ -65,7 +65,10 @@ extension AppModel {
         case .plane(let id):
             if let datum = doc.datums[id] { mirrorPlane = .picked(origin: datum.origin, normal: datum.normal, reference: .datum(id)) }
         default:
-            if let body = item.body { selection.set([.body(body)]) }
+            if let body = item.body {
+                selection.set([.body(body)])
+                refreshMirrorSession()
+            }
         }
     }
 
@@ -74,13 +77,24 @@ extension AppModel {
         bodies.first { $0.base == base }?.head
     }
 
-    func applyMirror() {
-        guard let body = modifyBody else { return }
+    /// Mirror previews live (U13): its step is made as soon as there's a body,
+    /// and re-made in place as the plane or Join both / Reflection only
+    /// changes. Picking another body moves the step to it.
+    func refreshMirrorSession() {
+        guard activeTool == .mirror, let body = modifyBody else { return }
         let (origin, normal) = mirrorPlane.plane
-        guard doc.appendStep(.mirror(node: body.head, origin: origin, normal: normal, keepOriginal: mirrorKeepOriginal,
-                                     reference: mirrorPlane.reference)) != nil else { return }
+        if let node = mirrorSessionNode, case .mirror(let input, _, _, _, _)? = doc.nodes[node]?.operation {
+            if doc.body(containing: node)?.base == body.base {
+                doc.replaceOperation(of: node, with: .mirror(node: input, origin: origin, normal: normal,
+                                                             keepOriginal: mirrorKeepOriginal, reference: mirrorPlane.reference))
+                reevaluate()
+                return
+            }
+            doc.removeStep(node)
+        }
+        mirrorSessionNode = doc.appendStep(.mirror(node: body.head, origin: origin, normal: normal, keepOriginal: mirrorKeepOriginal,
+                                                   reference: mirrorPlane.reference))
         reevaluate()
-        endTool()
     }
 
     /// The mirror plane drawn while Mirror is open.
@@ -125,7 +139,13 @@ extension AppModel {
             refreshPatternSession()
             return
         }
-        if let body = item.body { selection.set([.body(body)]) }
+        if let body = item.body, body != modifyBody?.base {
+            // Another body: the pattern moves to it.
+            if let node = patternSessionNode, doc.nodes[node] != nil { doc.removeStep(node) }
+            patternSessionNode = nil
+            selection.set([.body(body)])
+            applyPattern()
+        }
     }
 
     private func patternAxis(from item: SelectionItem) -> PatternAxisPick? {
@@ -207,6 +227,7 @@ extension AppModel {
         if let node = shellSessionNode, case .shell(let input, let open, _)? = doc.nodes[node]?.operation {
             doc.replaceOperation(of: node, with: .shell(node: input, openFaces: open, thickness: shellThickness))
         } else {
+            guard !faces.isEmpty else { return }
             guard let base = faces.first?.body, let body = bodies.first(where: { $0.base == base }) else { return }
             let open = faces.filter { $0.body == base }.map { FacePoint(point: $0.point, normal: $0.normal) }
             shellSessionNode = doc.appendStep(.shell(node: body.head, openFaces: open, thickness: shellThickness))
@@ -214,12 +235,63 @@ extension AppModel {
         reevaluate()
     }
 
-    // MARK: - Offset Face
+    /// Shell previews live (U13): the first face tapped hollows the body, and
+    /// each further face tapped opens too. A face of the hollowed preview only
+    /// counts if it lies on an outer face of the body as it was -- the outer
+    /// walls do (walls grow inward); the new inner walls don't, and tapping
+    /// one is ignored rather than handed to OCCT as a face that isn't there.
+    func refreshShellSession() {
+        guard activeTool == .shell else { return }
+        guard let node = shellSessionNode, case .shell(let input, var open, let t)? = doc.nodes[node]?.operation else {
+            if !selection.faces.isEmpty { applyShell() }
+            return
+        }
+        guard let inputShape = evaluatedShapes[input], let base = doc.body(containing: node)?.base else { return }
+        var added = false
+        for face in selection.faces where face.body == base {
+            guard let normal = face.normal,
+                  let plane = try? inputShape.planarFace(nearestTo: face.point, facing: normal) else { continue }
+            let p = face.point, o = plane.origin, n = plane.normal
+            let off = (p.x - o.x) * n.x + (p.y - o.y) * n.y + (p.z - o.z) * n.z
+            // Already open: an open face on the same plane.
+            let already = open.contains { q in
+                guard let m = q.normal, m.x * n.x + m.y * n.y + m.z * n.z > 0.9999 else { return false }
+                return abs((q.point.x - o.x) * n.x + (q.point.y - o.y) * n.y + (q.point.z - o.z) * n.z) < 1e-4
+            }
+            guard abs(off) < 1e-4, !already else { continue }
+            open.append(FacePoint(point: face.point, normal: normal))
+            added = true
+        }
+        guard added else { return }
+        doc.replaceOperation(of: node, with: .shell(node: input, openFaces: open, thickness: t))
+        reevaluate()
+    }
 
-    /// The one selected face, flat or curved.
+    /// How many faces this Shell session leaves open.
+    var shellOpenFaceCount: Int {
+        guard let node = shellSessionNode, case .shell(_, let open, _)? = doc.nodes[node]?.operation else { return 0 }
+        return open.count
+    }
+
+    /// Whether the body Shell acts on has a fillet or chamfer -- the one case
+    /// its OCCT warning is about (U13: it used to show on every Shell).
+    var shellBodyHasFillet: Bool {
+        let base = shellSessionNode.flatMap { doc.body(containing: $0)?.base } ?? selection.faces.first?.body
+        guard let base, let body = bodies.first(where: { $0.base == base }) else { return false }
+        return body.steps.contains { id in
+            switch doc.nodes[id]?.operation {
+            case .fillet?, .chamfer?: return true
+            default: return false
+            }
+        }
+    }
+
+    // MARK: - Offset Face (a curved face under Push/Pull since U13)
+
+    /// The one selected face when it's curved (a flat one is a push/pull).
     var offsetFaceTarget: (base: NodeID, point: Point3, normal: Vector3?)? {
-        guard selection.count == 1, case .face(let base, let point, let normal) = selection.items[0] else { return nil }
-        return (base, point, normal)
+        guard selection.count == 1, case .face(let base, let point, nil) = selection.items[0] else { return nil }
+        return (base, point, nil)
     }
 
     var offsetFaceDistance: Double {
@@ -230,7 +302,7 @@ extension AppModel {
     /// The glyph on the face, along its normal there (into a hole's middle
     /// for a hole: out of the material is "out").
     var offsetFaceHandle: DragHandleGeometry? {
-        guard activeTool == .offsetFace, let face = offsetFaceTarget,
+        guard activeTool == .pushPull, let face = offsetFaceTarget,
               let body = bodies.first(where: { $0.base == face.base }) else { return nil }
         let input: NodeID
         if let node = offsetFaceNode, case .offsetFace(let i, _, _, _)? = doc.nodes[node]?.operation { input = i } else { input = body.head }
@@ -302,7 +374,9 @@ extension AppModel {
         if activeTool != .replaceFace { replaceFaceSwapped = false }
         if activeTool != .pattern { patternSessionNode = nil; patternAxisPick = nil }
         if activeTool != .shell { shellSessionNode = nil }
-        if activeTool != .offsetFace { offsetFaceNode = nil }
+        if activeTool != .mirror { mirrorSessionNode = nil }
+        if activeTool != .combine { combineSessionNodes = [] }
+        if activeTool != .pushPull { offsetFaceNode = nil }
         if let node = offsetFaceNode, doc.nodes[node] == nil || offsetFaceTarget == nil { offsetFaceNode = nil }
     }
 

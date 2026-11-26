@@ -3,26 +3,42 @@ import XCTest
 /// ROADMAP.md Phase U1: one selection, selection-based dimensions, and the
 /// intent layer's input presets. The selection bar (U2) names the selection.
 final class SelectionUITests: XCTestCase {
-    /// Tap toggles a face in and out; a tap on empty canvas clears; Select
-    /// Body selects upward. (A finger double-tap on a *flat* face opens a
-    /// sketch there since U4 -- `SketchFlowUITests`.)
+    /// U13: a tap replaces the selection (tapping what's selected keeps it);
+    /// Select Multiple makes taps add and take away; an empty tap clears;
+    /// Select Body selects upward. Selecting never starts a tool.
     @MainActor
-    func testTapTogglesAndSelectBodyGoesUpward() throws {
+    func testTapReplacesAndSelectMultipleToggles() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         XCTAssertTrue(app.staticTexts["Body 1"].exists, "a new body is selected")
         XCTAssertTrue(app.buttons["smart.move"].exists, "the Smart menu offers its tools")
-        XCTAssertTrue(app.staticTexts["Move"].exists, "and Move, its default, has started (UI doc SS4)")
+        XCTAssertFalse(app.buttons["panel.done"].exists, "and nothing has started by itself")
         app.at(700, 330).tap(); sleep(1) // empty canvas, lower right of the model
         XCTAssertFalse(app.staticTexts["Body 1"].exists)
         app.centre.tap(); sleep(1)
         XCTAssertTrue(app.staticTexts["Face of Body 1"].exists)
-        XCTAssertFalse(app.staticTexts["Move"].exists, "an auto-started Move ends when a face is picked instead")
+        XCTAssertFalse(app.buttons["panel.done"].exists, "a face doesn't start Push/Pull either")
         app.centre.tap(); sleep(1)
-        XCTAssertFalse(app.staticTexts["Face of Body 1"].exists, "tapping the selected face takes it out")
+        XCTAssertTrue(app.staticTexts["Face of Body 1"].exists, "tapping the selected face keeps it")
+        app.buttons["chrome.multiSelect"].tap(); sleep(1)
+        app.centre.tap(); sleep(1)
+        XCTAssertFalse(app.staticTexts["Face of Body 1"].exists, "with Select Multiple, a tap takes it out")
+        app.buttons["chrome.multiSelect"].tap(); sleep(1)
         app.centre.tap(); sleep(1)
         app.buttons["smart.selectBody"].tap(); sleep(1)
         XCTAssertTrue(app.staticTexts["Body 1"].exists, "Select Body selects the whole body")
+    }
+
+    /// U13: a finger double-tap on a face only looks at it -- no sketch opens,
+    /// and the face is still selected (its two taps don't cancel out).
+    @MainActor
+    func testDoubleTapOnlyLooks() throws {
+        let app = XCUIApplication.launchFresh()
+        app.addBox()
+        app.at(700, 330).tap(); sleep(1)
+        app.centre.doubleTap(); sleep(2)
+        XCTAssertFalse(app.buttons["Finish Sketch"].exists, "no sketch")
+        XCTAssertTrue(app.staticTexts["Face of Body 1"].exists)
     }
 
     /// No Dimension mode: a rectangle edge, picked by its label, gives its

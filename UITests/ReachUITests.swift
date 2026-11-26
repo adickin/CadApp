@@ -12,7 +12,7 @@ final class ReachUITests: XCTestCase {
         app.textFields["search.field"].typeText("cyl"); sleep(1)
         app.buttons["search.cylinder"].tap(); sleep(1)
         XCTAssertFalse(app.textFields["search.field"].exists, "search closes")
-        XCTAssertTrue(app.buttons["Add Cylinder"].exists, "the Cylinder tool is open")
+        XCTAssertTrue(app.staticTexts["Cylinder"].exists && app.buttons["panel.done"].exists, "the Cylinder tool is open")
     }
 
     /// Return runs the best match.
@@ -21,7 +21,7 @@ final class ReachUITests: XCTestCase {
         let app = XCUIApplication.launchFresh()
         app.buttons["Search tools"].tap(); sleep(1)
         app.textFields["search.field"].typeText("box\n"); sleep(1)
-        XCTAssertTrue(app.buttons["Add Box"].exists)
+        XCTAssertTrue(app.staticTexts["Box"].exists && app.buttons["panel.done"].exists)
     }
 
     /// Hardware keys: B opens Box, B again puts it down, X opens search.
@@ -31,11 +31,23 @@ final class ReachUITests: XCTestCase {
     func testHotkeys() throws {
         let app = XCUIApplication.launchFresh()
         app.typeKey("b", modifierFlags: []); sleep(1)
-        XCTAssertTrue(app.buttons["Add Box"].exists, "B is Box")
+        XCTAssertTrue(app.buttons["panel.done"].exists, "B is Box")
         app.typeKey("b", modifierFlags: []); sleep(1)
-        XCTAssertFalse(app.buttons["Add Box"].exists, "its key again puts it down")
+        XCTAssertFalse(app.buttons["panel.done"].exists, "its key again puts it down")
         app.typeKey("x", modifierFlags: []); sleep(1)
         XCTAssertTrue(app.textFields["search.field"].exists, "X opens search")
+    }
+
+    /// U13: the merged tools are found by their old names.
+    @MainActor
+    func testSearchFindsMergedToolsByOldNames() throws {
+        let app = XCUIApplication.launchFresh()
+        app.addBox()
+        app.buttons["Search tools"].tap(); sleep(1)
+        app.textFields["search.field"].typeText("chamfer"); sleep(1)
+        XCTAssertTrue(app.buttons["search.fillet"].exists, "Chamfer is in Fillet")
+        app.textFields["search.field"].typeText("\n"); sleep(1)
+        XCTAssertTrue(app.buttons["field.Radius"].exists, "Fillet is open")
     }
 
     /// Bodies only: tapping a face picks its body.

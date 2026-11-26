@@ -31,9 +31,8 @@ extension AppModel {
     /// slowly holds snapping off, for placing something just short of a
     /// target (⚠ prototype).
     static let moveSnapHoldOffSpeed = 40.0
-    /// Arrow drags snap the body's edge to multiples of this (the sketch
-    /// grid's spacing).
-    static let moveGridStep = 10.0
+    // Arrow drags also snap the body's edge to the grid's step for the zoom
+    // (`GlyphSnap.step`, U13) -- it was a fixed 10 mm, under a 20 mm grid.
     /// Ring drags turn in steps of this many degrees, unless held off.
     static let rotateSnapDegrees = 15.0
 
@@ -319,7 +318,7 @@ extension AppModel {
         snapGuideLines = []
         guard speed >= Self.moveSnapHoldOffSpeed, let b = drag.startBounds else { return raw }
         let result = MoveSnap.snap(raw: raw, axis: axis, min: b.min, max: b.max, targets: drag.targets,
-                                   threshold: Self.moveSnapPoints / max(pointsPerMM, 0.01), gridStep: Self.moveGridStep)
+                                   threshold: Self.moveSnapPoints / max(pointsPerMM, 0.01), gridStep: GlyphSnap.step(pointsPerMM: pointsPerMM))
         if let target = result.target {
             // From the target to the moved body's middle, square to the axis.
             var q = [(b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, (b.min.z + b.max.z) / 2]

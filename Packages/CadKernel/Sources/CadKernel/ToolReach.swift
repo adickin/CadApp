@@ -17,7 +17,13 @@ public enum CommandSearch {
         let candidates = tools.filter { $0.context == context }
         guard !q.isEmpty else { return candidates.sorted { $0.priority > $1.priority } }
         return candidates
-            .compactMap { tool -> (ToolSpec, Int)? in score(tool.title.lowercased(), q).map { (tool, $0) } }
+            .compactMap { tool -> (ToolSpec, Int)? in
+                // The title first; an alias ("chamfer" for Fillet, U13) one
+                // rank lower, so a tool named that still wins.
+                let byTitle = score(tool.title.lowercased(), q)
+                let byAlias = tool.aliases.compactMap { score($0, q) }.max().map { max($0 - 1, 1) }
+                return [byTitle, byAlias].compactMap { $0 }.max().map { (tool, $0) }
+            }
             .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.priority > $1.0.priority }
             .map(\.0)
     }
@@ -44,7 +50,7 @@ public enum ToolHotkeys {
     /// mean a model tool and a sketch tool -- context picks.
     public static let model: [Character: ToolID] = [
         "b": .box, "y": .cylinder, "p": .plane, "s": .sketch, "q": .pushPull, "f": .fillet,
-        "h": .chamfer, "u": .union, "m": .move, "i": .measure, "r": .replaceFace,
+        "u": .combine, "m": .move, "i": .measure, "r": .replaceFace,
     ]
     public static let sketch: [Character: ToolID] = [
         "l": .line, "r": .rectangle, "c": .circle, "a": .arc, "g": .polygon, "o": .point,

@@ -21,7 +21,7 @@ extension AppModel {
     }
 
     /// Esc: closes search, else drops an arc half-drawn, puts the pen down,
-    /// ends the tool or closes the open step, and last clears the selection.
+    /// backs out of the open panel (its ✕), and last clears the selection.
     /// It never closes a sketch (that's Finish / Cancel).
     func escapeKey() {
         if commandSearchOpen { commandSearchOpen = false; return }
@@ -31,10 +31,16 @@ extension AppModel {
             selection.clear()
             return
         }
-        if activeTool != nil { endTool(); return }
-        if selectedExtrudeID != nil { selectExtrude(nil); return }
-        if editingStepID != nil { closeStep(); return }
+        // The panel's ✕ (U13): Esc backs out of whatever the panel is for.
+        if activeTool != nil || selectedExtrudeID != nil || editingStepID != nil { cancelPanel(); return }
         selection.clear()
+    }
+
+    /// Return: the panel's ✓ (U13). In a sketch it does nothing -- Finish is
+    /// on the top bar, and a stray Return shouldn't close a sketch.
+    func returnKey() {
+        guard !commandSearchOpen, !activeSketchIsPresent else { return }
+        if activeTool != nil || selectedExtrudeID != nil || editingStepID != nil { confirmPanel() }
     }
 
     /// Delete: a typed length's last digit mid-stroke, else the selection.

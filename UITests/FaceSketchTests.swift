@@ -13,7 +13,7 @@ final class FaceSketchTests: XCTestCase {
     }
 
     /// Box, then a circle sketched on its top face and extruded as a New Body
-    /// (the default) -- a second body, "Body 2" (ROADMAP.md Phase U6).
+    /// (under More since U13) -- a second body, "Body 2" (ROADMAP.md Phase U6).
     @MainActor
     private func buildBoxWithCylinderBodyOnTop() {
         app = XCUIApplication.launchFresh()
@@ -25,8 +25,9 @@ final class FaceSketchTests: XCTestCase {
         app.useTool("circle", in: "sketch")
         app.centre.press(forDuration: 0.3, thenDragTo: app.at(c.x + 45, c.y)); sleep(1)
         app.at(c.x - 15, c.y + 10).tap(); sleep(1) // inside the circle: select its region
+        app.buttons["More"].tap(); sleep(1)
         app.buttons["New Body"].tap(); sleep(1) // Auto would join it to the box (U5)
-        app.buttons["Extrude Selected Face"].tap(); sleep(2)
+        app.buttons["extrude.apply"].tap(); sleep(2)
         app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["Body 2"].exists, "the extrusion should be a body of its own")
         app.buttons["Hide sidebar"].tap(); sleep(1)
@@ -79,6 +80,7 @@ final class FaceSketchTests: XCTestCase {
         // Inside the circle, clear of its centre point (12pt grab radius) and
         // its outline (10pt hit radius).
         app.at(top.x - 20, top.y).tap(); sleep(1)
+        app.buttons["More"].tap(); sleep(1)
         app.buttons["Join"].tap(); sleep(1)
         app.buttons["Extrude and Join"].tap(); sleep(2)
         app.showSidebar("Outliner")

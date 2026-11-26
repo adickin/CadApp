@@ -163,17 +163,39 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var lastGizmoSignature: [Float] = []
     private var alwaysDepthState: MTLDepthStencilState!
 
-    private var datumVertexBuffer: MTLBuffer?
-    private var datumIndexBuffer: MTLBuffer?
-    private var datumIndexCount = 0
+    /// ROADMAP.md U13: one procedural grid (`vertex_grid`/`fragment_grid`)
+    /// instead of line geometry. Before, three fixed 200 mm grids (XY, XZ,
+    /// YZ) were always drawn, opaque, with a second 400 mm grid on top while
+    /// sketching -- two spacings on one plane, colours that disagreed, and a
+    /// grid that never changed with zoom. Now: the ground (XY) grid, or the
+    /// open sketch's plane instead of it; XZ/YZ only when looked at square
+    /// on; spacing that follows the zoom (`gridSteps`), minor lines that fade
+    /// before they crowd, and a fade with distance and at grazing angles.
+    private var gridPipelineState: MTLRenderPipelineState!
+    private var gridDepthState: MTLDepthStencilState!
+    /// The open sketch's plane (nil: the world grid shows instead).
+    var sketchDatum: Datum?
+    /// The world Z axis (blue), the one axis the ground grid can't draw --
+    /// rebuilt only when the grid's size changes a lot.
+    private var zAxisVertexBuffer: MTLBuffer?
+    private var zAxisIndexBuffer: MTLBuffer?
+    private var zAxisIndexCount = 0
+    private var zAxisLength: Float = 0
+    /// The grid's minor spacing, mm, as last reported.
+    var onGridStepChanged: ((Double) -> Void)?
+    private var lastGridStep: Double?
 
-    /// The three world planes (XY, XZ, YZ) and X/Y/Z axes, drawn at all times
-    /// (`Uniforms.lineKind == 6`) -- not just under an active sketch, so the
-    /// orientation of the model is always visible. Built once, lazily; they
-    /// never change.
-    private var referenceVertexBuffer: MTLBuffer?
-    private var referenceIndexBuffer: MTLBuffer?
-    private var referenceIndexCount = 0
+    /// What the model's buffers were last built from (U13): `update(mesh:)`
+    /// and `update(edges:)` ran on every SwiftUI update and rebuilt the whole
+    /// model's vertex buffers each time -- every frame, while anything
+    /// overlaid on the canvas was moving. Now they rebuild only when the
+    /// model's geometry revision changes.
+    private var lastGeometryRevision: Int?
+    private var lastSketchPolylines: [[SIMD3<Float>]]?
+    private var lastSketchDimensionLines: [[SIMD3<Float>]]?
+    private var lastSketchSnapHighlight: [SIMD3<Float>]?
+    private var lastSketchSelection: [[SIMD3<Float>]]?
+    private var lastProjectedLabels: [ProjectedLabel] = []
 
     private var idTexture: MTLTexture?
     /// Flipped to true in a completed frame's completion handler (marshaled
@@ -323,10 +345,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     var onGlyphsProjected: (([ProjectedGlyph]) -> Void)?
     private var lastProjectedGlyphs: [ProjectedGlyph] = []
 
-    struct ProjectedLabel: Identifiable {
+    struct ProjectedLabel: Identifiable, Equatable {
         let id: SketchEntityID
         let text: String
         let screenPosition: CGPoint
+        var emphasized = true
     }
 
     /// Called (at most once per frame) when the camera distance has moved
@@ -421,10 +444,41 @@ final class Renderer: NSObject, MTKViewDelegate {
         depthDescriptor.isDepthWriteEnabled = false
         alwaysDepthState = device.makeDepthStencilState(descriptor: depthDescriptor)
 
+        // The grid is hidden by the model but never hides anything itself.
+        depthDescriptor.depthCompareFunction = .less
+        depthDescriptor.isDepthWriteEnabled = false
+        gridDepthState = device.makeDepthStencilState(descriptor: depthDescriptor)
+
+        let gridDescriptor = MTLRenderPipelineDescriptor()
+        gridDescriptor.vertexFunction = library.makeFunction(name: "vertex_grid")
+        gridDescriptor.fragmentFunction = library.makeFunction(name: "fragment_grid")
+        gridDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        gridDescriptor.colorAttachments[0].isBlendingEnabled = true
+        gridDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        gridDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        gridDescriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
+        gridDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        gridDescriptor.colorAttachments[1].pixelFormat = .r32Uint
+        gridDescriptor.colorAttachments[1].writeMask = []
+        gridDescriptor.depthAttachmentPixelFormat = .depth32Float
+        do {
+            gridPipelineState = try device.makeRenderPipelineState(descriptor: gridDescriptor)
+        } catch {
+            fatalError("Renderer: failed to build the grid pipeline: \(error)")
+        }
+
         super.init()
     }
 
-    func update(mesh: Mesh) {
+    /// The model's faces and edges, rebuilt only when `revision` moves on.
+    func update(mesh: Mesh, edges: EdgePolylines, revision: Int) {
+        guard revision != lastGeometryRevision else { return }
+        lastGeometryRevision = revision
+        update(mesh: mesh)
+        update(edges: edges)
+    }
+
+    private func update(mesh: Mesh) {
         guard !mesh.vertices.isEmpty, !mesh.indices.isEmpty else {
             vertexBuffer = nil
             indexBuffer = nil
@@ -495,7 +549,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         return (verts, indices)
     }
 
-    func update(edges: EdgePolylines) {
+    private func update(edges: EdgePolylines) {
         var verts = [EdgeVertex]()
         var indices = [UInt32]()
         for polyline in edges.polylines {
@@ -534,6 +588,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// via `Datum.worldPoint(from:)` first). Same wide-line quad-expansion
     /// as `update(edges:)`, just not sourced from `EdgePolylines`.
     func update(sketchPolylines: [[SIMD3<Float>]]) {
+        guard sketchPolylines != lastSketchPolylines else { return }
+        lastSketchPolylines = sketchPolylines
         var verts = [EdgeVertex]()
         var indices = [UInt32]()
         for (polylineIndex, points) in sketchPolylines.enumerated() where points.count >= 2 {
@@ -570,6 +626,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// aren't per-entity or pickable) and unused by `fragment_edge`'s
     /// `lineKind == 3` branch.
     func update(sketchDimensionLines: [[SIMD3<Float>]]) {
+        guard sketchDimensionLines != lastSketchDimensionLines else { return }
+        lastSketchDimensionLines = sketchDimensionLines
         var verts = [EdgeVertex]()
         var indices = [UInt32]()
         for points in sketchDimensionLines where points.count >= 2 {
@@ -635,6 +693,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// already a single world-space circle polyline (or empty), so this is
     /// the exact same wide-line quad-expansion as `update(sketchDimensionLines:)`.
     func update(sketchSnapHighlight: [SIMD3<Float>]) {
+        guard sketchSnapHighlight != lastSketchSnapHighlight else { return }
+        lastSketchSnapHighlight = sketchSnapHighlight
         var verts = [EdgeVertex]()
         var indices = [UInt32]()
         if sketchSnapHighlight.count >= 2 {
@@ -666,6 +726,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// a list since U1): world-space polylines drawn with the same wide-line
     /// quad-expansion as `update(sketchSnapHighlight:)`, in their own colour.
     func update(sketchSelection: [[SIMD3<Float>]]) {
+        guard sketchSelection != lastSketchSelection else { return }
+        lastSketchSelection = sketchSelection
         var verts = [EdgeVertex]()
         var indices = [UInt32]()
         for polyline in sketchSelection where polyline.count >= 2 {
@@ -693,12 +755,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         selectedRegionIndexCount = indices.count
     }
 
-    /// The active sketch plane's grid + X (red) / Y (green) axes
-    /// (ROADMAP.md Phase 5b: "no way to see what axis something is drawn
-    /// on"), generated straight from the datum's own origin/xAxis/yAxis --
-    /// no `CadKernel` support needed. Clearing the buffers when
-    /// `sketchDatum` is nil means the grid is only ever drawn while a
-    /// sketch is actually active.
     func update(constructionPlanes: [(outline: [SIMD3<Float>], selected: Bool)]) {
         let signature: [Float] = constructionPlanes.flatMap { plane -> [Float] in
             plane.outline.flatMap { [$0.x, $0.y, $0.z] } + [plane.selected ? 1 : 0]
@@ -762,103 +818,107 @@ final class Renderer: NSObject, MTKViewDelegate {
         gizmoIndexCount = indices.count
     }
 
-    func update(sketchDatum: Datum?) {
-        guard let datum = sketchDatum else {
-            datumVertexBuffer = nil
-            datumIndexBuffer = nil
-            datumIndexCount = 0
-            return
-        }
+    // MARK: - Grid (ROADMAP.md U13)
 
-        let extent = 200.0 // mm
-        let spacing = 10.0 // mm
-
-        var verts = [EdgeVertex]()
-        var indices = [UInt32]()
-
-        func worldFloat(_ local: Point2) -> SIMD3<Float> {
-            let world = datum.worldPoint(from: local)
-            return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
-        }
-
-        // `kind` reuses `EdgeVertex.edgeId` (meaningless here as a "which
-        // entity" index, since these lines aren't pickable) to tell
-        // `fragment_edge` grid lines from axes: 0 = grid, 1 = X axis, 2 = Y
-        // axis.
-        func addLine(_ a: Point2, _ b: Point2, kind: UInt32) {
-            let wa = worldFloat(a)
-            let wb = worldFloat(b)
-            let base = UInt32(verts.count)
-            verts.append(EdgeVertex(ownPosition: wa, otherPosition: wb, side: -1, edgeId: kind))
-            verts.append(EdgeVertex(ownPosition: wa, otherPosition: wb, side: 1, edgeId: kind))
-            verts.append(EdgeVertex(ownPosition: wb, otherPosition: wa, side: 1, edgeId: kind))
-            verts.append(EdgeVertex(ownPosition: wb, otherPosition: wa, side: -1, edgeId: kind))
-            indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
-        }
-
-        var offset = spacing
-        while offset <= extent {
-            addLine(Point2(x: -extent, y: offset), Point2(x: extent, y: offset), kind: 0)
-            addLine(Point2(x: -extent, y: -offset), Point2(x: extent, y: -offset), kind: 0)
-            addLine(Point2(x: offset, y: -extent), Point2(x: offset, y: extent), kind: 0)
-            addLine(Point2(x: -offset, y: -extent), Point2(x: -offset, y: extent), kind: 0)
-            offset += spacing
-        }
-        addLine(Point2(x: -extent, y: 0), Point2(x: extent, y: 0), kind: 1) // X axis
-        addLine(Point2(x: 0, y: -extent), Point2(x: 0, y: extent), kind: 2) // Y axis
-
-        datumVertexBuffer = device.makeBuffer(
-            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
-        datumIndexBuffer = device.makeBuffer(
-            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
-        datumIndexCount = indices.count
+    /// Matches Shaders.metal's `GridParams`: every field a float4, so Swift
+    /// and Metal lay it out the same.
+    struct GridParams {
+        var origin: SIMD4<Float>
+        var u: SIMD4<Float>
+        var v: SIMD4<Float>
+        /// The colour of the line along `u` (where v = 0) and along `v`;
+        /// alpha 0 draws no axis line there.
+        var uColor: SIMD4<Float>
+        var vColor: SIMD4<Float>
+        /// minor step, major step, quad half-size, fade radius (mm).
+        var steps: SIMD4<Float>
+        /// strength, head-on only (1/0), quad centre in (u, v).
+        var misc: SIMD4<Float>
     }
 
-    /// Faint grids on the three world planes plus the X (red), Y (green) and
-    /// Z (blue) axes. `EdgeVertex.edgeId` is the colour tag: 0 = grid,
-    /// 1/2/3 = X/Y/Z axis (see `fragment_edge`, kind 6).
-    private func buildReferencePlanes() {
-        let extent: Float = 100 // mm
-        let spacing: Float = 20 // mm
-        var verts = [EdgeVertex]()
-        var indices = [UInt32]()
+    /// The grid's spacing for this camera: minor lines the same round step
+    /// drags snap to (`GlyphSnap.step`, at least ~18 pt apart where the
+    /// camera looks), majors ten times that.
+    static func gridSteps(camera: Camera, viewHeightPoints: CGFloat) -> (minor: Double, major: Double) {
+        let pointsPerMM = Double(viewHeightPoints) / Double(2 * camera.distance * tan(Camera.fovY / 2))
+        let minor = GlyphSnap.step(pointsPerMM: pointsPerMM)
+        return (minor, minor * 10)
+    }
 
-        func addLine(_ a: SIMD3<Float>, _ b: SIMD3<Float>, kind: UInt32) {
-            let base = UInt32(verts.count)
-            verts.append(EdgeVertex(ownPosition: a, otherPosition: b, side: -1, edgeId: kind))
-            verts.append(EdgeVertex(ownPosition: a, otherPosition: b, side: 1, edgeId: kind))
-            verts.append(EdgeVertex(ownPosition: b, otherPosition: a, side: 1, edgeId: kind))
-            verts.append(EdgeVertex(ownPosition: b, otherPosition: a, side: -1, edgeId: kind))
-            indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+    /// An axis colour for a direction: red, green or blue when it lies along
+    /// world X, Y or Z, so a sketch's axes match the world's (U13: a Front
+    /// sketch's "Y" was green while the same line is world Z, blue); grey
+    /// for one that doesn't.
+    private static func axisColor(_ d: SIMD3<Float>) -> SIMD4<Float> {
+        let colors: [SIMD3<Float>] = [SIMD3(0.85, 0.3, 0.3), SIMD3(0.3, 0.75, 0.4), SIMD3(0.35, 0.5, 0.95)]
+        for axis in 0..<3 where abs(d[axis]) > 0.9999 { return SIMD4(colors[axis], 1) }
+        return SIMD4(0.6, 0.62, 0.68, 1)
+    }
+
+    private func drawGrid(_ encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms, viewHeightPoints: CGFloat) {
+        let steps = Self.gridSteps(camera: camera, viewHeightPoints: viewHeightPoints)
+        if steps.minor != lastGridStep {
+            lastGridStep = steps.minor
+            let step = steps.minor
+            DispatchQueue.main.async { [weak self] in self?.onGridStepChanged?(step) }
+        }
+        // Big enough to reach the horizon from a normal orbit, fading out
+        // well before its edge.
+        let reach = max(camera.distance * 4, Float(steps.major) * 2)
+        let target = camera.target
+
+        func params(origin: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>, uColor: SIMD4<Float>, vColor: SIMD4<Float>,
+                    headOnOnly: Bool) -> GridParams {
+            let local = SIMD2<Float>(simd_dot(target - origin, u), simd_dot(target - origin, v))
+            return GridParams(origin: SIMD4(origin, 1), u: SIMD4(u, 0), v: SIMD4(v, 0), uColor: uColor, vColor: vColor,
+                              steps: SIMD4(Float(steps.minor), Float(steps.major), reach, reach * 0.8),
+                              misc: SIMD4(1, headOnOnly ? 1 : 0, local.x, local.y))
         }
 
-        // Each plane is a square grid through the origin, spanned by two of
-        // the world axes. The axis lines themselves are drawn once below.
-        let planes: [(SIMD3<Float>, SIMD3<Float>)] = [
-            (SIMD3(1, 0, 0), SIMD3(0, 1, 0)), // XY
-            (SIMD3(1, 0, 0), SIMD3(0, 0, 1)), // XZ
-            (SIMD3(0, 1, 0), SIMD3(0, 0, 1)), // YZ
-        ]
-        for (u, v) in planes {
-            var offset = spacing
-            while offset <= extent {
-                for sign: Float in [-1, 1] {
-                    addLine(v * (sign * offset) - u * extent, v * (sign * offset) + u * extent, kind: 0)
-                    addLine(u * (sign * offset) - v * extent, u * (sign * offset) + v * extent, kind: 0)
-                }
-                offset += spacing
-            }
+        var grids: [GridParams] = []
+        if let datum = sketchDatum {
+            func f(_ v: Vector3) -> SIMD3<Float> { SIMD3<Float>(Float(v.x), Float(v.y), Float(v.z)) }
+            let o = datum.origin, x = f(datum.xAxis), y = f(datum.yAxis)
+            grids.append(params(origin: SIMD3<Float>(Float(o.x), Float(o.y), Float(o.z)), u: x, v: y,
+                                uColor: Self.axisColor(x), vColor: Self.axisColor(y), headOnOnly: false))
+        } else {
+            let red = Self.axisColor(SIMD3(1, 0, 0)), green = Self.axisColor(SIMD3(0, 1, 0)), blue = Self.axisColor(SIMD3(0, 0, 1))
+            grids.append(params(origin: .zero, u: SIMD3(1, 0, 0), v: SIMD3(0, 1, 0), uColor: red, vColor: green, headOnOnly: false))
+            grids.append(params(origin: .zero, u: SIMD3(1, 0, 0), v: SIMD3(0, 0, 1), uColor: red, vColor: blue, headOnOnly: true))
+            grids.append(params(origin: .zero, u: SIMD3(0, 1, 0), v: SIMD3(0, 0, 1), uColor: green, vColor: blue, headOnOnly: true))
         }
-        let axisExtent = extent * 1.2
-        addLine(SIMD3(-axisExtent, 0, 0), SIMD3(axisExtent, 0, 0), kind: 1)
-        addLine(SIMD3(0, -axisExtent, 0), SIMD3(0, axisExtent, 0), kind: 2)
-        addLine(SIMD3(0, 0, -axisExtent), SIMD3(0, 0, axisExtent), kind: 3)
 
-        referenceVertexBuffer = device.makeBuffer(
-            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
-        referenceIndexBuffer = device.makeBuffer(
-            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
-        referenceIndexCount = indices.count
+        encoder.setRenderPipelineState(gridPipelineState)
+        encoder.setDepthStencilState(gridDepthState)
+        encoder.setCullMode(.none)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        for var grid in grids {
+            encoder.setVertexBytes(&grid, length: MemoryLayout<GridParams>.stride, index: 3)
+            encoder.setFragmentBytes(&grid, length: MemoryLayout<GridParams>.stride, index: 3)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        }
+        encoder.setDepthStencilState(depthState)
+
+        // The world Z axis, standing up from the ground grid's origin.
+        guard sketchDatum == nil else { return }
+        let length = reach * 0.25
+        if zAxisVertexBuffer == nil || abs(length - zAxisLength) / max(zAxisLength, 1) > 0.25 {
+            zAxisLength = length
+            let (verts, indices) = Self.wideLines([[SIMD3(0, 0, 0), SIMD3(0, 0, length)]], id: 3)
+            zAxisVertexBuffer = device.makeBuffer(bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+            zAxisIndexBuffer = device.makeBuffer(bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+            zAxisIndexCount = indices.count
+        }
+        if let zAxisVertexBuffer, let zAxisIndexBuffer {
+            uniforms.lineKind = 6
+            encoder.setRenderPipelineState(overlayPipelineState)
+            encoder.setVertexBuffer(zAxisVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(type: .triangle, indexCount: zAxisIndexCount, indexType: .uint32,
+                                          indexBuffer: zAxisIndexBuffer, indexBufferOffset: 0)
+        }
     }
 
     /// Current projection matrix, for the App layer's raw-touch-to-sketch-
@@ -1070,30 +1130,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 indexBuffer: edgeIndexBuffer, indexBufferOffset: 0)
         }
 
-        if referenceVertexBuffer == nil { buildReferencePlanes() }
-        if let referenceVertexBuffer, let referenceIndexBuffer, referenceIndexCount > 0 {
-            uniforms.lineKind = 6
-            encoder.setRenderPipelineState(overlayPipelineState)
-            encoder.setCullMode(.none)
-            encoder.setVertexBuffer(referenceVertexBuffer, offset: 0, index: 0)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.drawIndexedPrimitives(
-                type: .triangle, indexCount: referenceIndexCount, indexType: .uint32,
-                indexBuffer: referenceIndexBuffer, indexBufferOffset: 0)
-        }
-
-        if let datumVertexBuffer, let datumIndexBuffer, datumIndexCount > 0 {
-            uniforms.lineKind = 2
-            encoder.setRenderPipelineState(overlayPipelineState)
-            encoder.setCullMode(.none)
-            encoder.setVertexBuffer(datumVertexBuffer, offset: 0, index: 0)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.drawIndexedPrimitives(
-                type: .triangle, indexCount: datumIndexCount, indexType: .uint32,
-                indexBuffer: datumIndexBuffer, indexBufferOffset: 0)
-        }
+        drawGrid(encoder, uniforms: &uniforms, viewHeightPoints: view.bounds.height)
 
         if let sketchVertexBuffer, let sketchIndexBuffer, sketchIndexCount > 0 {
             uniforms.lineKind = 1
@@ -1215,10 +1252,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             let viewSize = view.bounds.size
             let projected = sketchDimensionLabels.compactMap { label -> ProjectedLabel? in
                 project(label.worldPosition, viewSize: viewSize).map {
-                    ProjectedLabel(id: label.id, text: label.text, screenPosition: $0)
+                    ProjectedLabel(id: label.id, text: label.text, screenPosition: $0, emphasized: label.emphasized)
                 }
             }
-            onLabelsProjected?(projected)
+            // Only when they moved (U13), like the glyphs below: this was
+            // published every frame, re-rendering every label 60 times a
+            // second with the camera sitting still.
+            if projected != lastProjectedLabels {
+                lastProjectedLabels = projected
+                onLabelsProjected?(projected)
+            }
         }
 
         // Same per-frame projection for the drag glyphs, published only

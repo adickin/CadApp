@@ -162,6 +162,12 @@ struct SketchDimensionLabel {
     let id: SketchEntityID
     let text: String
     let worldPosition: SIMD3<Float>
+    /// A dimension the user set: it drives the geometry.
+    var driving = true
+    /// Driving, or on the selection: drawn at full strength. The rest -- a
+    /// line's or circle's current size, shown so it can be tapped -- are
+    /// faint (ROADMAP.md U13).
+    var emphasized = true
 }
 
 /// A constraint's glyph beside the geometry (ROADMAP.md Phase U4), world
@@ -213,9 +219,13 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(inputPresetSetting.rawValue, forKey: "inputPreset") }
     }
     @Published var pencilSeen = UserDefaults.standard.bool(forKey: "pencilSeen")
-    @Published var twistOrbits = UserDefaults.standard.bool(forKey: "twistOrbits") {
-        didSet { UserDefaults.standard.set(twistOrbits, forKey: "twistOrbits") }
-    }
+    /// A one-off message under the top bar that isn't an error -- the Pencil
+    /// taking over drawing (U13). Shown in a sketch too, unlike
+    /// `sketchErrorMessage`'s toast.
+    @Published var notice: String?
+    /// The Settings sheet (U13: input and panel options moved off the app
+    /// menu). `-openSettings` opens it at launch, for UI tests.
+    @Published var settingsOpen = ProcessInfo.processInfo.arguments.contains("-openSettings")
     var inputPreset: InputPreset { inputPresetSetting.resolved(pencilSeen: pencilSeen) }
     /// How often each tool has been used -- the registry's ranking input.
     var toolUsage: [ToolID: Int] = AppModel.storedToolUsage
@@ -227,8 +237,15 @@ final class AppModel: ObservableObject {
     }
     // Phase U11 -- see AppModel+Modify.swift.
 
-    @Published var mirrorPlane: MirrorPlane = .yz
-    @Published var mirrorKeepOriginal = true
+    @Published var mirrorPlane: MirrorPlane = .yz { didSet { if mirrorPlane != oldValue { refreshMirrorSession() } } }
+    @Published var mirrorKeepOriginal = true { didSet { if mirrorKeepOriginal != oldValue { refreshMirrorSession() } } }
+    /// The Mirror step this session made, kept in step with its settings (U13:
+    /// Mirror previews live, like Pattern).
+    var mirrorSessionNode: NodeID?
+    /// Combine (U13: Union / Subtract / Intersect as one tool): which boolean,
+    /// and the steps it made -- re-made in place when the choice changes.
+    @Published var combineOp: BooleanOp = .union { didSet { if combineOp != oldValue { refreshCombineSession() } } }
+    var combineSessionNodes: [NodeID] = []
     @Published var patternKind: PatternKind = .linear { didSet { if patternKind != oldValue { refreshPatternSession() } } }
     @Published var patternCount = 3 { didSet { if patternCount != oldValue { refreshPatternSession() } } }
     @Published var patternSpacing: Double = 20 { didSet { if patternSpacing != oldValue { refreshPatternSession() } } }
@@ -319,9 +336,19 @@ final class AppModel: ObservableObject {
     /// The push/pull step this Push/Pull session made, and on which body.
     var pushPullNode: NodeID?
     var pushPullSessionBody: NodeID?
-    /// The modal tool that started by itself for the selection (U3), if the
-    /// active tool is one -- see `autoStartDefaultTool`.
-    var autoStartedTool: ToolID?
+    /// The document as it was when the tool panel's subject opened -- a tool,
+    /// an extrusion's editor or a History step. The panel's ✕ goes back to it
+    /// (U13: one way to finish, one way to back out, for every tool).
+    var panelStartDoc: Document?
+    /// Taps add to the selection (and take away from it) instead of
+    /// replacing it (U13). Tools that collect several picks -- Shell's faces,
+    /// Fillet's edges, Measure's two ends -- always add.
+    @Published var multiSelect = false
+    /// The arc form the Arc tool arms (U13: Arc and Centre Arc are one tool).
+    @Published var arcForm: ToolMode = .arc
+    /// The grid's spacing for the camera as it is (U13), shown beside the
+    /// units -- the same step drags snap to.
+    @Published var gridStep: Double = 10
     // Phase U8 sessions -- see AppModel+Handles.swift and AppModel+Move.swift.
 
     /// The Box/Cylinder tool's live body: in `doc` but not in the undo history
@@ -363,8 +390,18 @@ final class AppModel: ObservableObject {
     /// The Plane tool's offset from the face or plane it starts from.
     @Published var newPlaneOffset: Double = 10
 
-    @Published var mesh: Mesh?
-    @Published var edges: EdgePolylines?
+    @Published var mesh: Mesh? { didSet { meshRevision &+= 1 } }
+    /// Bumped whenever `mesh` is replaced -- what per-mesh caches key on.
+    private(set) var meshRevision = 0
+    /// `pushPullHandle`'s face outline, for one face of one mesh.
+    var faceOutlineCache: (meshRevision: Int, faceID: UInt32, outline: [SIMD3<Float>])?
+    /// Each drawn body's tessellation at a deflection, by the `Shape` object
+    /// it came from (U13). The evaluator hands back the same `Shape` for a
+    /// node that didn't change, so only changed bodies are re-meshed -- every
+    /// body used to be copied and re-tessellated on every evaluation, i.e.
+    /// every frame of a drag on any one of them.
+    private var tessellationCache: [ObjectIdentifier: (shape: Shape, deflection: Double, mesh: Mesh, edges: EdgePolylines)] = [:]
+    @Published var edges: EdgePolylines? { didSet { meshRevision &+= 1 } }
     @Published var canUndo = false
     @Published var canRedo = false
 
@@ -421,9 +458,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    @Published var filletChamferKind: FilletChamferKind = .fillet
+    @Published var filletChamferKind: FilletChamferKind = .fillet {
+        didSet { if filletChamferKind != oldValue { refreshFilletSession() } }
+    }
     @Published var filletChamferValue: Double = 3
-    @Published var edgeSelectionMode: EdgeSelectionMode = .all
+    /// Tapped edges are what Fillet rounds; with none, every edge (U13: no
+    /// separate "All edges / Tap to select" switch).
+    var edgeSelectionMode: EdgeSelectionMode { selection.edges.isEmpty ? .all : .tapToSelect }
     /// The selected edges' midpoints (see `handleTap`) -- become a
     /// `JunctionRef.selection(_:filter: .nearPoint(s)(...))` on
     /// `applyFilletOrChamfer()`, exactly the mechanism `EdgeFilter.nearPoint`'s
@@ -748,8 +789,10 @@ final class AppModel: ObservableObject {
     /// `updateAdaptiveTessellation`. Starts at Phase 1/2's fixed 0.1mm.
     private(set) var currentDeflection: Double = 0.1
     private var isRetessellating = false
+    private var pendingAutosave: DispatchWorkItem?
+    private var pendingAutosaveDocument: Document?
 
-    private static let autosaveURL = FileManager.default
+    private nonisolated static let autosaveURL = FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Autosave.icad")
 
@@ -813,6 +856,9 @@ final class AppModel: ObservableObject {
             if activeTool == .box || activeTool == .cylinder { interaction.send(.endTool) }
         }
         if let node = filletSessionNode, doc.nodes[node] == nil { filletSessionNode = nil }
+        // An undo mid-tool is the user stepping back themselves: the panel's
+        // ✕ then only undoes what came after it, never redoes what they undid.
+        if panelStartDoc != nil { panelStartDoc = doc }
         if let id = editingStepID, doc.nodes[id] == nil { editingStepID = nil }
         if let selectedExtrudeID, doc.nodes[selectedExtrudeID] == nil { selectExtrude(nil) }
         reconcileOpenSketchWithHistory()
@@ -865,7 +911,7 @@ final class AppModel: ObservableObject {
     func evaluateAndAutosave() {
         displayGeneration &+= 1
         // An uncommitted Box/Cylinder preview isn't part of the document yet.
-        Self.autosave(primitivePreviewNode == nil ? doc : history.current)
+        scheduleAutosave(primitivePreviewNode == nil ? doc : history.current)
 
         // Every visible body is drawn; a hidden one is still evaluated if a
         // visible one depends on it (the evaluator walks dependencies), but
@@ -948,8 +994,16 @@ final class AppModel: ObservableObject {
         guard !isRetessellating else { return }
         isRetessellating = true
         let generation = displayGeneration
+        // Bodies whose shape is unchanged since they were last meshed at this
+        // deflection reuse that mesh; only the rest go to the kernel.
+        let cached: [(mesh: Mesh, edges: EdgePolylines)?] = bodies.map { body in
+            guard let hit = tessellationCache[ObjectIdentifier(body.shape)], hit.shape === body.shape,
+                  hit.deflection == deflection else { return nil }
+            return (hit.mesh, hit.edges)
+        }
         Task.detached(priority: .userInitiated) {
-            let tessellated = bodies.compactMap { body -> (body: (nodeID: NodeID, shape: Shape), mesh: Mesh, edges: EdgePolylines)? in
+            let tessellated = zip(bodies, cached).compactMap { body, cached -> (body: (nodeID: NodeID, shape: Shape), mesh: Mesh, edges: EdgePolylines)? in
+                if let cached { return (body, cached.mesh, cached.edges) }
                 // Mesh a copy: meshing writes triangulation into the shape,
                 // and the main thread reads the original meanwhile (picks,
                 // face lookups) -- the race crashed in U7's test run.
@@ -976,6 +1030,11 @@ final class AppModel: ObservableObject {
                     }
                     return
                 }
+                // Only what's drawn now stays cached, so the cache can't grow
+                // with every shape a drag has passed through.
+                self.tessellationCache = Dictionary(tessellated.map {
+                    (ObjectIdentifier($0.body.shape), (shape: $0.body.shape, deflection: deflection, mesh: $0.mesh, edges: $0.edges))
+                }, uniquingKeysWith: { a, _ in a })
                 guard let mesh, let edges else { return }
                 self.mesh = mesh
                 self.edges = edges
@@ -1063,7 +1122,7 @@ final class AppModel: ObservableObject {
         }
         primitivePreviewNode = nil
         // End Box/Cylinder first: the new body is then selected with nothing
-        // running, and its default (Move) starts (U3).
+        // running, and the Smart menu offers what to do with it.
         interaction.send(.endTool)
         selection.set([.body(id)])
         reevaluate()
@@ -1719,13 +1778,15 @@ final class AppModel: ObservableObject {
     }
 
     private var toolHandles: [DragHandleGeometry] {
-        if let face = pushPullFace, activeTool == .pushPull { return pushPullHandle(face).map { [$0] } ?? [] }
         switch activeTool {
-        case .fillet?, .chamfer?: return filletToolHandle.map { [$0] } ?? []
+        case .pushPull?:
+            // One tool since U13: a flat face pushes/pulls, a curved one offsets.
+            if let face = pushPullFace { return pushPullHandle(face).map { [$0] } ?? [] }
+            return offsetFaceHandle.map { [$0] } ?? []
+        case .fillet?: return filletToolHandle.map { [$0] } ?? []
         case .box?, .cylinder?: return primitivePreviewHandles
         case .plane?: return planeOffsetHandle.map { [$0] } ?? []
         case .pattern?: return patternSpacingHandle.map { [$0] } ?? []
-        case .offsetFace?: return offsetFaceHandle.map { [$0] } ?? []
         default: break
         }
         if let e = extrudeHandleGeometry {
@@ -1780,8 +1841,16 @@ final class AppModel: ObservableObject {
            let range = bodyRanges.first(where: { $0.nodeID == body.head }), let mesh,
            let local = try? range.shape.planarFace(nearestTo: face.point, facing: face.normal).faceIndex {
             let id = UInt32(range.faces.lowerBound + local)
-            for v in 0..<mesh.vertexCount where mesh.faceIds[v] == id {
-                outline.append(SIMD3<Float>(mesh.vertices[v * 3], mesh.vertices[v * 3 + 1], mesh.vertices[v * 3 + 2]))
+            // U13: this ran a pass over every vertex of the whole model each
+            // time the handles were read -- several times per SwiftUI update
+            // and every frame of a drag. Kept until the mesh or the face changes.
+            if let cached = faceOutlineCache, cached.meshRevision == meshRevision, cached.faceID == id {
+                outline = cached.outline
+            } else {
+                for v in 0..<mesh.vertexCount where mesh.faceIds[v] == id {
+                    outline.append(SIMD3<Float>(mesh.vertices[v * 3], mesh.vertices[v * 3 + 1], mesh.vertices[v * 3 + 2]))
+                }
+                faceOutlineCache = (meshRevision, id, outline)
             }
         }
         return DragHandleGeometry(kind: .pushPull, anchor: f(face.point),
@@ -2009,6 +2078,7 @@ final class AppModel: ObservableObject {
     }
 
     func selectExtrude(_ id: NodeID?) {
+        if let id, id != selectedExtrudeID { notePanelOpened() }
         selectedExtrudeID = id
         if let step = selectedExtrude, case .extrude(_, _, let distance, _) = step.operation {
             extrudeEditDistance = distance
@@ -2837,8 +2907,10 @@ final class AppModel: ObservableObject {
         case .line: selectTool(.line)
         case .rectangle: selectTool(.rectangle)
         case .circle: selectTool(.circle)
-        case .arc: selectTool(.arc)
-        case .arcCenter: selectTool(.arcCenter)
+        case .arc:
+            // One Arc tool (U13): it arms the form last chosen, and either
+            // form armed counts as it being on.
+            selectTool(toolMode == .arc || toolMode == .arcCenter ? toolMode : arcForm)
         case .polygon: selectTool(.polygon)
         case .point: selectTool(.point)
         case .trim: selectTool(.trim)
@@ -3407,10 +3479,23 @@ final class AppModel: ObservableObject {
 
         var labels: [SketchDimensionLabel] = []
         var lines: [[SIMD3<Float>]] = []
-        func add(_ id: SketchEntityID, _ text: String, _ annotation: DimensionLayout.Annotation?) {
+        // U13: a line's or circle's size is shown strong only when it's a
+        // dimension the user set, or it's selected; otherwise faint.
+        let selectedEntities = Set(selection.entities)
+        func add(_ id: SketchEntityID, _ text: String, _ annotation: DimensionLayout.Annotation?, driving: Bool = true) {
             guard let annotation else { return }
-            labels.append(SketchDimensionLabel(id: id, text: text, worldPosition: world(annotation.label)))
+            labels.append(SketchDimensionLabel(id: id, text: text, worldPosition: world(annotation.label), driving: driving,
+                                               emphasized: driving || selectedEntities.contains(id)))
             lines += annotation.polylines.map { $0.map(world) }
+        }
+        func drivesLength(_ p1: SketchPointID, _ p2: SketchPointID) -> Bool {
+            sketch.constraints.values.contains {
+                if case .distance(.point(let x), .point(let y), _) = $0 { return Set([x, y]) == Set([p1, p2]) }
+                return false
+            }
+        }
+        func drivesRadius(_ id: SketchEntityID) -> Bool {
+            sketch.constraints.values.contains { if case .radius(id, _) = $0 { return true } else { return false } }
         }
 
         for (id, entity) in sketch.entities where !suppressing.contains(id) {
@@ -3418,22 +3503,21 @@ final class AppModel: ObservableObject {
             case .line(let p1, let p2):
                 guard let a = solved.points[p1], let b = solved.points[p2] else { continue }
                 // Construction lines (U9) show a length only once it drives them.
-                if sketch.construction.contains(id), !sketch.constraints.values.contains(where: {
-                    if case .distance(.point(let x), .point(let y), _) = $0 { return Set([x, y]) == Set([p1, p2]) }
-                    return false
-                }) { continue }
+                let driving = drivesLength(p1, p2)
+                if sketch.construction.contains(id), !driving { continue }
                 let placement = dimensionPlacements[id] ?? .inline
                 let text = String(format: "%.1f", a.distance(to: b))
                 add(id, text, DimensionLayout.linear(
                     a: a, b: b, offset: placement.perpendicular, alongFraction: placement.alongFraction,
                     labelWidthPoints: DimensionLayout.labelWidthPoints(for: text), unitsPerPoint: scale,
-                    awayFrom: centroid))
+                    awayFrom: centroid), driving: driving)
             case .circle(let center, _), .arc(let center, _, _, _):
                 guard let c = solved.points[center], let r = solved.radii[id] else { continue }
                 let text = String(format: "R%.1f", r)
                 add(id, text, DimensionLayout.radial(
                     center: c, radius: r,
-                    labelWidthPoints: DimensionLayout.labelWidthPoints(for: text), unitsPerPoint: scale))
+                    labelWidthPoints: DimensionLayout.labelWidthPoints(for: text), unitsPerPoint: scale),
+                    driving: drivesRadius(id))
             }
         }
         for dim in Self.pointDimensions(in: sketch) {
@@ -3621,7 +3705,39 @@ final class AppModel: ObservableObject {
         var description: String { "no valid shape to export yet" }
     }
 
-    private static func autosave(_ document: Document) {
+    /// Autosave, debounced and off the main thread (U13). It used to encode
+    /// the whole document as pretty-printed JSON and write it to disk on the
+    /// main thread on *every* evaluation -- every frame of every drag.
+    /// Now the latest document is written once things go quiet for a moment,
+    /// and at once when the app leaves the foreground (`flushAutosave`).
+    private static let autosaveQueue = DispatchQueue(label: "CadApp.autosave", qos: .utility)
+    private static let autosaveDelay: TimeInterval = 0.5
+
+    private func scheduleAutosave(_ document: Document) {
+        pendingAutosave?.cancel()
+        let work = Self.autosaveWork(document)
+        pendingAutosave = work
+        Self.autosaveQueue.asyncAfter(deadline: .now() + Self.autosaveDelay, execute: work)
+        pendingAutosaveDocument = document
+    }
+
+    /// Writes any autosave still waiting, before returning.
+    func flushAutosave() {
+        guard let work = pendingAutosave, let document = pendingAutosaveDocument else { return }
+        work.cancel()
+        pendingAutosave = nil
+        pendingAutosaveDocument = nil
+        Self.autosaveQueue.sync { Self.writeAutosave(document) }
+    }
+
+    /// Made outside the main actor: a closure formed in a `@MainActor`
+    /// method is main-actor isolated, and Swift traps when it then runs on
+    /// the autosave queue (it did -- every launch, in the first UI test run).
+    private nonisolated static func autosaveWork(_ document: Document) -> DispatchWorkItem {
+        DispatchWorkItem { writeAutosave(document) }
+    }
+
+    private nonisolated static func writeAutosave(_ document: Document) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted] // SS3.5
         guard let data = try? encoder.encode(document) else { return }

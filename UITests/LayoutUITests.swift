@@ -11,7 +11,7 @@ final class LayoutUITests: XCTestCase {
         let screen = app.windows.firstMatch.frame
         let chrome = ["chrome.topLeading", "chrome.topTrailing", "chrome.rail", "chrome.viewControls", "chrome.viewOptions"]
             .map { app.descendants(matching: .any)[$0].firstMatch.frame }
-        let badge = app.staticTexts["Units: millimetres"].frame
+        let badge = app.staticTexts["gridStep"].frame
         let covered = (chrome + [badge]).reduce(0) { $0 + $1.width * $1.height }
         let share = 1 - covered / (screen.width * screen.height)
         print("CANVAS-SHARE \(screen.size): \(String(format: "%.1f", share * 100))% (chrome \(chrome))")
@@ -48,7 +48,7 @@ final class LayoutUITests: XCTestCase {
     func testConstructionPlane() throws {
         let app = XCUIApplication.launchFresh()
         app.useTool("plane", in: "create")
-        app.buttons["Add Plane"].tap(); sleep(2)
+        app.done()
         app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["plane.Plane 1"].exists)
         // The new plane is selected; Sketch starts on it directly.
@@ -57,16 +57,39 @@ final class LayoutUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Finish Sketch"].exists)
     }
 
-    /// Fillet's edge mode segment takes a tap (Phase 6k), inside the panel.
+    /// A segment inside the panel takes a tap (Phase 6k): Fillet's
+    /// Fillet / Chamfer choice (U13: Chamfer is no longer a tool of its own).
     @MainActor
-    func testEdgeModeSegmentTakesATap() throws {
+    func testFilletChamferSegmentTakesATap() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         app.useTool("fillet", in: "modify")
-        XCTAssertFalse(app.staticTexts["Tap an edge in the viewport"].exists)
-        app.buttons["Tap to select"].tap(); sleep(1)
-        XCTAssertTrue(app.staticTexts["Tap an edge in the viewport"].exists, "segment did not take the tap")
-        app.buttons["All edges"].tap(); sleep(1)
-        XCTAssertFalse(app.staticTexts["Tap an edge in the viewport"].exists)
+        XCTAssertTrue(app.buttons["field.Radius"].exists)
+        let panel = app.descendants(matching: .any)["toolPanel"] // the Smart menu has a "Fillet" too
+        panel.buttons["Chamfer"].tap(); sleep(1)
+        XCTAssertTrue(app.buttons["field.Distance"].exists, "segment did not take the tap")
+        panel.buttons["Fillet"].tap(); sleep(1)
+        XCTAssertTrue(app.buttons["field.Radius"].exists)
+    }
+
+    /// U13: the rail is Sketch, Create and Measure -- no Modify / Arrange
+    /// flyouts -- and in a sketch it's the sketch tools, one tap each.
+    @MainActor
+    func testRailIsSlimAndSketchToolsAreOneTap() throws {
+        let app = XCUIApplication.launchFresh()
+        XCTAssertTrue(app.buttons["rail.sketch"].exists)
+        XCTAssertTrue(app.buttons["rail.create"].exists)
+        XCTAssertTrue(app.buttons["rail.measure"].exists)
+        XCTAssertFalse(app.buttons["rail.modify"].exists)
+        XCTAssertFalse(app.buttons["rail.arrange"].exists)
+        app.useTool("sketch", in: "sketch")
+        app.buttons["Top (XY)"].tap(); sleep(1)
+        for id in ["tool.select", "tool.line", "tool.circle", "tool.arc", "tool.trim"] {
+            XCTAssertTrue(app.buttons[id].exists, id)
+        }
+        XCTAssertFalse(app.buttons["tool.arcCenter"].exists, "one Arc tool")
+        app.buttons["tool.arc"].tap(); sleep(1)
+        app.buttons["Centre"].tap(); sleep(1)
+        XCTAssertTrue(app.staticTexts["Drag centre to start, then touch where it ends."].exists, "the arc's centre form")
     }
 }

@@ -49,10 +49,14 @@ struct MetalView: UIViewRepresentable {
     var activeDimensionLinePositions: [SketchEntityID: DimensionLineSegment]
     var toolMode: ToolMode
     var sketchDatum: Datum?
-    /// ROADMAP.md Phase U1: input preset and the twist-orbits setting --
-    /// `IntentMapper`'s inputs besides the gesture itself.
+    /// ROADMAP.md Phase U1: the input preset -- `IntentMapper`'s input
+    /// besides the gesture itself (the twist setting went in U13).
     var inputPreset: InputPreset
-    var twistOrbits: Bool
+    /// Bumped whenever the model's mesh or edges change: the renderer
+    /// rebuilds their buffers only then (U13).
+    var geometryRevision: Int
+    /// The grid's spacing changed with the zoom (U13).
+    var onGridStepChanged: ((Double) -> Void)?
     /// What's selected on the model, for the renderer's highlight.
     var selectionHighlight: SelectionHighlight
     /// A tap or double-tap on the canvas, with the intent it maps to.
@@ -241,7 +245,8 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.onBoxSelect = onBoxSelect
         context.coordinator.onPencilSeen = onPencilSeen
         context.coordinator.inputPreset = inputPreset
-        context.coordinator.twistOrbits = twistOrbits
+        context.coordinator.renderer?.onGridStepChanged = onGridStepChanged
+        context.coordinator.renderer?.sketchDatum = sketchDatum
         context.coordinator.renderer?.selectionHighlight = selectionHighlight
         context.coordinator.renderer?.update(constructionPlanes: constructionPlanes)
         context.coordinator.renderer?.selectionAnchor = selectionAnchor
@@ -300,7 +305,9 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.boxPressRecognizer?.isEnabled =
             IntentMapper.intent(for: .longPressDrag(.finger), context: intentContext, preset: inputPreset) == .boxSelect
 
-        // Always push an update, even when `mesh`/`edges` is nil -- ROADMAP.md
+        // Gated on `geometryRevision` (U13) -- this used to rebuild the whole
+        // model's buffers on every SwiftUI update. Still called with nil
+        // mesh/edges (a revision bump that empties them) -- ROADMAP.md
         // Phase 5 bug: `Renderer.update(mesh:)`/`update(edges:)` already
         // clear their GPU buffers on an *empty* Mesh/EdgePolylines, but this
         // used to skip calling them at all when AppModel published `nil`
@@ -309,13 +316,11 @@ struct MetalView: UIViewRepresentable {
         // shape exists," never "evaluation failed" (SS8.1 failures keep the
         // last-good mesh/edges *values* in AppModel, not nil), so there's no
         // "don't clear a good shape" case being lost by always updating.
-        context.coordinator.renderer?.update(mesh: mesh ?? .empty)
-        context.coordinator.renderer?.update(edges: edges ?? .empty)
+        context.coordinator.renderer?.update(mesh: mesh ?? .empty, edges: edges ?? .empty, revision: geometryRevision)
         context.coordinator.renderer?.update(sketchPolylines: sketchPolylines)
         context.coordinator.renderer?.update(sketchDimensionLines: sketchDimensionLines)
         context.coordinator.renderer?.update(sketchSnapHighlight: sketchSnapHighlight ?? [])
         context.coordinator.renderer?.update(sketchSelection: sketchSelectionOutlines)
-        context.coordinator.renderer?.update(sketchDatum: sketchDatum)
         uiView.setNeedsDisplay(uiView.bounds)
     }
 
@@ -337,7 +342,6 @@ struct MetalView: UIViewRepresentable {
         var onTap: ((CanvasTap) -> Void)?
         var onPencilSeen: (() -> Void)?
         var inputPreset: InputPreset = .fingerOnly
-        var twistOrbits = false
         /// Pointer kind of the touch a tap recognizer last accepted.
         private var lastTapPointer: PointerKind = .finger
         /// When the last double-tap fired. Its second single tap can arrive
@@ -359,7 +363,7 @@ struct MetalView: UIViewRepresentable {
 
         func intentContext(overHandle: Bool) -> IntentContext {
             IntentContext(drawToolArmed: sketchDatum != nil && toolMode != .none,
-                          overHandle: overHandle, twistOrbits: twistOrbits)
+                          overHandle: overHandle)
         }
 
         static func pointer(of touch: UITouch) -> PointerKind {

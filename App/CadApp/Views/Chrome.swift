@@ -30,30 +30,19 @@ enum PanelStyle: String, CaseIterable, Identifiable {
 
 // MARK: - Top bar
 
-/// Left cluster: the app menu. Clear, input preset, panel style live here.
+/// Left cluster: the app menu -- Clear, Settings, Keyboard Shortcuts. U13:
+/// the input preset, twist and panel style choices moved to Settings; they
+/// were experiments' switches, not something to reach for mid-model.
 struct TopBarLeading: View {
     @ObservedObject var model: AppModel
-    @Binding var panelStyle: PanelStyle
     let onClear: () -> Void
 
     var body: some View {
         Menu {
             Button("Clear All…", role: .destructive, action: onClear)
                 .disabled(model.bodies.isEmpty && model.finishedSketches.isEmpty && !model.activeSketchIsPresent)
+            Button("Settings…") { model.settingsOpen = true }
             Button("Keyboard Shortcuts…") { model.hotkeyEditorOpen = true }
-            // Plain buttons with a checkmark rather than Pickers: a Picker
-            // nested in a Menu didn't reliably dismiss it under XCUITest.
-            Section("Input") {
-                choice("Automatic", model.inputPresetSetting == .automatic) { model.inputPresetSetting = .automatic }
-                choice("Touch + Pen", model.inputPresetSetting == .touchAndPen) { model.inputPresetSetting = .touchAndPen }
-                choice("Finger only", model.inputPresetSetting == .fingerOnly) { model.inputPresetSetting = .fingerOnly }
-                choice("Two-finger twist orbits", model.twistOrbits) { model.twistOrbits.toggle() }
-            }
-            Section("Tool panel") {
-                ForEach(PanelStyle.allCases) { style in
-                    choice(style.title, panelStyle == style) { panelStyle = style }
-                }
-            }
         } label: {
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 17, weight: .medium))
@@ -66,10 +55,46 @@ struct TopBarLeading: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chrome.topLeading")
     }
+}
 
-    private func choice(_ title: String, _ on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if on { Label(title, systemImage: "checkmark") } else { Text(title) }
+/// Settings (U13): how pen and fingers divide the work, and where the tool
+/// panel goes. `-openSettings` opens it at launch, for UI tests (a SwiftUI
+/// `Menu` keeps XCUITest from ever seeing the app idle).
+struct SettingsView: View {
+    @ObservedObject var model: AppModel
+    @Binding var panelStyle: PanelStyle
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Input", selection: $model.inputPresetSetting) {
+                        Text("Automatic").tag(InputPresetSetting.automatic)
+                        Text("Pencil draws, fingers navigate").tag(InputPresetSetting.touchAndPen)
+                        Text("Fingers draw").tag(InputPresetSetting.fingerOnly)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } header: {
+                    Text("Input")
+                } footer: {
+                    Text(model.inputPresetSetting == .automatic
+                         ? (model.pencilSeen ? "An Apple Pencil has been used here, so it draws and fingers navigate."
+                                             : "Fingers draw until an Apple Pencil is used, then the Pencil draws.")
+                         : "Two fingers twist to orbit, whichever you pick.")
+                }
+                Section("Tool panel") {
+                    Picker("Tool panel", selection: $panelStyle) {
+                        ForEach(PanelStyle.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }
@@ -104,8 +129,8 @@ struct TopBarTrailing: View {
     }
 }
 
-/// Centre: the units badge, or the open sketch's Finish/Cancel (doc SS5: no
-/// separate "close sketch" step buried in a panel).
+/// Centre: the units and grid step, or the open sketch's Cancel / Finish
+/// (doc SS5: no separate "close sketch" step buried in a panel).
 struct TopBarCenter: View {
     @ObservedObject var model: AppModel
     let onCancelSketch: () -> Void
@@ -117,6 +142,11 @@ struct TopBarCenter: View {
                     Image(systemName: "xmark").frame(width: 36, height: 32).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Cancel Sketch")
+                // What draws (U13): the switch to the Pencil used to be silent.
+                Image(systemName: model.inputPreset == .touchAndPen ? "applepencil" : "hand.point.up")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(model.inputPreset == .touchAndPen ? "Pencil draws" : "Fingers draw")
                 Text(model.isEditingExistingSketch ? "Editing Sketch" : "Sketch")
                     .font(.caption.weight(.semibold))
                 Button { model.finishSketch() } label: {
@@ -131,22 +161,31 @@ struct TopBarCenter: View {
             .padding(.horizontal, 4)
             .chromeCapsule()
         } else {
-            Text("mm")
+            // The grid's step beside the units (U13), so the grid reads as a scale.
+            Text("mm · grid \(Self.format(model.gridStep))")
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(.secondary.opacity(0.3)))
                 .allowsHitTesting(false)
-                .accessibilityLabel("Units: millimetres")
+                .accessibilityLabel("Units: millimetres, grid \(Self.format(model.gridStep)) millimetres")
+                .accessibilityIdentifier("gridStep")
         }
+    }
+
+    static func format(_ step: Double) -> String {
+        step < 1 ? String(format: "%.1f", step) : String(format: "%.0f", step)
     }
 }
 
 // MARK: - Rail
 
-/// The slim icon rail: four groups, each opening a flyout (doc SS3/SS6).
-/// Listing comes from `ToolRegistry`, so the rail and (U3) the Smart menu
-/// reach the same tools.
+/// The slim icon rail (doc SS3). U13: only what starts from nothing --
+/// Sketch, the Create flyout (Box, Cylinder, Plane) and Measure. The Modify
+/// and Arrange tools all act on a selection, so the Smart menu offers them
+/// (and search and hotkeys reach them); two flyouts of mostly greyed-out
+/// tools one tap deep were a second, worse route to the same place. In a
+/// sketch the rail is a flat strip of the sketch tools, no flyout.
 struct ToolRail: View {
     @ObservedObject var model: AppModel
     @Binding var openGroup: RailGroup?
@@ -154,90 +193,109 @@ struct ToolRail: View {
     static let width: CGFloat = 48
 
     var body: some View {
-        VStack(spacing: 4) {
-            ForEach(RailGroup.allCases, id: \.self) { group in
-                let enabled = !RailFlyout.tools(for: group, model: model).isEmpty
-                Button {
-                    openGroup = openGroup == group ? nil : group
-                } label: {
-                    Image(systemName: Self.icon(group, model: model))
-                        .font(.system(size: 19, weight: .medium))
-                        .frame(width: 40, height: 40)
-                        .foregroundStyle(openGroup == group ? Color.white : Color.primary)
-                        .background(openGroup == group ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 9))
-                        .contentShape(Rectangle())
+        Group {
+            if model.activeSketchIsPresent {
+                sketchStrip
+            } else {
+                VStack(spacing: 4) {
+                    button(icon: "pencil.and.outline", title: "Sketch", id: "rail.sketch",
+                           active: model.isChoosingSurface) {
+                        openGroup = nil
+                        model.invoke(.sketch)
+                    }
+                    button(icon: "plus.square", title: "Create", id: "rail.create", active: openGroup == .create) {
+                        openGroup = openGroup == .create ? nil : .create
+                    }
+                    button(icon: "ruler", title: "Measure", id: "rail.measure", active: model.measureToolActive) {
+                        openGroup = nil
+                        model.invoke(.measure)
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(!enabled)
-                .opacity(enabled ? 1 : 0.3)
-                .accessibilityLabel(Self.title(group))
-                .accessibilityIdentifier("rail.\(group.rawValue)")
+                .padding(4)
             }
         }
-        .padding(4)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.25)))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chrome.rail")
     }
 
-    static func title(_ group: RailGroup) -> String {
-        switch group {
-        case .sketch: return "Sketch"
-        case .create: return "Create"
-        case .modify: return "Modify"
-        case .arrange: return "Arrange"
+    /// Select and every sketch tool, one tap each; scrolls on a short screen.
+    private var sketchStrip: some View {
+        let tools = ToolRegistry.tools(in: .sketch, context: .sketch).filter { AppModel.implementedTools.contains($0.id) }
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 4) {
+                button(icon: "cursorarrow", title: "Select", id: "tool.select", active: model.toolMode == .none) {
+                    model.selectTool(.none)
+                }
+                ForEach(tools) { tool in
+                    button(icon: tool.icon, title: tool.title, id: "tool.\(tool.id.rawValue)",
+                           active: Self.isArmed(tool.id, model: model), enabled: model.canInvoke(tool.id)) {
+                        model.invoke(tool.id)
+                    }
+                }
+            }
+            .padding(4)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
-    /// While sketching, the Sketch group shows the armed pen.
-    static func icon(_ group: RailGroup, model: AppModel) -> String {
-        switch group {
-        case .sketch:
-            if model.activeSketchIsPresent, let pen = model.interaction.drawTool {
-                return ToolRegistry.spec(pen.toolID).icon
-            }
-            return "pencil.and.outline"
-        case .create: return "plus.square"
-        case .modify: return "hammer"
-        case .arrange: return "arrow.up.and.down.and.arrow.left.and.right"
+    static func isArmed(_ id: ToolID, model: AppModel) -> Bool {
+        guard let pen = model.interaction.drawTool else { return false }
+        return pen.toolID == id
+    }
+
+    private func button(icon: String, title: String, id: String, active: Bool, enabled: Bool = true,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 40, height: 40)
+                .foregroundStyle(active ? Color.white : Color.primary)
+                .background(active ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.3)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id)
     }
 }
 
-/// One group's tools, next to the rail.
+/// The Create flyout, next to the rail.
 struct RailFlyout: View {
     @ObservedObject var model: AppModel
     let group: RailGroup
     let close: () -> Void
 
-    static func tools(for group: RailGroup, model: AppModel) -> [ToolSpec] {
-        ToolRegistry.tools(in: group, context: model.toolContext).filter { AppModel.implementedTools.contains($0.id) }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(ToolRail.title(group).uppercased())
+            Text(group == .create ? "CREATE" : "SKETCH")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8).padding(.top, 4)
-            let tools = Self.tools(for: group, model: model)
-            let showsSelect = group == .sketch && model.activeSketchIsPresent
-            // A long list (the sketch tools, U9) goes in two columns: one
-            // column ran off the bottom of a landscape phone.
-            let columns = tools.count + (showsSelect ? 1 : 0) > 7 ? 2 : 1
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(164), spacing: 2), count: columns), alignment: .leading, spacing: 2) {
-                if showsSelect {
-                    row(icon: "cursorarrow", title: "Select", id: "select", enabled: true, active: model.toolMode == .none) {
-                        model.selectTool(.none)
+            ForEach(ToolRegistry.tools(in: group, context: .model).filter { AppModel.implementedTools.contains($0.id) }) { tool in
+                let enabled = model.canInvoke(tool.id)
+                Button {
+                    model.invoke(tool.id)
+                    close()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: tool.icon).frame(width: 22)
+                        Text(tool.title).font(.callout)
+                        Spacer()
                     }
+                    .padding(.horizontal, 8).frame(width: 164, height: 38)
+                    .foregroundStyle(model.activeTool == tool.id ? Color.white : Color.primary)
+                    .background(model.activeTool == tool.id ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
                 }
-                ForEach(tools) { tool in
-                    row(icon: tool.icon, title: tool.title, id: tool.id.rawValue,
-                        enabled: model.canInvoke(tool.id), active: isActive(tool.id)) {
-                        model.invoke(tool.id)
-                    }
-                }
+                .buttonStyle(.plain)
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.35)
+                .accessibilityLabel(tool.title)
+                .accessibilityIdentifier("tool.\(tool.id.rawValue)")
             }
         }
         .padding(6)
@@ -245,37 +303,6 @@ struct RailFlyout: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.25)))
         .shadow(radius: 6)
-    }
-
-    private func isActive(_ id: ToolID) -> Bool {
-        if let pen = SketchDrawTool(id) { return model.interaction.drawTool == pen }
-        if id == .extrude || id == .revolve {
-            return model.activeSketchIsPresent && (id == .extrude) == (model.sketchOpMode == .extrude)
-        }
-        return model.activeTool == id
-    }
-
-    private func row(icon: String, title: String, id: String, enabled: Bool, active: Bool,
-                     action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-            close()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: icon).frame(width: 22)
-                Text(title).font(.callout)
-                Spacer()
-            }
-            .padding(.horizontal, 8).frame(height: 38)
-            .foregroundStyle(active ? Color.white : Color.primary)
-            .background(active ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("tool.\(id)")
     }
 }
 
@@ -317,6 +344,10 @@ struct ViewOptions: View {
 
     var body: some View {
         HStack(spacing: 2) {
+            // U13: a tap replaces the selection; this makes taps add instead.
+            chromeButton("plus.square.on.square", model.multiSelect ? "Select one at a time" : "Select multiple",
+                         active: model.multiSelect) { model.multiSelect.toggle() }
+                .accessibilityIdentifier("chrome.multiSelect")
             SelectionFilterButton(model: model)
             chromeButton("square.split.diagonal", model.section == nil ? "Section" : "End section",
                          active: model.section != nil) { model.toggleSection() }
@@ -443,27 +474,34 @@ struct ToolPanelContainer: View {
 // MARK: - Status
 
 /// A message with nowhere else to go -- a sketch closed by undo, a constraint
-/// that wasn't applied -- under the top bar until dismissed. (While a sketch
-/// is open its panel shows these instead.)
+/// that wasn't applied (not while a sketch is open: its panel shows those) --
+/// or a notice like the Pencil taking over drawing (U13, shown anywhere),
+/// under the top bar until dismissed.
 struct StatusToast: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        if !model.activeSketchIsPresent, let message = model.sketchErrorMessage {
-            HStack(spacing: 8) {
-                Text(message)
-                    .font(.caption)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button { model.sketchErrorMessage = nil } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Dismiss")
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .frame(maxWidth: 420)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.orange.opacity(0.6)))
+        if let notice = model.notice {
+            toast(notice, tint: .accentColor) { model.notice = nil }
+        } else if !model.activeSketchIsPresent, let message = model.sketchErrorMessage {
+            toast(message, tint: .orange) { model.sketchErrorMessage = nil }
         }
+    }
+
+    private func toast(_ text: String, tint: Color, dismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(text)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: dismiss) { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(maxWidth: 420)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(tint.opacity(0.6)))
     }
 }
 

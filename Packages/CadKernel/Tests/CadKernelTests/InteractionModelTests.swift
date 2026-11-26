@@ -71,30 +71,32 @@ final class ToolRegistryTests: XCTestCase {
     /// The UI doc's own examples (SS4, and ROADMAP.md U3's list).
     func testSuggestionsFollowTheSelection() {
         let oneBody = Selection([.body(a)])
-        XCTAssertEqual(ToolRegistry.defaultTool(for: oneBody, context: .model), .move)
+        XCTAssertNil(ToolRegistry.defaultTool(for: oneBody, context: .model), "U13: selecting only selects")
         XCTAssertEqual(ids(ToolRegistry.ranked(for: oneBody, context: .model)).first, .move)
 
         let twoBodies = Selection([.body(a), .body(b)])
         XCTAssertEqual(Set(ids(ToolRegistry.ranked(for: twoBodies, context: .model))),
-                       [.union, .subtract, .intersect, .measure, .hide, .delete, .group])
+                       [.combine, .measure, .hide, .delete, .group])
 
         let flatFace = Selection([.face(body: a, point: .zero, normal: up)])
         let faceTools = ids(ToolRegistry.ranked(for: flatFace, context: .model))
         XCTAssertEqual(Array(faceTools.prefix(2)), [.sketch, .pushPull])
-        XCTAssertEqual(ToolRegistry.defaultTool(for: flatFace, context: .model), .pushPull)
+        XCTAssertNil(ToolRegistry.defaultTool(for: flatFace, context: .model), "U13: selecting only selects")
 
         let edges = Selection([.edge(body: a, point: .zero), .edge(body: a, point: Point3(x: 1, y: 0, z: 0))])
-        XCTAssertEqual(Array(ids(ToolRegistry.ranked(for: edges, context: .model)).prefix(2)), [.fillet, .chamfer])
+        XCTAssertEqual(ids(ToolRegistry.ranked(for: edges, context: .model)).first, .fillet)
 
         let twoFaces = Selection([.face(body: a, point: .zero, normal: up), .face(body: b, point: .zero, normal: up)])
         XCTAssertTrue(ids(ToolRegistry.ranked(for: twoFaces, context: .model)).contains(.measure))
     }
 
-    func testCurvedFaceCantBeSketchedOnOrPushed() {
+    /// A curved face can't be sketched on, but Push/Pull offsets it (U13:
+    /// Push/Pull and Offset Face are one tool).
+    func testCurvedFaceCantBeSketchedOnButCanBePushed() {
         let curved = Selection([.face(body: a, point: .zero, normal: nil)])
         let tools = ids(ToolRegistry.ranked(for: curved, context: .model))
         XCTAssertFalse(tools.contains(.sketch))
-        XCTAssertFalse(tools.contains(.pushPull))
+        XCTAssertTrue(tools.contains(.pushPull))
         XCTAssertTrue(tools.contains(.selectBody))
     }
 
@@ -124,8 +126,8 @@ final class ToolRegistryTests: XCTestCase {
     func testUsageLiftsATool() {
         let edges = Selection([.edge(body: a, point: .zero)])
         XCTAssertEqual(ids(ToolRegistry.ranked(for: edges, context: .model)).first, .fillet)
-        let usage: [ToolID: Int] = [.chamfer: 20]
-        XCTAssertEqual(ids(ToolRegistry.ranked(for: edges, context: .model, usage: usage)).first, .chamfer)
+        let usage: [ToolID: Int] = [.selectBody: 40]
+        XCTAssertEqual(ids(ToolRegistry.ranked(for: edges, context: .model, usage: usage)).first, .selectBody)
         XCTAssertNil(ToolRegistry.defaultTool(for: edges, context: .model), "usage never picks a default")
     }
 
@@ -133,7 +135,7 @@ final class ToolRegistryTests: XCTestCase {
         let twoBodies = Selection([.body(a), .body(b)])
         let menu = ToolRegistry.smartMenu(for: twoBodies, context: .model, limit: 4)
         XCTAssertEqual(menu.shown.count, 4)
-        XCTAssertEqual(menu.shown.count + menu.more.count, 7, "+ Group (U11)")
+        XCTAssertEqual(menu.shown.count + menu.more.count, 5, "Combine, Measure, Hide, Delete, Group (U13)")
         XCTAssertTrue(ToolRegistry.smartMenu(for: Selection(), context: .model).shown.isEmpty)
     }
 
@@ -148,7 +150,7 @@ final class ToolRegistryTests: XCTestCase {
             XCTAssertFalse(ToolRegistry.tools(in: group, context: .model).isEmpty, "\(group)")
         }
         XCTAssertEqual(ids(ToolRegistry.tools(in: .sketch, context: .sketch)),
-                       [.line, .rectangle, .circle, .arc, .arcCenter, .polygon, .point, .trim, .extend, .offset, .project])
+                       [.line, .rectangle, .circle, .arc, .polygon, .point, .trim, .extend, .offset, .project])
     }
 }
 
@@ -175,7 +177,7 @@ final class InteractionMachineTests: XCTestCase {
     func testImmediateToolLeavesTheStateAlone() {
         var m = InteractionMachine()
         m.send(.selectionChanged(isEmpty: false))
-        XCTAssertTrue(m.send(.invoke(.union)))
+        XCTAssertTrue(m.send(.invoke(.hide)))
         XCTAssertEqual(m.state, .selecting)
     }
 
@@ -236,9 +238,8 @@ final class InteractionMachineTests: XCTestCase {
 }
 
 final class IntentMapperTests: XCTestCase {
-    private func intent(_ g: RawGesture, _ preset: InputPreset, armed: Bool = false, overHandle: Bool = false,
-                        twist: Bool = false) -> InputIntent {
-        IntentMapper.intent(for: g, context: IntentContext(drawToolArmed: armed, overHandle: overHandle, twistOrbits: twist),
+    private func intent(_ g: RawGesture, _ preset: InputPreset, armed: Bool = false, overHandle: Bool = false) -> InputIntent {
+        IntentMapper.intent(for: g, context: IntentContext(drawToolArmed: armed, overHandle: overHandle),
                             preset: preset)
     }
 
@@ -258,8 +259,15 @@ final class IntentMapperTests: XCTestCase {
         XCTAssertEqual(intent(.drag(.pencil, touches: 1), .touchAndPen, armed: true), .drawStroke)
         XCTAssertEqual(intent(.drag(.pencil, touches: 1), .touchAndPen), .boxSelect, "U10: an unarmed pen drag box-selects")
         XCTAssertEqual(intent(.doubleTap(.pencil), .touchAndPen), .selectUpward)
-        XCTAssertEqual(intent(.twist, .touchAndPen, armed: true), .ignore)
-        XCTAssertEqual(intent(.twist, .touchAndPen, twist: true), .orbit)
+    }
+
+    /// U13: a two-finger twist orbits, whatever the preset and whether or not
+    /// a pen is armed -- it used to depend on both, and on a setting.
+    func testTwistAlwaysOrbits() {
+        for preset in InputPreset.allCases {
+            XCTAssertEqual(intent(.twist, preset), .orbit)
+            XCTAssertEqual(intent(.twist, preset, armed: true), .orbit)
+        }
     }
 
     /// ROADMAP.md deviation 1: without a Pencil, one finger draws when a pen
@@ -267,7 +275,6 @@ final class IntentMapperTests: XCTestCase {
     func testFingerOnlyOneFingerDrawsWhenArmed() {
         XCTAssertEqual(intent(.drag(.finger, touches: 1), .fingerOnly, armed: true), .drawStroke)
         XCTAssertEqual(intent(.twist, .fingerOnly, armed: true), .orbit)
-        XCTAssertEqual(intent(.twist, .fingerOnly), .ignore)
         XCTAssertFalse(IntentMapper.oneFingerDragIsCamera(context: IntentContext(drawToolArmed: true), preset: .fingerOnly))
         XCTAssertTrue(IntentMapper.oneFingerDragIsCamera(context: IntentContext(drawToolArmed: true), preset: .touchAndPen))
     }

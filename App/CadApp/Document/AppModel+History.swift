@@ -25,6 +25,7 @@ extension AppModel {
         }
         selectExtrude(nil)
         editingStepID = editingStepID == id ? nil : id
+        if editingStepID != nil { notePanelOpened() }
     }
 
     func closeStep() { editingStepID = nil }

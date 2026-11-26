@@ -1,7 +1,8 @@
 import XCTest
 
 /// ROADMAP.md Phase U11: mirror, pattern, shell, offset face, folders,
-/// section and saved views.
+/// section and saved views. Since U13 Mirror, Pattern and Shell preview live
+/// and ✓ keeps them; a curved face's offset is Push/Pull.
 final class ModifyUITests: XCTestCase {
     @MainActor
     private func type(_ keys: [String], in app: XCUIApplication) {
@@ -15,19 +16,18 @@ final class ModifyUITests: XCTestCase {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         app.useTool("mirror", in: "modify")
-        app.buttons["mirror.apply"].tap(); sleep(2)
+        app.done()
         app.showSidebar("History")
         XCTAssertTrue(app.staticTexts["Mirror (joined)"].exists)
     }
 
-    /// Pattern: Apply makes the step, then changing the spacing changes it.
+    /// Pattern: the step is there as the tool opens; the spacing changes it.
     @MainActor
     func testPatternFollowsItsSettings() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         app.useTool("pattern", in: "modify")
         XCTAssertTrue(app.descendants(matching: .any)["patternArrow"].exists, "a spacing arrow")
-        app.buttons["pattern.apply"].tap(); sleep(2)
         app.buttons["field.Spacing"].tap(); sleep(1)
         type(["5", "0"], in: app)
         app.showSidebar("History")
@@ -35,31 +35,34 @@ final class ModifyUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "Remove step").count, 2, "one pattern step, changed in place")
     }
 
-    /// Shell: pick the top face, Shell.
+    /// Shell: pick the top face, Shell -- hollowed at once.
     @MainActor
     func testShell() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         app.centre.tap(); sleep(1) // the top face
         app.useTool("shell", in: "modify")
-        app.buttons["shell.apply"].tap(); sleep(2)
+        app.done()
         app.showSidebar("History")
         XCTAssertTrue(app.staticTexts["Shell 1.0"].exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'shell'")).firstMatch.exists, "no failure message")
     }
 
-    /// Offset Face: typed distance on the top face.
+    /// A curved face under Push/Pull is offset (U13: was the Offset Face
+    /// tool): the cylinder's side, framed at the centre.
     @MainActor
-    func testOffsetFace() throws {
+    func testPushPullOffsetsACurvedFace() throws {
         let app = XCUIApplication.launchFresh()
-        app.addBox()
+        app.useTool("cylinder", in: "create")
+        app.done()
         app.centre.tap(); sleep(1)
-        app.useTool("offsetFace", in: "modify")
+        XCTAssertTrue(app.staticTexts["Curved face of Body 1"].exists, "the side of the cylinder")
+        app.useTool("pushPull", in: "modify")
         XCTAssertTrue(app.descendants(matching: .any)["offsetFaceArrow"].exists)
         app.buttons["offsetFaceArrow.value"].tap(); sleep(1)
-        type(["4"], in: app)
+        type(["2"], in: app)
         app.showSidebar("History")
-        XCTAssertTrue(app.staticTexts["Offset face 4.0"].exists)
+        XCTAssertTrue(app.staticTexts["Offset face 2.0"].exists)
     }
 
     /// Group two bodies into a folder; hiding the folder hides both.

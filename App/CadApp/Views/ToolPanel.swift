@@ -1,10 +1,17 @@
 import SwiftUI
 import CadKernel
 
-/// What the active tool needs to show: its parameters and its Done (ROADMAP.md
-/// Phase U2 -- the tool panel, floating near the work on iPad and a bottom
-/// sheet on iPhone, see `ToolPanelContainer`). Before U2 this was the "Tool"
-/// page of a fixed 250pt inspector beside the canvas.
+/// What the active tool needs to show: its settings, and one way to finish
+/// and one way to back out (ROADMAP.md Phase U2 -- floating near the work on
+/// iPad, a bottom sheet on iPhone, see `ToolPanelContainer`).
+///
+/// ROADMAP.md U13: every panel has the same ✕ and ✓ in the same place
+/// (`panelHeader`) -- ✓ keeps what the panel shows, ✕ puts the model back as
+/// it was when the panel opened (`AppModel.confirmPanel` / `cancelPanel`).
+/// Before, there were six ways to finish (Done; Cancel + Add Box; Add Plane;
+/// Apply, then live; a one-shot Mirror / Replace; Finish on the top bar), and
+/// most panels carried two or three lines of standing instructions. Hints
+/// now only say what the tool is waiting for.
 struct ToolPanelContent: View {
     @ObservedObject var model: AppModel
     /// In the iPhone bottom sheet the panel is one short row, read left to
@@ -29,14 +36,14 @@ struct ToolPanelContent: View {
                 case .box?: boxInspector
                 case .cylinder?: cylinderInspector
                 case .plane?: planeInspector
-                case .fillet?, .chamfer?: filletChamferSection
+                case .fillet?: filletInspector
                 case .move?: moveInspector
                 case .measure?: measureInspector
                 case .pushPull?: pushPullInspector
+                case .combine?: combineInspector
                 case .mirror?: mirrorInspector
                 case .pattern?: patternInspector
                 case .shell?: shellInspector
-                case .offsetFace?: offsetFaceInspector
                 case .replaceFace?: replaceFaceInspector
                 default:
                     if model.selectedExtrude != nil { extrudeEditor } else if let step = model.editingStep { stepInspector(step) }
@@ -45,40 +52,59 @@ struct ToolPanelContent: View {
         }
     }
 
-    /// A modal tool's title with a Done button that ends it.
+    // MARK: - The header every panel shares
+
+    /// Title, ✕ and ✓. `confirms: false` for a panel with nothing to keep
+    /// (choosing where to sketch).
     @ViewBuilder
-    private func toolHeader(_ title: String) -> some View {
+    private func panelHeader(_ title: String, confirms: Bool = true) -> some View {
+        let buttons = HStack(spacing: 6) {
+            Button { model.cancelPanel() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 30, height: 30)
+                    .background(Color.secondary.opacity(0.18), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel")
+            .accessibilityIdentifier("panel.cancel")
+            if confirms {
+                Button { model.confirmPanel() } label: {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Color.accentColor, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Done")
+                .accessibilityIdentifier("panel.done")
+            }
+        }
         if isSheet {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Button("Done") { model.endTool() }.font(.caption)
+                Text(title).font(.headline).lineLimit(1)
+                buttons
             }
         } else {
             HStack {
-                Text(title).font(.headline)
+                Text(title).font(.headline).lineLimit(1)
                 Spacer()
-                Button("Done") { model.endTool() }.font(.caption)
+                buttons
             }
         }
+    }
+
+    /// A line saying what the tool is waiting for.
+    private func waiting(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).panelText()
     }
 
     // MARK: - A History step's settings (ROADMAP.md Phase U7)
 
     @ViewBuilder
     private func stepInspector(_ step: FeatureStep) -> some View {
-        let title = "Step \(model.editingStepNumber ?? 0): \(OperationLabel.text(for: step.operation))"
-        if isSheet {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline).lineLimit(1)
-                Button("Done") { model.closeStep() }.font(.caption)
-            }
-        } else {
-            HStack {
-                Text(title).font(.headline).lineLimit(1)
-                Spacer()
-                Button("Done") { model.closeStep() }.font(.caption)
-            }
-        }
+        panelHeader("Step \(model.editingStepNumber ?? 0): \(OperationLabel.text(for: step.operation))")
         switch step.operation {
         case .box(let origin, let size, let datum):
             stepField("Width (X)", size.x) { model.updateStep(.box(origin: origin, size: Vector3(x: $0, y: size.y, z: size.z), datum: datum)) }
@@ -91,18 +117,19 @@ struct ToolPanelContent: View {
             stepField("Angle", angle, unit: "°") { model.updateStep(.revolve(sketch: sketch, region: region, axis: axis, angle: $0)) }
             Button("Edit Sketch") { model.closeStep(); model.editSketchFeature(step) }.buttonStyle(.bordered)
         case .fillet(let junction, let radius):
+            SegmentedButtons(selection: Binding(get: { FilletChamferKind.fillet }, set: {
+                if $0 == .chamfer { model.updateStep(.chamfer(junction: junction, distance: radius, angle: nil)) }
+            }), options: [.init(value: .fillet, title: "Fillet"), .init(value: .chamfer, title: "Chamfer")])
             stepField("Radius", radius) { model.updateStep(.fillet(junction: junction, radius: $0)) }
-            Button("Make it a Chamfer") { model.updateStep(.chamfer(junction: junction, distance: radius, angle: nil)) }
-                .buttonStyle(.bordered)
         case .chamfer(let junction, let distance, let angle):
+            SegmentedButtons(selection: Binding(get: { FilletChamferKind.chamfer }, set: {
+                if $0 == .fillet { model.updateStep(.fillet(junction: junction, radius: distance)) }
+            }), options: [.init(value: .fillet, title: "Fillet"), .init(value: .chamfer, title: "Chamfer")])
             stepField("Distance", distance) { model.updateStep(.chamfer(junction: junction, distance: $0, angle: angle)) }
-            Button("Make it a Fillet") { model.updateStep(.fillet(junction: junction, radius: distance)) }
-                .buttonStyle(.bordered)
         case .boolean(let op, let target, let tool):
             SegmentedButtons(
                 selection: Binding(get: { op }, set: { model.updateStep(.boolean(op: $0, target: target, tool: tool)) }),
-                options: [.init(value: .union, title: "Union"), .init(value: .subtract, title: "Subtract"),
-                          .init(value: .intersect, title: "Intersect")])
+                options: Self.booleanOptions)
         case .transform(let node, let matrix):
             // A Move: its translation and its turn about the origin (U8).
             if matrix.isRigid {
@@ -116,14 +143,10 @@ struct ToolPanelContent: View {
             }
         case .pushPull(let node, let point, let normal, let distance):
             stepField("Distance", distance) { model.updateStep(.pushPull(node: node, point: point, normal: normal, distance: $0)) }
-            Text("Out adds material, negative cuts it away.").font(.caption2).foregroundStyle(.secondary).panelText()
         case .mirror(let node, let origin, let normal, let keep, let ref):
             SegmentedButtons(
                 selection: Binding(get: { keep }, set: { model.updateStep(.mirror(node: node, origin: origin, normal: normal, keepOriginal: $0, reference: ref)) }),
                 options: [.init(value: true, title: "Join both"), .init(value: false, title: "Reflection only")])
-            if ref != nil {
-                Text("Follows the face or plane it was picked from.").font(.caption2).foregroundStyle(.secondary).panelText()
-            }
         case .pattern(let node, let spec):
             switch spec {
             case .linear(let d, let spacing, let n):
@@ -137,13 +160,14 @@ struct ToolPanelContent: View {
             stepField("Thickness", t) { model.updateStep(.shell(node: node, openFaces: faces, thickness: $0)) }
         case .offsetFace(let node, let point, let normal, let d):
             stepField("Distance", d) { model.updateStep(.offsetFace(node: node, point: point, normal: normal, distance: $0)) }
-        case .replaceFace:
-            Text("Follows the face or plane it was moved onto.").font(.caption2).foregroundStyle(.secondary).panelText()
-        case .extrude:
+        case .replaceFace, .extrude:
             EmptyView()
         }
-        Text("Later steps rebuild from this one.").font(.caption2).foregroundStyle(.secondary).panelText()
     }
+
+    private static let booleanOptions: [SegmentedButtons<BooleanOp>.Option] = [
+        .init(value: .union, title: "Join"), .init(value: .subtract, title: "Cut"), .init(value: .intersect, title: "Intersect"),
+    ]
 
     /// A Move step with its translation replaced, its turn kept.
     private static func moved(_ node: NodeID, _ matrix: Matrix4, _ t: Vector3) -> CadKernel.Operation {
@@ -163,37 +187,44 @@ struct ToolPanelContent: View {
         return NumericField(title: title, value: Binding(get: { value }, set: { apply($0) }), unit: unit)
     }
 
-    // MARK: - Push/Pull (ROADMAP.md Phase U5)
+    // MARK: - Push/Pull (U5; a curved face's offset folded in by U13)
 
     @ViewBuilder
     private var pushPullInspector: some View {
-        toolHeader("Push/Pull")
+        panelHeader("Push/Pull")
         if model.pushPullFace != nil {
             NumericField(title: "Distance", value: Binding(get: { model.pushPullDistance },
                                                           set: { model.setDragHandleValue(.pushPull, $0) }))
-            Text("Drag the arrow: out adds material, in cuts it away.")
-                .font(.caption).foregroundStyle(.secondary).panelText()
+        } else if model.offsetFaceTarget != nil {
+            NumericField(title: "Distance", value: Binding(get: { model.offsetFaceDistance },
+                                                          set: { model.setDragHandleValue(.offsetFace, $0) }))
         } else {
-            Text("Tap a flat face.").font(.caption).foregroundStyle(.secondary).panelText()
+            waiting("Tap a face, then drag its arrow.")
         }
+    }
+
+    // MARK: - Combine (U13: Union / Subtract / Intersect)
+
+    @ViewBuilder
+    private var combineInspector: some View {
+        panelHeader("Combine")
+        SegmentedButtons(selection: $model.combineOp, options: Self.booleanOptions)
     }
 
     // MARK: - Modify tools (ROADMAP.md Phase U11)
 
     @ViewBuilder
     private var mirrorInspector: some View {
-        toolHeader("Mirror")
-        Text(model.modifyBody.map { "\($0.name): reflect it in a world plane, or tap a flat face or a plane." } ?? "Tap a body.")
-            .font(.caption).foregroundStyle(.secondary).panelText()
-        SegmentedButtons(selection: Binding(get: { model.mirrorPlane }, set: { model.mirrorPlane = $0 }),
-                         options: [.init(value: .yz, title: "YZ"), .init(value: .xz, title: "XZ"), .init(value: .xy, title: "XY")]
-                            + (Self.isPicked(model.mirrorPlane) ? [.init(value: model.mirrorPlane, title: "Picked")] : []))
-        SegmentedButtons(selection: $model.mirrorKeepOriginal,
-                         options: [.init(value: true, title: "Join both"), .init(value: false, title: "Reflection only")])
-        Button("Mirror") { model.applyMirror() }
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("mirror.apply")
-            .disabled(model.modifyBody == nil)
+        panelHeader("Mirror")
+        if model.modifyBody == nil {
+            waiting("Tap a body.")
+        } else {
+            SegmentedButtons(selection: Binding(get: { model.mirrorPlane }, set: { model.mirrorPlane = $0 }),
+                             options: [.init(value: .yz, title: "YZ"), .init(value: .xz, title: "XZ"), .init(value: .xy, title: "XY")]
+                                + (Self.isPicked(model.mirrorPlane) ? [.init(value: model.mirrorPlane, title: "Picked")] : []))
+            SegmentedButtons(selection: $model.mirrorKeepOriginal,
+                             options: [.init(value: true, title: "Join both"), .init(value: false, title: "Reflection only")])
+        }
     }
 
     private static func isPicked(_ plane: MirrorPlane) -> Bool {
@@ -203,87 +234,65 @@ struct ToolPanelContent: View {
 
     @ViewBuilder
     private var patternInspector: some View {
-        toolHeader("Pattern")
-        SegmentedButtons(selection: $model.patternKind,
-                         options: [.init(value: .linear, title: "Linear"), .init(value: .circular, title: "Circular")])
-        if model.patternKind == .circular, model.patternAxisPick != nil {
-            SegmentedButtons(selection: Binding(get: { -1 }, set: { model.patternAxis = $0; model.patternAxisPick = nil; model.refreshPatternSession() }),
-                             options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z"),
-                                       .init(value: -1, title: "Picked")])
+        panelHeader("Pattern")
+        if model.modifyBody == nil && !model.hasPatternSession {
+            waiting("Tap a body.")
         } else {
-            SegmentedButtons(selection: $model.patternAxis,
-                             options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z")])
-        }
-        Stepper("\(model.patternCount) copies", value: $model.patternCount, in: 2...50).font(.caption)
-        if model.patternKind == .linear {
-            NumericField(title: "Spacing", value: $model.patternSpacing)
-        } else {
-            NumericField(title: "Angle", value: $model.patternAngle, unit: "°")
-            Text(model.patternAxisPick.map { "About \($0.label) -- it follows it." }
-                 ?? "About the world axis through the origin -- or tap an edge, a round face or a plane to turn about it.")
-                .font(.caption2).foregroundStyle(.secondary).panelText()
-                .accessibilityIdentifier("pattern.axisHint")
-        }
-        if model.hasPatternSession {
-            Text("Applied -- change any setting and it follows.").font(.caption2).foregroundStyle(.secondary).panelText()
-        } else {
-            Button("Pattern") { model.applyPattern() }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("pattern.apply")
-                .disabled(model.modifyBody == nil)
+            SegmentedButtons(selection: $model.patternKind,
+                             options: [.init(value: .linear, title: "Linear"), .init(value: .circular, title: "Circular")])
+            if model.patternKind == .circular, model.patternAxisPick != nil {
+                SegmentedButtons(selection: Binding(get: { -1 }, set: { model.patternAxis = $0; model.patternAxisPick = nil; model.refreshPatternSession() }),
+                                 options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z"),
+                                           .init(value: -1, title: "Picked")])
+            } else {
+                SegmentedButtons(selection: $model.patternAxis,
+                                 options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z")])
+            }
+            Stepper("\(model.patternCount) copies", value: $model.patternCount, in: 2...50).font(.caption)
+            if model.patternKind == .linear {
+                NumericField(title: "Spacing", value: $model.patternSpacing)
+            } else {
+                NumericField(title: "Angle", value: $model.patternAngle, unit: "°")
+                if model.patternAxisPick == nil {
+                    waiting("Or tap an edge, a round face or a plane to turn about it.")
+                        .accessibilityIdentifier("pattern.axisHint")
+                }
+            }
         }
     }
 
     @ViewBuilder
     private var shellInspector: some View {
-        toolHeader("Shell")
-        Text(model.selection.faces.isEmpty ? "Tap the faces to leave open." : "\(model.selection.faces.count) open face(s). Walls grow inward.")
-            .font(.caption).foregroundStyle(.secondary).panelText()
+        panelHeader("Shell")
+        if model.hasShellSession {
+            Text("\(model.shellOpenFaceCount) open face(s) -- tap more to open them.")
+                .font(.caption).foregroundStyle(.secondary).panelText()
+        } else {
+            waiting("Tap the faces to leave open.")
+        }
         NumericField(title: "Thickness", value: $model.shellThickness) {
             if model.hasShellSession { model.applyShell() }
         }
-        if !model.hasShellSession {
-            Button("Shell") { model.applyShell() }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("shell.apply")
-                .disabled(model.selection.faces.isEmpty)
+        if model.shellBodyHasFillet {
+            // Only when it applies (U13): it was a standing warning on every Shell.
+            Text("⚠ This body is filleted -- OCCT often can't hollow it. Shell before filleting.")
+                .font(.caption2).foregroundStyle(.orange).panelText()
         }
-        Text("⚠ Shell before filleting: OCCT can't hollow a filleted body.").font(.caption2).foregroundStyle(.orange).panelText()
     }
 
     @ViewBuilder
     private var replaceFaceInspector: some View {
-        toolHeader("Replace Face")
+        panelHeader("Replace Face")
         if let plan = model.replaceFacePlan {
-            Text("The face moves onto \(plan.targetName), adding or cutting material on the way.")
+            Text("The face moves onto \(plan.targetName).")
                 .font(.caption).foregroundStyle(.secondary).panelText()
-            HStack(spacing: 6) {
-                if model.selection.faces.count == 2 {
-                    Button("Swap") { model.replaceFaceSwapped.toggle() }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("replaceFace.swap")
-                }
-                Button("Replace") { model.applyReplaceFace() }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("replaceFace.apply")
-            }
         } else {
-            Text(model.replaceFaceHint).font(.caption).foregroundStyle(.secondary).panelText()
-            if model.selection.faces.count == 2 {
-                Button("Swap") { model.replaceFaceSwapped.toggle() }.buttonStyle(.bordered)
-            }
+            waiting(model.replaceFaceHint)
         }
-    }
-
-    @ViewBuilder
-    private var offsetFaceInspector: some View {
-        toolHeader("Offset Face")
-        if model.offsetFaceTarget != nil {
-            NumericField(title: "Distance", value: Binding(get: { model.offsetFaceDistance },
-                                                          set: { model.setDragHandleValue(.offsetFace, $0) }))
-            Text("Flat or curved: out adds material, in removes it.").font(.caption).foregroundStyle(.secondary).panelText()
-        } else {
-            Text("Tap a face.").font(.caption).foregroundStyle(.secondary).panelText()
+        if model.selection.faces.count == 2 {
+            Button("Swap") { model.replaceFaceSwapped.toggle() }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("replaceFace.swap")
         }
     }
 
@@ -291,39 +300,24 @@ struct ToolPanelContent: View {
 
     @ViewBuilder
     private var planeInspector: some View {
-        toolHeader("Plane")
-        Text("Parallel to \(model.planeToolBaseDescription). Select a flat face or a plane first to start from it.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .panelText()
-        labeledField("Offset", value: $model.newPlaneOffset)
-        Text("Or drag the arrow.").font(.caption2).foregroundStyle(.secondary).panelText()
-        Button("Add Plane") { model.addConstructionPlane() }
-            .buttonStyle(.borderedProminent)
+        panelHeader("Plane")
+        waiting("Parallel to \(model.planeToolBaseDescription).")
+        NumericField(title: "Offset", value: $model.newPlaneOffset)
     }
 
     @ViewBuilder
     private var measureInspector: some View {
-        toolHeader("Measure")
-        Text(model.measureMessage ?? "Tap a flat face or an edge.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .panelText()
-        HStack(spacing: 12) {
-            Label("Between bodies -- tap to edit", systemImage: "circle.fill").foregroundStyle(.orange)
-            Label("Same body -- fixed", systemImage: "circle.fill").foregroundStyle(.teal)
-        }
-        .font(.caption2)
-        .labelStyle(.titleAndIcon)
-        .panelText()
-
+        panelHeader("Measure")
+        waiting(model.measureMessage ?? "Tap a flat face or an edge.")
         if !model.measurementRows.isEmpty {
             Divider()
             ForEach(model.measurementRows) { row in
                 HStack {
+                    // Orange: between bodies, tap the label to set it. Lock: on one body, fixed.
                     Image(systemName: row.editable ? "circle.fill" : "lock.fill")
                         .foregroundStyle(row.editable ? Color.orange : Color.teal)
                         .font(.caption)
+                        .accessibilityLabel(row.editable ? "Between bodies, editable" : "Same body, fixed")
                     Text(String(format: "%.2f mm", row.value)).font(.caption.monospacedDigit())
                     Spacer()
                     Button(role: .destructive) { model.deleteMeasurement(row.id) } label: {
@@ -335,22 +329,19 @@ struct ToolPanelContent: View {
         }
     }
 
-    /// Move and rotate (ROADMAP.md Phase 6i, U8): X/Y/Z is how far the pivot
-    /// has travelled, the angles the turn about it; Copy moves a copy instead.
+    /// Move and rotate (ROADMAP.md Phase 6i, U8). U13: the offset shows; the
+    /// turn and the pivot fold under Rotate until there's a turn to show.
     @ViewBuilder
     private var moveInspector: some View {
-        toolHeader("Move")
+        panelHeader("Move")
         if let target = model.moveTargetDescription {
             SegmentedButtons(selection: $model.moveCopyMode,
                              options: [.init(value: false, title: "Move"), .init(value: true, title: "Copy")])
-            Text(model.isMovingACopy ? "Moving a copy of \(model.moveCopySourceName ?? "the body")."
-                 : model.moveCopyMode ? "The next move or turn makes a copy of \(target)."
-                 : "\(target): drag an arrow or a ring's knob, or type.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .panelText()
             if model.isMovingACopy {
-                Button("New Copy") { model.startNewCopy() }.buttonStyle(.bordered)
+                HStack {
+                    Text("A copy of \(model.moveCopySourceName ?? target).").font(.caption).foregroundStyle(.secondary)
+                    Button("New Copy") { model.startNewCopy() }.buttonStyle(.bordered).font(.caption)
+                }
             }
             let offset = model.moveOffset
             NumericField(title: "X", value: Binding(get: { offset.x }, set: {
@@ -359,50 +350,19 @@ struct ToolPanelContent: View {
                 model.setMoveOffset(Vector3(x: offset.x, y: $0, z: offset.z)) }))
             NumericField(title: "Z", value: Binding(get: { offset.z }, set: {
                 model.setMoveOffset(Vector3(x: offset.x, y: offset.y, z: $0)) }))
-            let turn = model.moveRotation
-            NumericField(title: "Rotate X", value: Binding(get: { turn.x }, set: {
-                model.setMoveRotation(Vector3(x: $0, y: turn.y, z: turn.z)) }), unit: "°")
-            NumericField(title: "Rotate Y", value: Binding(get: { turn.y }, set: {
-                model.setMoveRotation(Vector3(x: turn.x, y: $0, z: turn.z)) }), unit: "°")
-            NumericField(title: "Rotate Z", value: Binding(get: { turn.z }, set: {
-                model.setMoveRotation(Vector3(x: turn.x, y: turn.y, z: $0)) }), unit: "°")
-            HStack(spacing: 6) {
-                Button(model.pickingMovePivot ? "Tap a face or edge…" : "Pick Pivot") { model.pickingMovePivot.toggle() }
-                    .accessibilityIdentifier("move.pickPivot")
-                Button("Centre Pivot") { model.resetMovePivot() }
-            }
-            .buttonStyle(.bordered)
-            .font(.caption)
-            Button("Reset position") { model.resetMove() }
-                .buttonStyle(.bordered)
+            MoveRotateSection(model: model)
         } else {
-            Text("Tap a body to select it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            waiting("Tap a body.")
         }
     }
 
-
     // MARK: - Extrusion editing (ROADMAP.md Phase 6e)
 
-    /// Distance and direction of the selected extrusion. The same value the
-    /// drag arrow in the view changes -- typed here when it has to be exact.
     @ViewBuilder
     private var extrudeEditor: some View {
         if let step = model.selectedExtrude, case .extrude(_, _, _, let direction) = step.operation {
-            if isSheet {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Extrusion").font(.headline)
-                    Button("Done") { model.selectExtrude(nil) }.font(.caption)
-                }
-            } else {
-                HStack {
-                    Text("Extrusion").font(.headline)
-                    Spacer()
-                    Button("Done") { model.selectExtrude(nil) }.font(.caption)
-                }
-            }
-            labeledField("Distance", value: $model.extrudeEditDistance) {
+            panelHeader("Extrusion")
+            NumericField(title: "Distance", value: $model.extrudeEditDistance) {
                 model.applyExtrudeDistance(model.extrudeEditDistance)
             }
             SegmentedButtons(
@@ -412,33 +372,18 @@ struct ToolPanelContent: View {
                     .init(value: .negative, title: model.selectedExtrudeIsOnFace ? "Into" : "Down"),
                     .init(value: .symmetric, title: "Both"),
                 ])
-            Text("Or drag the arrow in the view.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .panelText()
         }
     }
 
-    /// Step one of a sketch: pick the surface. Nothing is drawn on until one
-    /// is chosen -- a tapped flat face or construction plane, or a world plane.
+    /// Step one of a sketch: pick the surface. A tapped flat face or plane
+    /// starts the sketch at once (U13).
     @ViewBuilder
     private var surfaceChooser: some View {
-        HStack {
-            Text("Sketch on…").font(.headline)
-            Spacer()
-            Button("Cancel", role: .cancel) { model.cancelChoosingSurface() }.font(.caption)
-        }
+        panelHeader("Sketch on…", confirms: false)
         if let problem = model.faceSelectionProblem {
             Text(problem).font(.caption).foregroundStyle(.orange).panelText()
-        } else if model.selectedFace != nil {
-            Button("Draw on Selected Face") { model.beginSketchOnSelectedFace() }
-                .buttonStyle(.borderedProminent)
-        } else if let plane = model.selection.planes.first {
-            Button("Draw on \(model.doc.planeName(plane))") { model.beginSketchOnPlane(plane) }
-                .buttonStyle(.borderedProminent)
         } else {
-            Text("Tap a flat face or a plane, or pick a world plane:")
-                .font(.caption).foregroundStyle(.secondary).panelText()
+            waiting("Tap a flat face or a plane, or:")
         }
         HStack(spacing: 6) {
             Button("Top (XY)") { model.beginSketchOnPlane(BuiltInDatum.worldXY) }
@@ -449,67 +394,44 @@ struct ToolPanelContent: View {
         .font(.caption)
     }
 
-    /// A Create tool's title with Cancel, which drops its preview (U8).
-    @ViewBuilder
-    private func previewHeader(_ title: String) -> some View {
-        if isSheet {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Button("Cancel", role: .cancel) { model.endTool() }.font(.caption)
-            }
-        } else {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                Button("Cancel", role: .cancel) { model.endTool() }.font(.caption)
-            }
-        }
-    }
-
     @ViewBuilder
     private var boxInspector: some View {
-        previewHeader("Box")
-        labeledField("Width (X)", value: $model.newBoxSize.x)
-        labeledField("Depth (Y)", value: $model.newBoxSize.y)
-        labeledField("Height (Z)", value: $model.newBoxSize.z)
-        Text("Or drag the arrows on the box.").font(.caption2).foregroundStyle(.secondary).panelText()
-        Button("Add Box") { model.addPrimitive(.box) }
-            .buttonStyle(.borderedProminent)
+        panelHeader("Box")
+        NumericField(title: "Width (X)", value: $model.newBoxSize.x)
+        NumericField(title: "Depth (Y)", value: $model.newBoxSize.y)
+        NumericField(title: "Height (Z)", value: $model.newBoxSize.z)
     }
 
     @ViewBuilder
     private var cylinderInspector: some View {
-        previewHeader("Cylinder")
-        labeledField("Radius", value: $model.newCylinderRadius)
-        labeledField("Height", value: $model.newCylinderHeight)
-        Text("Or drag the arrows on the cylinder.").font(.caption2).foregroundStyle(.secondary).panelText()
-        Button("Add Cylinder") { model.addPrimitive(.cylinder) }
-            .buttonStyle(.borderedProminent)
-    }
-
-    private static func extrudeButtonTitle(for result: ExtrudeResult) -> String {
-        switch result {
-        case .auto, .newBody: return "Extrude Selected Face"
-        case .join: return "Extrude and Join"
-        case .cut: return "Cut with Selected Face"
-        }
+        panelHeader("Cylinder")
+        NumericField(title: "Radius", value: $model.newCylinderRadius)
+        NumericField(title: "Height", value: $model.newCylinderHeight)
     }
 
     // MARK: - Sketch (ROADMAP.md Phase 4, extended Phase 5: dimensioning + re-edit)
 
-    /// The open sketch (its Finish/Cancel are on the top bar since U2).
+    /// The open sketch (its Cancel / Finish are on the top bar since U2).
     @ViewBuilder
     private var sketchInspector: some View {
-        Text(model.pendingArc != nil ? "Now touch the arc's third point." : Self.toolHint(model.toolMode))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .panelText()
+        if model.pendingArc != nil {
+            waiting("Now touch the arc's third point.")
+        } else if let hint = Self.toolHint(model.toolMode) {
+            waiting(hint)
+        }
 
         // ROADMAP.md Phase U9: typing while drawing fixes the length (⚠).
         if let typed = model.typedStrokeLength {
             Text("\(model.toolMode == .circle ? "Radius" : "Length") \(typed) mm")
                 .font(.caption.monospacedDigit().weight(.semibold))
                 .accessibilityIdentifier("typedLength")
+        }
+        if model.toolMode == .arc || model.toolMode == .arcCenter {
+            // U13: one Arc tool, two forms.
+            SegmentedButtons(selection: Binding(get: { model.toolMode }, set: { form in
+                model.arcForm = form
+                model.selectTool(form)
+            }), options: [.init(value: .arc, title: "3 points"), .init(value: .arcCenter, title: "Centre")])
         }
         if model.toolMode == .polygon {
             Stepper("\(model.polygonSides) sides", value: $model.polygonSides, in: 3...24)
@@ -520,17 +442,14 @@ struct ToolPanelContent: View {
         if model.offsetIsAdjustable {
             NumericField(title: "Offset", value: Binding(get: { model.sketchOffsetDistance },
                                                          set: { model.setOffsetDistance($0) }))
-            Text("Negative goes inward.").font(.caption2).foregroundStyle(.secondary).panelText()
         }
 
         if let selection = model.sketchSelectionDescription {
             HStack {
-                Text("Selected: \(selection)")
-                    .font(.caption.weight(.semibold))
+                Text(selection).font(.caption.weight(.semibold))
                 Spacer()
                 Button(role: .destructive) { model.deleteSketchSelection() } label: {
-                    Label("Delete", systemImage: "minus.circle")
-                        .font(.caption)
+                    Label("Delete", systemImage: "minus.circle").font(.caption)
                 }
                 .buttonStyle(.bordered)
             }
@@ -553,25 +472,19 @@ struct ToolPanelContent: View {
 
         extrudeRevolveTool
 
-        // The extrude/revolve choice only reappears here when re-editing
-        // an already-committed feature (`editSketchFeature`) -- that
-        // feature already made this choice, so re-finishing it re-applies
-        // the same one. A brand-new sketch (or `editProfile`'s re-edit of
-        // an unattached profile) just finishes as a plain profile; what
-        // to do with it, if anything, is a separate, independent choice
-        // made afterward in "Profiles" below (ROADMAP.md Phase 5b).
+        // Re-editing a committed feature re-applies its own extrude/revolve
+        // choice on Update, so the choice shows here; a new sketch finishes
+        // as a plain profile (ROADMAP.md Phase 5b).
         if model.isEditingExistingSketch {
             SegmentedButtons(
                 selection: $model.sketchOpMode,
                 options: [.init(value: .extrude, title: "Extrude"), .init(value: .revolve, title: "Revolve")])
-
             if model.sketchOpMode == .extrude {
-                labeledField("Extrude distance", value: $model.extrudeDistance)
+                NumericField(title: "Extrude distance", value: $model.extrudeDistance)
             } else {
-                labeledField("Revolve angle", value: $model.revolveAngle)
+                NumericField(title: "Revolve angle", value: $model.revolveAngle)
             }
         }
-
 
         if let sketchErrorMessage = model.sketchErrorMessage {
             Text(sketchErrorMessage)
@@ -581,55 +494,100 @@ struct ToolPanelContent: View {
         }
     }
 
-    private static func toolHint(_ mode: ToolMode) -> String {
+    /// What an armed pen wants, in a few words; nothing for Select (U13: the
+    /// select hint was a standing paragraph).
+    private static func toolHint(_ mode: ToolMode) -> String? {
         switch mode {
-        case .none: return "Tap lines, circles, points or shapes to select them; drag to move, type a size, or constrain."
-        case .line: return "Line: drag from start to end. Ends snap to nearby points."
-        case .rectangle: return "Rect: drag from one corner to the opposite. Corners snap to nearby points."
-        case .circle: return "Circle: drag from the center outward. The center snaps to nearby points."
-        case .arc: return "Arc: drag from start to end, then touch where it should pass through."
-        case .arcCenter: return "Centre arc: drag from the centre to the start, then touch where it ends."
-        case .polygon: return "Polygon: drag from the centre to a corner (or the middle of a side)."
-        case .point: return "Point: tap to place one."
-        case .trim: return "Trim: tap a piece between crossings to remove it."
-        case .extend: return "Extend: tap near a line's or arc's end to grow it to the next curve."
+        case .none, .line, .rectangle, .circle, .point: return nil
+        case .arc: return "Drag start to end, then touch a point on the arc."
+        case .arcCenter: return "Drag centre to start, then touch where it ends."
+        case .polygon: return "Drag from the centre out."
+        case .trim: return "Tap a piece to cut it away."
+        case .extend: return "Tap near an end to grow it."
         }
     }
 
     // MARK: - Extrude/Revolve tool (ROADMAP.md Phase 6a)
 
-    /// The sketch's extrude/revolve tool, living in the sidebar rather than
-    /// as a pill floating in the 3D view (which is where Phase 5c put it,
-    /// and where it competed with the geometry it was sitting on top of).
-    ///
-    /// Ghosted until a region is actually selected: a sketch can hold
-    /// several disjoint closed regions, each extrudable to its own depth, so
-    /// "extrude" has no meaning until the user has said *which face*. The
-    /// hint below the button says which of the two reasons it's disabled --
-    /// nothing selected yet, or this sketch has no closed region at all --
-    /// since a permanently greyed-out button with no explanation is the
-    /// thing that makes an app feel broken.
+    /// A region selected: its distance and the button. U13: the direction
+    /// and Auto / New Body / Join / Cut fold under More -- the arrow already
+    /// covers the usual case (on a face, out joins and in cuts), and seven
+    /// segmented options stood between a region and its extrusion.
     @ViewBuilder
     private var extrudeRevolveTool: some View {
         if !model.isEditingExistingSketch, !model.canExtrudeSelectedRegion {
-            Text(model.regionCount == 0
-                 ? "No closed region yet -- a face needs a closed loop."
-                 : "Tap inside a face to select it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .panelText()
+            if model.regionCount == 0, model.toolMode == .none {
+                waiting("Close a shape to extrude it.")
+            } else if model.regionCount > 0, model.toolMode == .none, model.sketchSelectionDescription == nil {
+                waiting("Tap inside a shape to extrude it.")
+            }
         } else if !model.isEditingExistingSketch {
             Divider()
-
+            SegmentedButtons(selection: $model.sketchOpMode,
+                             options: [.init(value: .extrude, title: "Extrude"), .init(value: .revolve, title: "Revolve")])
             if model.sketchOpMode == .extrude {
-                labeledField("Extrude distance", value: $model.extrudeDistance)
-                    .disabled(!model.canExtrudeSelectedRegion)
+                NumericField(title: "Distance", value: $model.extrudeDistance)
+                // Before More, not after: opened, More's two rows pushed the
+                // button off the end of the iPhone's one-row panel (found by
+                // the U13 UI tests).
+                Button(Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("extrude.apply")
+                ExtrudeMoreOptions(model: model)
+            } else {
+                NumericField(title: "Angle", value: $model.revolveAngle, unit: "°")
+                Button("Revolve") { model.revolveSelectedRegion() }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("revolve.apply")
+            }
+            if model.sketchOpMode == .extrude, model.extrudeResult == .cut, model.extrudeDirection == .positive {
+                // Easy to do by accident after overriding the direction, and
+                // it silently produces a boolean that removes nothing.
+                Text("Cutting outward from the face won't remove any material.")
+                    .font(.caption).foregroundStyle(.orange).panelText()
+            }
+        }
+    }
 
-                // ROADMAP.md Phase 6b. Both pickers are shown for any sketch,
-                // not just a face-seated one -- the same choices are just as
-                // meaningful on a datum plane -- but the labels name the
-                // face's own normal when there is one, since "positive" is
-                // meaningless and "out of the face" is not.
+    private static func extrudeButtonTitle(for result: ExtrudeResult) -> String {
+        switch result {
+        case .auto, .newBody: return "Extrude"
+        case .join: return "Extrude and Join"
+        case .cut: return "Cut"
+        }
+    }
+
+    // MARK: - Fillet (U13: chamfer is a choice in it, not a second tool)
+
+    @ViewBuilder
+    private var filletInspector: some View {
+        panelHeader(model.filletChamferKind == .fillet ? "Fillet" : "Chamfer")
+        SegmentedButtons(selection: $model.filletChamferKind,
+                         options: [.init(value: .fillet, title: "Fillet"), .init(value: .chamfer, title: "Chamfer")])
+        if let body = model.filletTarget {
+            // No edges tapped rounds every edge (U13: no All / Tap switch).
+            let edges = model.pickedEdgePoints.count
+            Text(edges == 0 ? "\(body.name): every edge -- or tap edges to pick them."
+                 : "\(body.name): \(edges) edge\(edges == 1 ? "" : "s")")
+                .font(.caption).foregroundStyle(.secondary).panelText()
+            NumericField(title: model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue) {
+                // With a step already made, a typed value changes it (U8).
+                if model.hasFilletSession { model.applyFilletOrChamfer() }
+            }
+        } else {
+            waiting("Tap a body or its edges.")
+        }
+    }
+}
+
+/// Extrude's direction and what it makes, folded away (U13).
+private struct ExtrudeMoreOptions: View {
+    @ObservedObject var model: AppModel
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            VStack(alignment: .leading, spacing: 8) {
                 SegmentedButtons(
                     selection: $model.extrudeDirection,
                     options: [
@@ -637,8 +595,6 @@ struct ToolPanelContent: View {
                         .init(value: .negative, title: model.isSketchingOnAFace ? "Into" : "Down"),
                         .init(value: .symmetric, title: "Both"),
                     ])
-                .disabled(!model.canExtrudeSelectedRegion)
-
                 SegmentedButtons(
                     selection: $model.extrudeResult,
                     options: [
@@ -647,76 +603,55 @@ struct ToolPanelContent: View {
                         .init(value: .join, title: "Join"),
                         .init(value: .cut, title: "Cut"),
                     ])
-                Text("Or drag the arrow: on a face, out joins and in cuts.")
-                    .font(.caption2).foregroundStyle(.secondary).panelText()
-
-                Button(Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.canExtrudeSelectedRegion)
-            } else {
-                labeledField("Revolve angle", value: $model.revolveAngle)
-                    .disabled(!model.canExtrudeSelectedRegion)
-                Button("Revolve Selected Face") { model.revolveSelectedRegion() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.canExtrudeSelectedRegion)
             }
-
-            if model.sketchOpMode == .extrude, model.extrudeResult == .cut,
-                      model.extrudeDirection == .positive {
-                // Easy to do by accident after overriding the direction, and
-                // it silently produces a boolean that removes nothing.
-                Text("Cutting outward from the face won't remove any material.")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .panelText()
-            } else if model.regionCount > 1 {
-                Text("\(model.regionCount) faces -- extrude them one at a time, each to its own depth.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .panelText()
-            }
+            .padding(.top, 4)
+        } label: {
+            Text(summary).font(.caption)
         }
     }
 
-    // MARK: - Fillet/Chamfer (Phase 5)
-
-    @ViewBuilder
-    private var filletChamferSection: some View {
-        toolHeader(model.filletChamferKind == .fillet ? "Fillet" : "Chamfer")
-        Text(model.filletTarget.map { "On \($0.name)" } ?? "Tap a body's edge or face to pick the body.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-        labeledField(model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue) {
-            // With a step already made, a typed value changes it (U8).
-            if model.hasFilletSession { model.applyFilletOrChamfer() }
+    /// What's chosen, so a non-default choice isn't hidden behind the fold.
+    private var summary: String {
+        var parts: [String] = []
+        if model.extrudeDirection == .symmetric { parts.append("both ways") }
+        else if model.extrudeDirection == .negative, model.extrudeResult != .cut { parts.append(model.isSketchingOnAFace ? "into" : "down") }
+        switch model.extrudeResult {
+        case .auto: break
+        case .newBody: parts.append("new body")
+        case .join: parts.append("join")
+        case .cut: parts.append("cut")
         }
+        return parts.isEmpty ? "More" : "More: " + parts.joined(separator: ", ")
+    }
+}
 
-        SegmentedButtons(
-            selection: $model.edgeSelectionMode,
-            options: [.init(value: .all, title: "All edges"), .init(value: .tapToSelect, title: "Tap to select")])
+/// Move's turn and pivot, folded until there's a turn (U13).
+private struct MoveRotateSection: View {
+    @ObservedObject var model: AppModel
+    @State private var open = false
 
-        if model.edgeSelectionMode == .tapToSelect {
-            Text(model.pickedEdgePoints.isEmpty ? "Tap an edge in the viewport"
-                 : model.pickedEdgePoints.count == 1 ? "1 edge selected" : "\(model.pickedEdgePoints.count) edges selected")
+    var body: some View {
+        let turn = model.moveRotation
+        let turned = turn.x != 0 || turn.y != 0 || turn.z != 0
+        DisclosureGroup(isExpanded: Binding(get: { open || turned || model.pickingMovePivot }, set: { open = $0 })) {
+            VStack(alignment: .leading, spacing: 8) {
+                NumericField(title: "Rotate X", value: Binding(get: { turn.x }, set: {
+                    model.setMoveRotation(Vector3(x: $0, y: turn.y, z: turn.z)) }), unit: "°")
+                NumericField(title: "Rotate Y", value: Binding(get: { turn.y }, set: {
+                    model.setMoveRotation(Vector3(x: turn.x, y: $0, z: turn.z)) }), unit: "°")
+                NumericField(title: "Rotate Z", value: Binding(get: { turn.z }, set: {
+                    model.setMoveRotation(Vector3(x: turn.x, y: turn.y, z: $0)) }), unit: "°")
+                HStack(spacing: 6) {
+                    Button(model.pickingMovePivot ? "Tap a face or edge…" : "Pick Pivot") { model.pickingMovePivot.toggle() }
+                        .accessibilityIdentifier("move.pickPivot")
+                    Button("Centre Pivot") { model.resetMovePivot() }
+                }
+                .buttonStyle(.bordered)
                 .font(.caption)
-                .foregroundStyle(model.pickedEdgePoints.isEmpty ? .secondary : .primary)
-        }
-
-        if model.hasFilletSession {
-            Text("Applied -- drag the arrow or type to change it, tap more edges to add them.")
-                .font(.caption2).foregroundStyle(.secondary).panelText()
-        } else {
-            Text("Drag the arrow, or type and Apply.").font(.caption2).foregroundStyle(.secondary).panelText()
-            Button("Apply") { model.applyFilletOrChamfer() }
-                .disabled(model.filletTarget == nil || (model.edgeSelectionMode == .tapToSelect && model.pickedEdgePoints.isEmpty))
+            }
+            .padding(.top, 4)
+        } label: {
+            Text("Rotate").font(.caption)
         }
     }
-
-
-    /// `onCommit` runs when the user confirms (check button, or tapping away).
-    private func labeledField(_ title: String, value: Binding<Double>, onCommit: (() -> Void)? = nil) -> some View {
-        NumericField(title: title, value: value, onCommit: onCommit)
-    }
-
 }

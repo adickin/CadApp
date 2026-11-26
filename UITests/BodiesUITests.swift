@@ -4,7 +4,7 @@ import XCTest
 final class BodiesUITests: XCTestCase {
     /// Body 1 then Body 2, picked in the Outliner (the new box is selected
     /// after Add, so it's dropped first) -- selection order makes Body 1 the
-    /// target -- then Union from the Modify flyout.
+    /// target -- then Combine (U13; Join is its default) from the Smart menu.
     @MainActor
     private func twoBoxesUnited() -> XCUIApplication {
         let app = XCUIApplication.launchFresh()
@@ -16,7 +16,8 @@ final class BodiesUITests: XCTestCase {
         app.buttons["Body 2"].tap(); sleep(1)
         app.buttons["Body 1"].tap(); sleep(1)
         app.buttons["Body 2"].tap(); sleep(1)
-        app.buttons["smart.union"].tap(); sleep(2) // ROADMAP.md U3: from the Smart menu
+        app.buttons["smart.combine"].tap(); sleep(2) // ROADMAP.md U3: from the Smart menu
+        app.done()
 
         return app
     }

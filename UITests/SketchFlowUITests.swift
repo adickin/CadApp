@@ -2,14 +2,14 @@ import XCTest
 
 /// ROADMAP.md Phase U4: the sketching flow.
 final class SketchFlowUITests: XCTestCase {
-    /// Double-tapping a flat face looks at it and opens a sketch on it, with
-    /// Line armed: a drag straight away draws.
+    /// Sketch on a selected flat face: it opens straight away, with Line
+    /// armed -- a drag draws. (Double-tap only looks since U13.)
     @MainActor
-    func testDoubleTapAFaceToSketchOnItWithLineArmed() throws {
+    func testSketchOnAFaceWithLineArmed() throws {
         let app = XCUIApplication.launchFresh(preset: "fingerOnly")
         app.addBox()
-        app.at(700, 330).tap(); sleep(1) // clear the selection (and the Move that came with it)
-        app.centre.doubleTap(); sleep(2)
+        app.centre.tap(); sleep(1) // the top face
+        app.useTool("sketch", in: "sketch")
         XCTAssertTrue(app.buttons["Finish Sketch"].exists, "a sketch should be open on the face")
         let c = XCUIApplication.centre
         app.at(c.x - 40, c.y).press(forDuration: 0.3, thenDragTo: app.at(c.x + 40, c.y)); sleep(1)
@@ -22,9 +22,9 @@ final class SketchFlowUITests: XCTestCase {
     func testConstraintGlyphCanBeSelectedAndDeleted() throws {
         let app = XCUIApplication.launchFresh(preset: "fingerOnly")
         let c = XCUIApplication.centre
-        // Double-tap the ground grid: a sketch on Top (XY), looking straight
-        // down, so screen-horizontal is the plane's X.
-        app.centre.doubleTap(); sleep(2)
+        // A sketch on Top (XY), looking straight down, so screen-horizontal
+        // is the plane's X.
+        app.sketchOnGrid()
         XCTAssertTrue(app.buttons["Finish Sketch"].exists)
         app.at(c.x - 80, c.y + 40).press(forDuration: 0.3, thenDragTo: app.at(c.x + 80, c.y + 40)); sleep(1)
         let glyph = app.buttons["glyph"].firstMatch
@@ -41,7 +41,7 @@ final class SketchFlowUITests: XCTestCase {
     func testTwoLinesGiveAnAngle() throws {
         let app = XCUIApplication.launchFresh(preset: "fingerOnly")
         let c = XCUIApplication.centre
-        app.centre.doubleTap(); sleep(2) // sketch on the grid, from straight above
+        app.sketchOnGrid()
         // Two separate strokes, the second steep; Line is one-shot, so re-arm it.
         let a1 = CGPoint(x: c.x - 150, y: c.y + 60), a2 = CGPoint(x: c.x - 30, y: c.y + 60)
         let b1 = CGPoint(x: c.x + 30, y: c.y + 60), b2 = CGPoint(x: c.x + 90, y: c.y - 40)

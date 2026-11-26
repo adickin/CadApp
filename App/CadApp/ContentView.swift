@@ -8,15 +8,21 @@ import CadKernel
 /// ~57% of an iPhone 14 Pro's landscape screen.
 struct ContentView: View {
     @StateObject private var model = AppModel()
-    @StateObject private var labelOverlay = SketchLabelOverlay()
-    @StateObject private var handleOverlay = DragHandleOverlay()
-    @StateObject private var moveOverlay = MoveHandleOverlay()
-    @StateObject private var ringOverlay = RotateRingOverlay()
-    @StateObject private var measureOverlay = MeasureLabelOverlay()
-    @StateObject private var anchorOverlay = SelectionAnchorOverlay()
-    @StateObject private var pivotOverlay = PivotOverlay()
-    @StateObject private var glyphOverlay = GlyphOverlay()
-    @StateObject private var boxOverlay = BoxSelectOverlay()
+    /// The overlays the renderer re-projects as the camera moves. Held, not
+    /// observed (U13): as `@StateObject`s here, each of their per-frame
+    /// updates re-ran this whole view -- the chrome, and `MetalView`'s
+    /// update -- 60 times a second while anything was on the canvas. Only
+    /// the layer that draws each one observes it now.
+    @State private var overlays = Overlays()
+    private var labelOverlay: SketchLabelOverlay { overlays.label }
+    private var handleOverlay: DragHandleOverlay { overlays.handle }
+    private var moveOverlay: MoveHandleOverlay { overlays.move }
+    private var ringOverlay: RotateRingOverlay { overlays.ring }
+    private var measureOverlay: MeasureLabelOverlay { overlays.measure }
+    private var anchorOverlay: SelectionAnchorOverlay { overlays.anchor }
+    private var pivotOverlay: PivotOverlay { overlays.pivot }
+    private var glyphOverlay: GlyphOverlay { overlays.glyph }
+    private var boxOverlay: BoxSelectOverlay { overlays.box }
     /// ROADMAP.md Phase 5h: lets a dimension label's drag gesture convert
     /// its own screen position to a sketch-plane point, same unprojection
     /// raw touches already use -- filled in by `MetalView.updateUIView`.
@@ -53,7 +59,10 @@ struct ContentView: View {
         // profiles and the document are already autosaved, only the draft
         // goes, so coming back never shows half-drawn strokes.
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { model.discardUnfinishedSketch() }
+            if phase != .active {
+                model.discardUnfinishedSketch()
+                model.flushAutosave()
+            }
         }
         .onChange(of: panelKey) { _, _ in panelAnchor = anchorOverlay.point }
         .onChange(of: model.activeSketchIsPresent) { _, _ in openRailGroup = nil }
@@ -101,7 +110,8 @@ struct ContentView: View {
             toolMode: model.toolMode,
             sketchDatum: model.sketchDatum,
             inputPreset: model.inputPreset,
-            twistOrbits: model.twistOrbits,
+            geometryRevision: model.meshRevision,
+            onGridStepChanged: { model.gridStep = $0 },
             selectionHighlight: model.selectionHighlight,
             onTap: { hideKeyboard(); openRailGroup = nil; model.handleTap($0) },
             onPencilSeen: { model.notePencilSeen() },
@@ -149,13 +159,7 @@ struct ContentView: View {
             // grab-the-line path from Phase 5g left the label itself
             // undraggable (it's a SwiftUI view sitting on top of
             // `MetalView` and never receives a raw touch at all).
-            ForEach(labelOverlay.labels) { label in
-                SketchDimensionLabelButton(label: label, model: model, unprojector: unprojector)
-                    // ROADMAP.md Phase 6l: with a draw tool armed, a
-                    // stroke that starts on a label must draw, not
-                    // select the label's entity.
-                    .allowsHitTesting(model.toolMode == .none)
-            }
+            SketchLabelLayer(overlay: labelOverlay, model: model, unprojector: unprojector)
 
             GlyphLayer(overlay: glyphOverlay, model: model)
             DragHandleLayer(overlay: handleOverlay, model: model, unprojector: unprojector)
@@ -202,7 +206,7 @@ struct ContentView: View {
         ZStack(alignment: .topLeading) {
             // Top bar.
             HStack(alignment: .top) {
-                TopBarLeading(model: model, panelStyle: $panelStyle) { confirmingClear = true }
+                TopBarLeading(model: model) { confirmingClear = true }
                 Spacer(minLength: 8)
                 TopBarTrailing(model: model, sidebarOpen: $sidebarOpen) { export($0) }
             }
@@ -274,6 +278,7 @@ struct ContentView: View {
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .sheet(isPresented: $model.hotkeyEditorOpen) { HotkeyEditorView(model: model) }
+        .sheet(isPresented: $model.settingsOpen) { SettingsView(model: model, panelStyle: $panelStyle) }
     }
 
     private func export(_ makeURL: () throws -> URL) {
@@ -281,6 +286,36 @@ struct ContentView: View {
             shareURL = try makeURL()
         } catch {
             exportError = "\(error)"
+        }
+    }
+}
+
+/// The canvas overlays' models, in one box `ContentView` holds without
+/// observing (see `ContentView.overlays`).
+final class Overlays {
+    let label = SketchLabelOverlay()
+    let handle = DragHandleOverlay()
+    let move = MoveHandleOverlay()
+    let ring = RotateRingOverlay()
+    let measure = MeasureLabelOverlay()
+    let anchor = SelectionAnchorOverlay()
+    let pivot = PivotOverlay()
+    let glyph = GlyphOverlay()
+    let box = BoxSelectOverlay()
+}
+
+/// The sketch's dimension labels: the only view that redraws when they move.
+struct SketchLabelLayer: View {
+    @ObservedObject var overlay: SketchLabelOverlay
+    @ObservedObject var model: AppModel
+    let unprojector: SketchPlaneUnprojector
+
+    var body: some View {
+        ForEach(overlay.labels) { label in
+            SketchDimensionLabelButton(label: label, model: model, unprojector: unprojector)
+                // ROADMAP.md Phase 6l: with a draw tool armed, a stroke that
+                // starts on a label must draw, not select the label's entity.
+                .allowsHitTesting(model.toolMode == .none)
         }
     }
 }

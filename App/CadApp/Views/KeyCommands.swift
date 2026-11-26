@@ -46,6 +46,9 @@ struct KeyCommands: View {
             Button { model.deleteKey() } label: { Color.clear }
                 .keyboardShortcut(.delete, modifiers: [])
                 .disabled(standAside)
+            Button { model.returnKey() } label: { Color.clear }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(standAside)
             Button { model.commandSearchOpen = true } label: { Color.clear }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(standAside)

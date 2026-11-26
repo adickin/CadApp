@@ -36,6 +36,10 @@ struct SketchDimensionLabelButton: View {
             .foregroundStyle(.tint)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
+            // U13: a size the user hasn't set, on something not selected, is
+            // faint -- still there to tap, but not competing with the
+            // dimensions that matter.
+            .opacity(label.emphasized || dragAnchor != nil ? 1 : 0.45)
             // Opaque, not `.thinMaterial`: the pill has to *break* the
             // dimension line it sits on for `|<---28.8--->|` to read as one
             // annotation rather than a number scribbled over a line

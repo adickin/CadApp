@@ -5,6 +5,48 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U13: Simplify, and make it fast
+
+From "it feels so complex to use": 19 simplifications across the panels,
+the 3D view and the grids, and six performance fixes found on the way. See
+ROADMAP.md Phase U13 (including UI design doc deviations 3-6).
+
+### Changed
+- Every tool panel (and the extrusion editor and History step settings)
+  finishes with ✓ or backs out with ✕ (`confirmPanel` / `cancelPanel`,
+  `panelStartDoc`); Return and Esc do the same. Mirror, Pattern and Shell
+  preview live.
+- Selecting no longer starts a tool (Move, Push/Pull aren't defaults). A tap
+  replaces the selection; Select Multiple (view options) adds. A finger
+  double-tap only looks. A two-finger twist always orbits.
+- Tools merged: Push/Pull (flat or curved face; was + Offset Face), Combine
+  (was Union / Subtract / Intersect), Fillet (with Chamfer), Arc (with
+  Centre Arc). `ToolID` cases `subtract`, `intersect`, `chamfer`,
+  `offsetFace`, `arcCenter` removed, `union` renamed `combine`; search finds
+  them by their old names (`ToolSpec.aliases`). Hotkey H freed, U is Combine.
+- The rail is Sketch, Create and Measure (`RailGroup` is `sketch`, `create`);
+  in a sketch, a flat strip of the sketch tools.
+- Extrude's direction and result fold under More. Move's rotation folds
+  under Rotate. Fillet's edges: none tapped means all. Standing hints removed.
+- Input preset and panel style moved to a Settings sheet; the twist setting
+  is gone. The first Pencil touch says it now draws; a sketch's top bar
+  shows what draws.
+- Grid: one procedural grid (ground, or the sketch plane), spacing following
+  the zoom (`GlyphSnap.step`), fading with distance and angle; XZ/YZ only
+  head-on; axis colours by world axis; step shown by the units. Move snaps
+  to the same step.
+- Sketch dimension labels are faint unless driving or selected.
+
+### Fixed (performance)
+- Model GPU buffers were rebuilt on every SwiftUI update; now on geometry
+  change only (`meshRevision`).
+- `ContentView` re-rendered every frame (it observed the per-frame overlay
+  models); labels re-published every frame.
+- Autosave encoded and wrote the document on the main thread on every
+  evaluation; now debounced in the background, flushed on backgrounding.
+- Every evaluation re-tessellated every body; now cached per `Shape`.
+- Push/Pull's outline scanned the whole mesh per read; cached.
+
 ## [Unreleased] — Phase U12: Follow-ups from U8-U11
 
 Built ahead of Phase D, so ROADMAP items 1 (Phase D findings) and 2 (Esc /

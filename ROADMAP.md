@@ -2504,6 +2504,177 @@ overrode its rows' identifiers (SwiftUI propagates it); removed.
   parts; a heavy model may lag). Section-only caps aren't pickable.
 - [ ] Folders can't be reordered by drag; no drag-and-drop in the Outliner.
 
+## Phase U13 — Simplify, and make it fast — STATUS: implemented, kernel- and simulator-UI-tested, on-device confirmation pending
+
+Adam (2026-11-25): "it feels so complex to use." A review of the panels, the
+3D view and the grids found 19 things that made the app harder than it
+needed to be, plus several performance problems found while fixing them.
+All are fixed here. Several go against parts of the UI design doc; they're
+listed as deviations 3-6 below, and the doc should be updated to match.
+
+**Decided deviations from the UI doc (U13):**
+
+3. **Nothing starts on its own.** Doc SS4 has a selection's default tool
+   start by itself ("selecting a body turns on Move straight away"). In use,
+   every selection put a manipulator (three arrows, three rings, a pivot)
+   or a push/pull arrow on the model, and those sat on the faces the next
+   tap was for. Selecting now only selects; the Smart menu offers the tools.
+4. **Double-tap only looks.** Doc SS2/SS5 has a finger double-tap on a flat
+   face look at it *and open a sketch*. People double-tap to look; the
+   sketch they didn't want then needed a Cancel (with a confirm). Now a
+   double-tap looks square on at a flat face or plane, frames the body for
+   anything else, and looks straight down at the ground grid.
+5. **A tap replaces the selection.** Doc SS4's tap toggled items in and out,
+   so a second face added to the first (and ended the auto-started
+   Push/Pull). A plain tap now replaces; tapping what's already selected
+   keeps it (so a double-tap's two taps don't cancel out). **Select Multiple**
+   (view options) makes taps add and remove. Tools that collect several
+   picks -- Shell, Fillet, Measure, Replace Face -- always add. Box select
+   still adds; Outliner rows still toggle. The sketch's own taps are
+   unchanged (they accumulate: constraints need two lines).
+6. **The rail is Sketch, Create and Measure.** Doc SS3/SS6's four flyouts
+   (Sketch, Create, Modify, Arrange) put every tool one tap deep, mostly
+   greyed out. Modify and Arrange tools all act on a selection, so the
+   Smart menu, command search and hotkeys reach them. In a sketch the rail
+   is a flat strip of the sketch tools (no flyout).
+
+### Panels
+
+1. [x] **One way to finish, one way to back out.** Every tool panel, the
+   extrusion editor and a History step's settings have ✕ and ✓ in the same
+   place (`AppModel.confirmPanel` / `cancelPanel`). ✓ keeps what the panel
+   shows (it adds the Box, Cylinder or Plane, and applies a Fillet, Shell,
+   Pattern or Replace Face not yet applied); ✕ puts the document back to
+   `panelStartDoc`, captured when the panel opened -- one undo step, so undo
+   brings the work back. An undo mid-tool moves `panelStartDoc` to the
+   undone state, so ✕ never redoes. Return is ✓ and Esc is ✕ on a keyboard.
+   Replaced: Done; Cancel + Add Box / Add Cylinder; Add Plane; Apply then
+   live; one-shot Mirror and Replace buttons.
+2. [x] **Live where it can be.** Mirror (new `mirrorSessionNode`), Pattern
+   (from the moment there's a body) and Shell (from the first face; each
+   further face tapped opens too) preview live. Shell only accepts a tapped
+   face that lies on an outer face of the body as it was -- the new inner
+   walls aren't faces OCCT could open. Replace Face applies on ✓: a live
+   preview would move the face its plan is picked from. Fillet applies on
+   its first drag, typed value or ✓, as in U8 (filleting every edge of a
+   body the moment the tool opens would be slow and often fail).
+3. [x] **Merged tools.** Push/Pull takes any face: a flat one pushes or
+   pulls, a curved one is offset (the Offset Face tool is gone; the
+   operation stays). **Combine** replaces Union / Subtract / Intersect: it
+   joins at once and its panel switches to Cut or Intersect in place
+   (`combineSessionNodes`). **Fillet**'s panel has Fillet / Chamfer (the
+   Chamfer tool is gone). **Arc** has 3 points / Centre (Centre Arc is
+   gone; `arcForm` remembers the choice). Search still finds them by their
+   old names (`ToolSpec.aliases`); stored usage counts and hotkey remaps
+   naming a removed tool are skipped. Hotkeys: H (Chamfer) is free, U is
+   Combine.
+4. [x] **Extruding a sketch region:** distance and Extrude (or Revolve,
+   chosen above it), with direction and Auto / New Body / Join / Cut
+   folded under **More**. The fold's label names any non-default choice
+   ("More: cut"), so nothing chosen is hidden.
+5. [x] **Hints only for what a tool is waiting for.** Standing instructions
+   ("Or drag the arrow", "Later steps rebuild from this one", the Measure
+   legend, the select-mode paragraph) are gone. Shell's OCCT warning shows
+   only when the body has a fillet or chamfer.
+6. [x] **Settings.** Input preset and tool panel style moved from the app
+   menu to a Settings sheet (`-openSettings` opens it for tests). The twist
+   setting is gone (see 3D view 3).
+7. [x] **Smaller ones.** Move shows X / Y / Z; its turn and pivot fold under
+   Rotate, which opens itself once there's a turn. Fillet has no
+   All / Tap switch: no edges tapped means every edge. A flat face or plane
+   tapped while choosing where to sketch starts the sketch.
+
+### 3D view
+
+1. [x] Nothing starts on selection (deviation 3). `isDefault` is off for
+   Move and Push/Pull; `autoStartedTool` and `autoStartDefaultTool` are gone.
+2. [x] Double-tap only looks (deviation 4). `lookAtAndSketch` is now `lookAt`.
+3. [x] **Pencil and twist.** The first Pencil touch still switches
+   Automatic to Pencil-draws, but now says so once (`AppModel.notice`), and
+   the sketch's top bar shows what draws (pencil or finger icon). A
+   two-finger twist always orbits (`IntentMapper`; `IntentContext.twistOrbits`
+   removed) -- it used to orbit or do nothing depending on the preset, a
+   setting, and whether a pen was armed.
+4. [x] Tap replaces; Select Multiple adds (deviation 5).
+5. [x] **Quieter sketch labels.** A line's or circle's current size is faint
+   unless it's a dimension the user set or it's selected
+   (`SketchDimensionLabel.driving` / `emphasized`). Still tappable.
+
+### Grids
+
+1. [x] **One procedural grid** (`vertex_grid` / `fragment_grid`): the ground
+   (XY) grid, with the XZ and YZ grids shown only when looked at nearly
+   square on (Front / Right views). Before: three fixed 200 mm grids
+   crossing at the origin, always drawn, opaque.
+2. [x] **One grid while sketching:** the sketch plane's replaces the world
+   grid. Before: a second grid with a different spacing on the same plane.
+3. [x] **Axis colours by world axis:** a sketch's axes are red / green /
+   blue by the world axis they lie along (grey if neither). Before: a Front
+   sketch's "Y" was green while the same line is world Z, blue.
+4. [x] **Spacing follows the zoom:** minor lines at `GlyphSnap.step` (the
+   step drags snap to, 0.1 ... 100 mm, at least ~18 pt apart), majors ten
+   times that; minor lines fade before they crowd; the grid fades with
+   distance and at grazing angles and follows where the camera looks. The
+   step shows beside the units ("mm · grid 10").
+5. [x] **Snapping matches what's drawn:** Move's arrows snap to the same
+   zoom-following step (was a fixed 10 mm under a 20 mm grid). Sketch
+   strokes don't snap to the grid -- the grid is visual there, as before.
+
+### Performance (found while fixing the above)
+
+1. [x] **The whole model was re-uploaded to the GPU on every SwiftUI
+   update.** `MetalView.updateUIView` called `Renderer.update(mesh:)` and
+   `update(edges:)` unconditionally, and they rebuilt the vertex and index
+   buffers each time. Now gated on `AppModel.meshRevision`; the sketch
+   layers skip unchanged input.
+2. [x] **...and SwiftUI updated every frame.** `ContentView` held the
+   per-frame overlay models (label, glyph and handle positions) as
+   `@StateObject`s, so each re-projection re-ran its whole body -- and with
+   it item 1 -- 60 times a second whenever anything was overlaid. They're
+   now held in a plain `Overlays` box; only the layer drawing each one
+   observes it. Dimension labels were also published every frame even with
+   the camera still; now only when they move.
+3. [x] **Autosave ran on the main thread on every evaluation** -- encoding
+   the whole document as pretty-printed JSON and writing it to disk on
+   every frame of a drag. Now debounced (0.5 s) on a background queue, and
+   flushed when the app leaves the foreground.
+4. [x] **Every evaluation re-meshed every body.** Each body was copied and
+   re-tessellated even when unchanged -- dragging one body's push/pull
+   re-meshed all the others every frame. Meshes are now cached by the
+   evaluator's `Shape` object (it returns the same one for an unchanged
+   node) and deflection; only changed bodies go to the kernel.
+5. [x] **Push/Pull's arrow scanned the whole mesh** for its face's outline
+   every time the handles were read; cached per mesh revision and face.
+6. [x] **The sketch grid's buffer was rebuilt on every SwiftUI update**;
+   replaced by the procedural grid (no buffer).
+
+**Tests (at commit, 2026-11-25):** kernel 321, all passing (3 new: merged
+tools found by old names, stored remaps of removed tools skipped, twist
+always orbits). UI: updated for the new flows, plus new tests for ✕ undoing
+a tool's work, tap-replaces / Select Multiple, double-tap only looking, the
+slim rail and one Arc tool, search by old names, and Push/Pull offsetting a
+curved face. **The full UI suite has not had a clean run yet.** The first
+run crashed at launch (the autosave isolation bug, fixed); the second was
+still running at commit, with its failures so far all from one real bug it
+found -- the iPhone panel's one row pushed Extrude out of reach once More
+was opened (fixed: Extrude now comes before More). Re-run before calling
+this phase done. Installed on Adam's iPhone 14 Pro for Phase D.
+
+**Still genuinely open:**
+
+- [ ] Nothing confirmed on device -- this changes how the app feels more
+  than any phase since U2, so it goes into Phase D's checklist: tap vs
+  Select Multiple, double-tap, always-on twist orbit (a pinch with a little
+  turn in it may now orbit -- watch for it), the grid's fades and
+  thresholds, the faint labels' contrast.
+- [ ] The UI design doc (`~/work/research/cad-ui-design-doc.md`) still
+  describes the behaviour deviations 3-6 replace.
+- [ ] Section caps still recompute for every body on each model change
+  (U12's open item; unchanged).
+- [ ] ✕ after Measure removes the measurements it added, like any other
+  tool's work. Consistent, but measurements are annotations, not geometry
+  -- revisit if it surprises on device.
+
 ## Phase 6 — Export, Files, polish (= M6, in full)
 
 STEP AP214 fallback writer, `UIDocumentBrowserViewController` + UTI

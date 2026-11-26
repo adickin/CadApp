@@ -226,19 +226,7 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
     // repurposed here (these lines aren't pickable, and aren't per-entity)
     // as a kind tag -- 1 = X axis (red), 2 = Y axis (green), else a plain
     // grid line (dim neutral).
-    if (uniforms.lineKind == 2) {
-        EdgeFragmentOut out;
-        float3 color = in.edgeId == 1 ? float3(0.85, 0.25, 0.25)
-                     : in.edgeId == 2 ? float3(0.25, 0.75, 0.35)
-                                      : float3(0.45, 0.45, 0.48);
-        out.color = float4(color, 1.0);
-        out.id = 0;
-        return out;
-    }
-
-    // The always-visible world reference planes (kind 6): faint grids on XY/XZ/YZ and
-    // the X (red) / Y (green) / Z (blue) axes, dimmer than the active
-    // sketch plane's own grid so that one still reads as "where I'm drawing".
+    // The world Z axis beside the ground grid (kind 6, U13); 1/2/3 = X/Y/Z.
     if (uniforms.lineKind == 6) {
         EdgeFragmentOut out;
         float3 color = in.edgeId == 1 ? float3(0.75, 0.25, 0.25)
@@ -338,5 +326,92 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
     EdgeFragmentOut out;
     out.color = float4(color, 1.0);
     out.id = encodedId;
+    return out;
+}
+
+// MARK: - Grid (ROADMAP.md U13)
+//
+// One procedural grid per plane: a quad around where the camera looks, with
+// the lines worked out per pixel -- so the spacing can follow the zoom, minor
+// lines fade before they crowd, and the whole grid fades with distance and at
+// grazing angles. Must match Renderer.GridParams field for field.
+
+struct GridParams {
+    float4 origin;
+    float4 u;
+    float4 v;
+    float4 uColor;   // the line along u (v = 0); alpha 0: none
+    float4 vColor;   // the line along v (u = 0)
+    float4 steps;    // minor, major, quad half-size, fade radius (mm)
+    float4 misc;     // strength, head-on only, quad centre (u, v)
+};
+
+struct GridVertexOut {
+    float4 position [[position]];
+    float2 local;
+    float3 world;
+};
+
+vertex GridVertexOut vertex_grid(uint vid [[vertex_id]],
+                                 constant Uniforms& uniforms [[buffer(1)]],
+                                 constant GridParams& g [[buffer(3)]]) {
+    const float2 corners[6] = { float2(-1, -1), float2(1, -1), float2(1, 1),
+                                float2(-1, -1), float2(1, 1), float2(-1, 1) };
+    float2 local = g.misc.zw + corners[vid] * g.steps.z;
+    float3 world = g.origin.xyz + g.u.xyz * local.x + g.v.xyz * local.y;
+    GridVertexOut out;
+    out.position = uniforms.modelViewProjection * float4(world, 1.0);
+    out.local = local;
+    out.world = world;
+    return out;
+}
+
+// How much of a line of `widthPx` pixels covers this pixel, for lines every
+// `step` along each axis.
+static float gridLines(float2 p, float step, float widthPx) {
+    float2 cell = p / step;
+    float2 d = abs(fract(cell - 0.5) - 0.5) / (fwidth(cell) * widthPx);
+    return 1.0 - min(min(d.x, d.y), 1.0);
+}
+
+static float axisLine(float c, float widthPx) {
+    return 1.0 - min(abs(c) / (fwidth(c) * widthPx), 1.0);
+}
+
+fragment EdgeFragmentOut fragment_grid(GridVertexOut in [[stage_in]],
+                                       constant Uniforms& uniforms [[buffer(1)]],
+                                       constant GridParams& g [[buffer(3)]]) {
+    float2 p = in.local;
+    // Minor lines go before they're a few pixels apart (they'd be a haze).
+    float2 perPixel = fwidth(p / g.steps.x);
+    float density = max(perPixel.x, perPixel.y);
+    float minor = gridLines(p, g.steps.x, 1.0) * (1.0 - smoothstep(0.12, 0.3, density));
+    float major = gridLines(p, g.steps.y, 1.5);
+
+    float3 color = float3(0.55, 0.57, 0.62);
+    float alpha = max(minor * 0.16, major * 0.34);
+    if (g.uColor.a > 0) {
+        float a = axisLine(p.y, 1.8);
+        color = mix(color, g.uColor.rgb, a);
+        alpha = max(alpha, a * 0.85);
+    }
+    if (g.vColor.a > 0) {
+        float a = axisLine(p.x, 1.8);
+        color = mix(color, g.vColor.rgb, a);
+        alpha = max(alpha, a * 0.85);
+    }
+
+    // Fade out towards the quad's edge, and at grazing angles; the upright
+    // world planes (head-on only) show only when looked at square on.
+    alpha *= 1.0 - smoothstep(g.steps.w * 0.5, g.steps.w, length(p - g.misc.zw));
+    float3 normal = normalize(cross(g.u.xyz, g.v.xyz));
+    float facing = abs(dot(normal, normalize(uniforms.eye.xyz - in.world)));
+    alpha *= g.misc.y > 0.5 ? smoothstep(0.985, 0.998, facing) : smoothstep(0.04, 0.3, facing);
+    alpha *= g.misc.x;
+    if (alpha < 0.004) discard_fragment();
+
+    EdgeFragmentOut out;
+    out.color = float4(color, alpha);
+    out.id = 0;
     return out;
 }

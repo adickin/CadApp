@@ -27,7 +27,7 @@ extension AppModel {
             if tool == nil && !interaction.isSketching { discardPrimitivePreview() } else { commitPrimitivePreview() }
         }
         switch old.activeTool {
-        case .fillet?, .chamfer?: filletSessionNode = nil
+        case .fillet?: filletSessionNode = nil
         case .move?:
             moveCopySession = nil
             pickingMovePivot = false
@@ -35,6 +35,10 @@ extension AppModel {
         default: break
         }
         endModifySessionsIfNeeded()
+        // ✕ goes back to the model as it was when this tool opened (U13).
+        // After the preview above is committed or dropped, so it's part of
+        // what ✕ keeps when one tool hands over to another.
+        if tool != nil { notePanelOpened() } else if selectedExtrudeID == nil && editingStepID == nil { panelStartDoc = nil }
         switch tool {
         case .box?: startPrimitivePreview(.box)
         case .cylinder?: startPrimitivePreview(.cylinder)
@@ -323,7 +327,7 @@ extension AppModel {
     /// A radius drag (from the snapshot): the session's step re-made at
     /// `value`, or -- with no Fillet tool open -- the History step's radius.
     func applyFilletHandle(_ value: Double) {
-        if activeTool == .fillet || activeTool == .chamfer {
+        if activeTool == .fillet {
             filletChamferValue = value
             if let node = filletSessionNode, doc.nodes[node] != nil, let input = filletSessionInput,
                let operation = filletOperation(on: input, value: value) {
@@ -346,7 +350,7 @@ extension AppModel {
     /// rounds the new set (one undo step). Picking another body ends the
     /// session -- a fillet is one step on one body.
     func refreshFilletSession() {
-        guard activeTool == .fillet || activeTool == .chamfer, let node = filletSessionNode else { return }
+        guard activeTool == .fillet, let node = filletSessionNode else { return }
         guard doc.nodes[node] != nil, let input = filletSessionInput,
               doc.body(containing: node)?.base == filletTarget?.base else {
             filletSessionNode = nil

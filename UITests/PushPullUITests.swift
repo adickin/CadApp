@@ -3,13 +3,16 @@ import XCTest
 /// ROADMAP.md Phase U5: drag glyphs -- push/pull a face, extrude a sketch
 /// region by dragging (out joins, in cuts on a face).
 final class PushPullUITests: XCTestCase {
-    /// Selecting a flat face starts Push/Pull (its default) with an arrow
-    /// beside the face, not on it; a typed distance pushes, a negative pulls.
+    /// Push/Pull on a flat face: an arrow beside the face, not on it; a
+    /// typed distance pushes, a negative pulls. (Since U13 selecting the face
+    /// alone doesn't start it.)
     @MainActor
     func testPushAndPullAFace() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         app.centre.tap(); sleep(1)
+        XCTAssertFalse(app.descendants(matching: .any)["pushPullArrow"].exists, "selecting only selects")
+        app.useTool("pushPull", in: "modify")
         let arrow = app.descendants(matching: .any)["pushPullArrow"]
         XCTAssertTrue(arrow.exists, "a selected flat face shows the push/pull arrow")
         XCTAssertFalse(arrow.frame.contains(XCUIApplication.centre), "the arrow sits off the face it drives")
@@ -35,6 +38,7 @@ final class PushPullUITests: XCTestCase {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         app.centre.tap(); sleep(1)
+        app.useTool("pushPull", in: "modify")
         let arrow = app.descendants(matching: .any)["pushPullArrow"]
         XCTAssertTrue(arrow.exists)
         let start = arrow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

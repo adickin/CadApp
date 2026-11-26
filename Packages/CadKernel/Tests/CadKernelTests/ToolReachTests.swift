@@ -12,6 +12,27 @@ final class ToolReachTests: XCTestCase {
         XCTAssertTrue(CommandSearch.results(for: "zzz", context: .model).isEmpty)
     }
 
+    /// U13: the merged tools are still found by their old names.
+    func testSearchFindsMergedToolsByTheirOldNames() {
+        XCTAssertEqual(ids(CommandSearch.results(for: "chamfer", context: .model)).first, .fillet)
+        XCTAssertEqual(ids(CommandSearch.results(for: "offset face", context: .model)).first, .pushPull)
+        XCTAssertEqual(ids(CommandSearch.results(for: "union", context: .model)).first, .combine)
+        XCTAssertEqual(ids(CommandSearch.results(for: "subtract", context: .model)).first, .combine)
+        XCTAssertEqual(ids(CommandSearch.results(for: "centre arc", context: .sketch)).first, .arc)
+        // A title match still beats an alias: "pattern" isn't an alias of anything.
+        XCTAssertEqual(ids(CommandSearch.results(for: "pat", context: .model)).first, .pattern)
+    }
+
+    /// U13: a stored remap naming a tool that no longer exists is skipped,
+    /// not a crash -- `HotkeyMap` reads UserDefaults written by older builds.
+    func testHotkeyMapIgnoresRemovedTools() {
+        var map = HotkeyMap()
+        map.overrides["chamfer"] = "h"
+        map.overrides["union"] = "j"
+        XCTAssertNil(map.keys(in: .model)["h"])
+        XCTAssertEqual(map.keys(in: .model)["u"], .combine)
+    }
+
     func testSearchStaysInItsContext() {
         XCTAssertEqual(ids(CommandSearch.results(for: "line", context: .sketch)).first, .line)
         XCTAssertFalse(ids(CommandSearch.results(for: "line", context: .model)).contains(.line))

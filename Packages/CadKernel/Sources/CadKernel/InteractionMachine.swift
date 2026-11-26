@@ -36,7 +36,7 @@ public enum SketchDrawTool: String, CaseIterable, Hashable, Sendable {
         case .rectangle: return .rectangle
         case .circle: return .circle
         case .arc: return .arc
-        case .arcCenter: return .arcCenter
+        case .arcCenter: return .arc // one Arc tool, two forms (U13)
         case .polygon: return .polygon
         case .point: return .point
         case .trim: return .trim
@@ -50,7 +50,6 @@ public enum SketchDrawTool: String, CaseIterable, Hashable, Sendable {
         case .rectangle: self = .rectangle
         case .circle: self = .circle
         case .arc: self = .arc
-        case .arcCenter: self = .arcCenter
         case .polygon: self = .polygon
         case .point: self = .point
         case .trim: self = .trim
@@ -126,7 +125,8 @@ public struct InteractionMachine: Hashable, Sendable {
         case (.sketch, .invoke(let tool)):
             // A sketch tool acts on the sketch selection; a pen arms.
             if let pen = SketchDrawTool(tool) {
-                if case .sketch(let armed) = state { state = .sketch(drawTool: armed == pen ? nil : pen) }
+                // Either form of the armed tool (Arc's two, U13) counts as it.
+                if case .sketch(let armed) = state { state = .sketch(drawTool: armed?.toolID == pen.toolID ? nil : pen) }
                 return true
             }
             return ToolRegistry.spec(tool).context == .sketch

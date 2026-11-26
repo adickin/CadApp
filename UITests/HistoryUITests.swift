@@ -8,7 +8,8 @@ final class HistoryUITests: XCTestCase {
     func testEditingAnEarlierStep() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
-        app.centre.tap(); sleep(1) // the top face: Push/Pull starts
+        app.centre.tap(); sleep(1) // the top face
+        app.useTool("pushPull", in: "modify")
         app.buttons["pushPullArrow.value"].tap(); sleep(1)
         app.buttons["key.5"].tap()
         app.buttons["numpad.set"].tap(); sleep(2)
