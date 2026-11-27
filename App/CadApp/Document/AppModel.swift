@@ -1716,6 +1716,10 @@ final class AppModel: ObservableObject {
     /// so it falls back to a new body rather than failing silently.
     @discardableResult
     private func commitSketchSolid(_ operation: CadKernel.Operation, on plane: SketchPlaneRef, result: ExtrudeResult) -> NodeID {
+        if let existing = existingSolid(for: operation) {
+            if let updated = updateSolid(existing, to: operation, result: result) { return updated }
+            doc.removeStep(existing) // a different kind of result: made again below
+        }
         let target: BodySummary?
         if case .face(let face) = plane {
             target = doc.body(containing: face.node)
@@ -1728,6 +1732,88 @@ final class AppModel: ObservableObject {
         let tool = doc.addBody(operation, name: result == .cut ? "Cut" : "Join")
         doc.combine(booleanOp, target: target.head, tool: tool)
         return tool
+    }
+
+    /// The solid already built from `operation`'s sketch region, if any.
+    /// Adam: "If I extrude text then click the text in the sketch again and
+    /// extrude it, it extrudes twice and doesn't change the previous
+    /// extrude" -- extruding a region again changes its extrusion instead.
+    private func existingSolid(for operation: CadKernel.Operation) -> NodeID? {
+        guard let (sketchID, region) = Self.sketchRegion(of: operation) else { return nil }
+        var regions: [[ProfileSegment]]?
+        func sameRegion(_ a: SketchRegionRef?, _ b: SketchRegionRef?) -> Bool {
+            guard let a, let b else { return a == nil && b == nil }
+            if a.text != nil || b.text != nil { return a.text == b.text }
+            if a.seedPoint == b.seedPoint { return true }
+            // Two taps in the same shape land on different seeds.
+            if regions == nil {
+                regions = activeSketch.flatMap { sketch in
+                    solvedSketch.flatMap { try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: $0) }
+                } ?? []
+            }
+            guard let all = regions, let ra = SketchProfileBuilder.region(containing: a.seedPoint, in: all) else { return false }
+            return ra == SketchProfileBuilder.region(containing: b.seedPoint, in: all)
+        }
+        return doc.historySteps.last { id in
+            guard let op = doc.nodes[id]?.operation, let (otherSketch, otherRegion) = Self.sketchRegion(of: op) else { return false }
+            return otherSketch == sketchID && sameRegion(region, otherRegion)
+        }
+    }
+
+    private static func sketchRegion(of operation: CadKernel.Operation) -> (SketchID, SketchRegionRef?)? {
+        switch operation {
+        case .extrude(let id, let region, _, _), .revolve(let id, let region, _, _): return (id, region)
+        default: return nil
+        }
+    }
+
+    /// Changes `node` to `operation` and its boolean to `result`'s, in place
+    /// -- or nil when that can't be done in place (a body of its own becoming
+    /// a join or cut, or the reverse).
+    private func updateSolid(_ node: NodeID, to operation: CadKernel.Operation, result: ExtrudeResult) -> NodeID? {
+        // The boolean that took the solid -- or a step built on it -- as its tool.
+        let boolean = doc.nodes.values.first { candidate in
+            if case .boolean(_, _, let t) = candidate.operation { return doc.chain(endingAt: t).contains(node) }
+            return false
+        }
+        switch (boolean, result.booleanOp) {
+        case (nil, nil):
+            doc.replaceOperation(of: node, with: operation)
+        case (let boolean?, let op?):
+            guard case .boolean(_, let target, let t) = boolean.operation else { return nil }
+            doc.replaceOperation(of: node, with: operation)
+            doc.replaceOperation(of: boolean.id, with: .boolean(op: op, target: target, tool: t))
+        default:
+            return nil
+        }
+        return node
+    }
+
+    /// A shape already extruded, tapped again: the panel shows its distance
+    /// and direction, so Update changes what's there rather than turning a
+    /// cut into a join with the last-used settings.
+    private func showSelectedRegionSettings() {
+        guard let sketchID = editingSketchID, let region = selectedRegion,
+              let node = existingSolid(for: .extrude(sketch: sketchID, region: region, distance: 1, direction: .positive)),
+              let operation = doc.nodes[node]?.operation else { return }
+        switch operation {
+        case .extrude(_, _, let distance, let direction):
+            sketchOpMode = .extrude
+            extrudeDistance = distance
+            extrudeDirection = direction
+        case .revolve(_, _, _, let angle):
+            sketchOpMode = .revolve
+            revolveAngle = angle
+        default:
+            break
+        }
+    }
+
+    /// Whether the selected region was extruded or revolved already, so its
+    /// button changes that rather than making another.
+    var selectedRegionIsBuilt: Bool {
+        guard let sketchID = editingSketchID, let region = selectedRegion else { return false }
+        return existingSolid(for: .extrude(sketch: sketchID, region: region, distance: 1, direction: .positive)) != nil
     }
 
     /// Leaves sketch mode once every closed region of the sketch has been
@@ -3681,6 +3767,7 @@ final class AppModel: ObservableObject {
     /// space -- the sketch selection clears.
     func sketchTapped(_ point: Point2) {
         guard let sketch = activeSketch else { return }
+        defer { showSelectedRegionSettings() }
         // U13: the Text tool places; a tap on a letter picks the whole text.
         if toolMode == .text {
             placeText(at: point)

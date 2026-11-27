@@ -10,6 +10,9 @@ have releases yet.
 ### Added
 - Cut Through (extrude panel, face sketches): the selected shape cut right
   through the body under it.
+- Extruding a shape that's already extruded (in the same sketch) changes
+  that extrusion -- distance, direction, join/cut -- instead of adding a
+  second; the panel shows its settings and the button reads Update.
 - `ExtrudeDirection.through`: depth found at evaluation from the face's
   body, so it stays through as the body changes; a Through choice under
   More and in a selected extrusion's panel.

@@ -545,7 +545,7 @@ struct ToolPanelContent: View {
                 // Before More, not after: opened, More's two rows pushed the
                 // button off the end of the iPhone's one-row panel (found by
                 // the U13 UI tests).
-                Button(Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
+                Button(model.selectedRegionIsBuilt ? "Update" : Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("extrude.apply")
                 // Round 5 (Adam: "a cut that makes a hole through the object
@@ -558,7 +558,7 @@ struct ToolPanelContent: View {
                 ExtrudeMoreOptions(model: model)
             } else {
                 NumericField(title: "Angle", value: $model.revolveAngle, unit: "°")
-                Button("Revolve") { model.revolveSelectedRegion() }
+                Button(model.selectedRegionIsBuilt ? "Update" : "Revolve") { model.revolveSelectedRegion() }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("revolve.apply")
             }
