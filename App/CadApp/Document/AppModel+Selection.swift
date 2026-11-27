@@ -452,7 +452,12 @@ extension AppModel {
     /// and a stale centroid would seat the next sketch where the user never
     /// pointed (the job `refreshFaceSelection` did for the single face slot).
     func refreshModelSelection() {
-        guard selection.hasModelItems else { return }
+        // Mid-drag (round 5: results now land during one) the drag is
+        // re-applied to the document as it was when it started, so its face
+        // must stay where it was then -- moved onto the pushed face, the
+        // next step found nothing there and the arrow vanished.
+        // `endDragHandle` catches up.
+        guard selection.hasModelItems, dragSnapshot == nil else { return }
         var updated = selection
         for item in selection.items {
             guard let base = item.body else { continue }
@@ -461,8 +466,10 @@ extension AppModel {
                 continue
             }
             if case .face(_, let point, let normal?) = item {
-                guard let shape = evaluatedShapes[body.head],
-                      let plane = try? shape.planarFace(nearestTo: point, facing: normal) else {
+                // Not evaluated yet (a step just added, its result still on
+                // the way): keep it as it is -- the result will refresh it.
+                guard let shape = evaluatedShapes[body.head] else { continue }
+                guard let plane = try? shape.planarFace(nearestTo: point, facing: normal) else {
                     updated.remove { $0.matches(item) }
                     continue
                 }

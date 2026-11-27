@@ -446,10 +446,15 @@ KResult k_transform_shape(const KShape* shape, const double matrix[16], KShape**
             transformed = transform.Shape();
         }
 
-        BRepCheck_Analyzer analyzer(transformed);
-        if (!analyzer.IsValid()) {
-            setError(result, "transform result failed BRepCheck_Analyzer validation");
-            return result;
+        // A rigid move can't make a valid shape invalid, and checking was
+        // most of an extrude's time (U13 round 5: ~40 ms of 55 for a line
+        // of text on the Mac, every drag step). A scale or shear can.
+        if (!rigid) {
+            BRepCheck_Analyzer analyzer(transformed);
+            if (!analyzer.IsValid()) {
+                setError(result, "transform result failed BRepCheck_Analyzer validation");
+                return result;
+            }
         }
 
         *outShape = new KShape{transformed};
@@ -504,6 +509,11 @@ KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, doubl
         if (fuzzyValue > 0) {
             operation->SetFuzzyValue(fuzzyValue);
         }
+        // U13 round 5 (extrusions slow on the phone): every core -- text is
+        // hundreds of small faces against a few big ones (a line of text
+        // joined to a cylinder: 112 -> 90 ms on the Mac). Oriented boxes
+        // were measured too and didn't help.
+        operation->SetRunParallel(true);
         operation->Build();
 
         if (!operation->IsDone()) {
@@ -530,6 +540,8 @@ KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, doubl
         unify.Build();
         resultShape = unify.Shape();
 
+        // Serial: the parallel check measured 48 ms against 20 for the same
+        // text-on-cylinder result -- thread overhead swamps the work.
         BRepCheck_Analyzer analyzer(resultShape);
         if (!analyzer.IsValid()) {
             setError(result, "boolean result failed BRepCheck_Analyzer validation");

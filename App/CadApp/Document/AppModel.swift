@@ -1031,14 +1031,22 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Bumped on every evaluation request. An evaluation or tessellation
-    /// that finishes after a newer request has started is stale -- applying
-    /// it would repaint geometry the document no longer contains (Clear, or
-    /// deleting the last body, while a tessellation was in flight).
+    /// Bumped when the model is emptied (Clear, the last body deleted). An
+    /// evaluation started before that is stale -- applying it would repaint
+    /// geometry the document no longer contains.
     private var displayGeneration = 0
 
+    /// U13 round 5 (Adam: "why are extrusions slow on the phone?"): one
+    /// evaluation at a time, and only the newest request waits. Each drag
+    /// step used to start its own -- the evaluator runs them one after
+    /// another, all to the end (~150 ms each for text on a cylinder on the
+    /// Mac, more on the phone, 120 steps a second) -- and every result but
+    /// the last was thrown away as superseded, so nothing moved until the
+    /// queue drained, seconds after the finger stopped.
+    private var evaluationRunning = false
+    private var pendingEvaluation: (doc: Document, displaying: [NodeID])?
+
     func evaluateAndAutosave() {
-        displayGeneration &+= 1
         // An uncommitted Box/Cylinder preview isn't part of the document yet.
         scheduleAutosave(primitivePreviewNode == nil ? doc : history.current)
 
@@ -1047,6 +1055,8 @@ final class AppModel: ObservableObject {
         // isn't a display root.
         let displayIDs = doc.visibleBodies.map(\.head)
         guard !displayIDs.isEmpty else {
+            displayGeneration &+= 1
+            pendingEvaluation = nil
             // Without these, the next camera move's adaptive re-tessellation
             // (`updateAdaptiveTessellation`) re-draws the old bodies from
             // `displayedBodies`, and face picks still resolve against them.
@@ -1068,14 +1078,26 @@ final class AppModel: ObservableObject {
     /// `displayNodeIDs` are drawn together as one mesh -- a rendering
     /// convenience, never a real shape.
     private func runEvaluation(on doc: Document, displaying displayNodeIDs: [NodeID]) {
+        guard !evaluationRunning else {
+            pendingEvaluation = (doc, displayNodeIDs) // replaces any older one
+            return
+        }
         // Evaluation runs off the main thread (SS4.6) via actor isolation;
         // the last-good mesh stays on screen (SS8.1) until this lands.
+        evaluationRunning = true
         let evaluator = evaluator
-        displayGeneration &+= 1
         let generation = displayGeneration
         Task {
             let result = await evaluator.evaluate(doc)
-            guard generation == self.displayGeneration else { return } // superseded
+            self.evaluationRunning = false
+            if let next = self.pendingEvaluation {
+                self.pendingEvaluation = nil
+                self.runEvaluation(on: next.doc, displaying: next.displaying)
+            }
+            // A newer request isn't a reason to drop this: it's the newest
+            // finished, and mid-drag there's always a newer one -- shown, the
+            // model follows the finger at the pace the kernel can go.
+            guard generation == self.displayGeneration else { return } // emptied meanwhile
             self.evaluationErrors = result.shapes.compactMapValues {
                 if case .failure(let error) = $0 { return "\(error)" }
                 return nil
@@ -1122,7 +1144,6 @@ final class AppModel: ObservableObject {
     private func retessellate(_ bodies: [(nodeID: NodeID, shape: Shape)], deflection: Double) {
         guard !isRetessellating else { return }
         isRetessellating = true
-        let generation = displayGeneration
         // Bodies whose shape is unchanged since they were last meshed at this
         // deflection reuse that mesh; only the rest go to the kernel.
         let cached: [(mesh: Mesh, edges: EdgePolylines)?] = bodies.map { body in
@@ -1150,10 +1171,15 @@ final class AppModel: ObservableObject {
             let mesh = merged?.mesh, edges = merged?.edges
             await MainActor.run {
                 self.isRetessellating = false
-                guard generation == self.displayGeneration else {
-                    // Stale: the document changed while this ran. Drop it, and
-                    // redo the current shapes -- a request made meanwhile was
-                    // turned away by `isRetessellating`.
+                let current = self.displayedBodies
+                let same = current.count == bodies.count
+                    && zip(current, bodies).allSatisfy { $0.nodeID == $1.nodeID && $0.shape === $1.shape }
+                guard same, deflection == self.currentDeflection else {
+                    // Stale: the shapes (or the zoom) changed while this ran.
+                    // Drop it and mesh what's current -- a request made
+                    // meanwhile was turned away by `isRetessellating`. (Not
+                    // a generation count, round 5: mid-drag that changed
+                    // every few ms, and no mesh was ever kept.)
                     if !self.displayedBodies.isEmpty {
                         self.retessellate(self.displayedBodies, deflection: self.currentDeflection)
                     }
@@ -2136,6 +2162,7 @@ final class AppModel: ObservableObject {
             canRedo = history.canRedo
         }
         if interaction.isDraggingHandle { interaction.send(.endHandleDrag) }
+        refreshModelSelection() // held still during the drag
         if kind == .regionExtrude { finishRegionDrag() }
     }
 

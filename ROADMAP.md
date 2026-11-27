@@ -2816,6 +2816,35 @@ camera where it was -- from the default view the face is nearly edge-on
 and hard to draw on (Views > Top fixes it). Not changed yet: worth
 turning the view to the face on open (open question for Adam).
 
+**Extrusions slow on the phone** (Adam, same day). Measured on the Mac
+(release) with a line of text joined to a cylinder: one evaluation ~200 ms
+(extrude 55, union ~140), then mesh 36 + edges 13.
+
+- [x] **The real problem was the queue, not the kernel.** Every drag step
+  (120 a second on the iPhone 14 Pro) started an evaluation; the
+  evaluator actor ran them all, one after another, to the end; every
+  result but the newest was dropped as superseded -- and so was every
+  mesh, since its generation count changed every few ms mid-drag. The
+  model stood still while the queue grew and caught up seconds after the
+  finger stopped. Now one evaluation runs at a time and only the newest
+  request waits; each finished result is shown; a mesh is kept if the
+  shapes it meshed are still the ones displayed.
+- [x] **No validity check after a rigid transform** (every extrude is
+  placed by one): a rigid move can't invalidate a shape. Extrude 55 -> 33 ms.
+- [x] **Booleans run in parallel** (`SetRunParallel`): build 112 -> 90 ms.
+  Measured and rejected: oriented boxes (`SetUseOBB`, no gain) and a
+  parallel `BRepCheck_Analyzer` (48 ms against 20 serial).
+- [x] **Found doing it:** with results now landing mid-drag, the
+  selection refresh moved Push/Pull's face onto the pushed face (the drag
+  re-applies from the start, so it then found nothing), and dropped a face
+  whose body had a step not evaluated yet. The refresh waits out a drag,
+  and leaves a not-yet-evaluated body's face alone.
+- Net: ~200 -> ~148 ms an evaluation, and the drag keeps up at that pace
+  instead of falling seconds behind. Still open: the union is most of it
+  (~90 ms in OCCT's builder for 300 letter faces against the cylinder top);
+  a glue option for outward joins could cut it, but gives wrong answers
+  when the text overlaps other features, so not without a guard.
+
 **Tests:** kernel 345 (new: `CutThroughTests` -- through a cylinder, and
 still through once it's 40 mm tall). UI: `CutThroughUITests`.
 

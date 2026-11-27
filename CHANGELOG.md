@@ -14,6 +14,12 @@ have releases yet.
   body, so it stays through as the body changes; a Through choice under
   More and in a selected extrusion's panel.
 
+### Performance
+- Evaluations no longer queue up behind a drag: one at a time, only the
+  newest waiting, each result shown; meshes kept unless their shapes moved on.
+- No `BRepCheck_Analyzer` after a rigid transform; booleans run in parallel
+  (~200 -> ~148 ms for text joined to a cylinder on the Mac).
+
 ## [Unreleased] — Phase U13, round 4: centring
 
 ### Added
