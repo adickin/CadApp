@@ -53,7 +53,7 @@ extension AppModel {
         case .box:
             return .box(origin: .zero, size: newBoxSize, datum: BuiltInDatum.worldXY)
         case .cylinder:
-            return .cylinder(base: .zero, axis: Vector3(x: 0, y: 0, z: 1), radius: newCylinderRadius, height: newCylinderHeight)
+            return .cylinder(base: .zero, axis: Vector3(x: 0, y: 0, z: 1), radius: newCylinderDiameter / 2, height: newCylinderHeight)
         }
     }
 
@@ -95,7 +95,7 @@ extension AppModel {
     // MARK: - Size arrows
 
     /// Arrows for a box's three sizes (on its +X, +Y, +Z faces) or a
-    /// cylinder's radius (on its side) and height (on its top), placed where
+    /// cylinder's diameter (on its side; the arrow travels half the value) and height (on its top), placed where
     /// the body is now -- `placement` carries any Move after the step.
     private func sizeHandles(for operation: CadKernel.Operation, placement: Matrix4) -> [DragHandleGeometry] {
         func w(_ p: Point3) -> SIMD3<Float> { f(placement.apply(p)) }
@@ -140,8 +140,8 @@ extension AppModel {
                 rim.append(w(topFrame.worldPoint(from: Point2(x: radius * cos(t), y: radius * sin(t)))))
             }
             return [
-                DragHandleGeometry(kind: .cylinderRadius, anchor: w(at(height / 2, radius)), axis: d(side), symmetric: false,
-                                   outline: [w(at(0, radius)), w(at(height, radius))], value: radius,
+                DragHandleGeometry(kind: .cylinderDiameter, anchor: w(at(height / 2, radius)), axis: d(side), symmetric: true,
+                                   outline: [w(at(0, radius)), w(at(height, radius))], value: radius * 2,
                                    minimum: Self.minExtrudeDistance),
                 DragHandleGeometry(kind: .cylinderHeight, anchor: w(at(height, 0)), axis: d(a), symmetric: false,
                                    outline: rim, value: height, minimum: Self.minExtrudeDistance),
@@ -160,7 +160,7 @@ extension AppModel {
                 var size = newBoxSize
                 switch axis { case 0: size.x = value; case 1: size.y = value; default: size.z = value }
                 newBoxSize = size
-            case .cylinderRadius: newCylinderRadius = value
+            case .cylinderDiameter: newCylinderDiameter = value
             case .cylinderHeight: newCylinderHeight = value
             default: break
             }
@@ -171,8 +171,8 @@ extension AppModel {
         case (.boxSize(let axis), .box(let origin, var size, let datum)):
             switch axis { case 0: size.x = value; case 1: size.y = value; default: size.z = value }
             doc.replaceOperation(of: id, with: .box(origin: origin, size: size, datum: datum))
-        case (.cylinderRadius, .cylinder(let base, let axis, _, let height)):
-            doc.replaceOperation(of: id, with: .cylinder(base: base, axis: axis, radius: value, height: height))
+        case (.cylinderDiameter, .cylinder(let base, let axis, _, let height)):
+            doc.replaceOperation(of: id, with: .cylinder(base: base, axis: axis, radius: value / 2, height: height))
         case (.cylinderHeight, .cylinder(let base, let axis, let radius, _)):
             doc.replaceOperation(of: id, with: .cylinder(base: base, axis: axis, radius: radius, height: value))
         default:

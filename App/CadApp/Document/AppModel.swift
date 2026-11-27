@@ -439,8 +439,8 @@ final class AppModel: ObservableObject {
     @Published var newBoxSize = Vector3(x: 40, y: 30, z: 20) {
         didSet { if newBoxSize != oldValue { updatePrimitivePreview() } }
     }
-    @Published var newCylinderRadius: Double = 5 {
-        didSet { if newCylinderRadius != oldValue { updatePrimitivePreview() } }
+    @Published var newCylinderDiameter: Double = 10 {
+        didSet { if newCylinderDiameter != oldValue { updatePrimitivePreview() } }
     }
     @Published var newCylinderHeight: Double = 20 {
         didSet { if newCylinderHeight != oldValue { updatePrimitivePreview() } }
@@ -2021,7 +2021,7 @@ final class AppModel: ObservableObject {
         /// A box's width (0), depth (1) or height (2) -- the Box tool's
         /// preview, or a box step open in History (U8).
         case boxSize(axis: Int)
-        case cylinderRadius
+        case cylinderDiameter
         case cylinderHeight
         /// The Plane tool's offset (U8).
         case planeOffset
@@ -2038,7 +2038,7 @@ final class AppModel: ObservableObject {
             case .pushPull: return "pushPullArrow"
             case .filletRadius: return "filletArrow"
             case .boxSize(let axis): return "boxArrow.\(["x", "y", "z"][axis])"
-            case .cylinderRadius: return "cylinderArrow.radius"
+            case .cylinderDiameter: return "cylinderArrow.diameter"
             case .cylinderHeight: return "cylinderArrow.height"
             case .planeOffset: return "planeArrow"
             case .patternSpacing: return "patternArrow"
@@ -2053,7 +2053,7 @@ final class AppModel: ObservableObject {
             case .extrudeEdit, .regionExtrude, .pushPull: return "Distance"
             case .filletRadius: return "Radius"
             case .boxSize(let axis): return ["Width (X)", "Depth (Y)", "Height (Z)"][axis]
-            case .cylinderRadius: return "Radius"
+            case .cylinderDiameter: return "Diameter"
             case .cylinderHeight: return "Height"
             case .planeOffset, .sectionOffset: return "Offset"
             case .patternSpacing: return "Spacing"
@@ -2066,7 +2066,7 @@ final class AppModel: ObservableObject {
         /// round numbers.
         var snapsToGeometry: Bool {
             switch self {
-            case .filletRadius, .cylinderRadius: return false
+            case .filletRadius, .cylinderDiameter: return false
             default: return true
             }
         }
@@ -2257,7 +2257,7 @@ final class AppModel: ObservableObject {
         case .filletRadius:
             doc = snapshot
             applyFilletHandle(value)
-        case .boxSize, .cylinderRadius, .cylinderHeight:
+        case .boxSize, .cylinderDiameter, .cylinderHeight:
             applySizeHandle(kind, value: value)
         case .planeOffset:
             newPlaneOffset = value

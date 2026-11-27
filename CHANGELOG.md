@@ -5,6 +5,16 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Cylinders by diameter
+
+### Changed
+- Cylinders are sized by their diameter, not their radius: the Cylinder
+  tool's field, its side arrow (whose readout is the diameter; the arrow
+  still tracks the finger, the value moving twice as far), the History
+  step's field and its label (`Cylinder ⌀10.0 h=20.0`). Saved files are
+  unchanged -- the kernel still stores a radius. New cylinders start at
+  ⌀10, the same size as before.
+
 ## [Unreleased] — Projects
 
 ### Added

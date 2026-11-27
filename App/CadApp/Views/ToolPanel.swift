@@ -111,7 +111,7 @@ struct ToolPanelContent: View {
             stepField("Depth (Y)", size.y) { model.updateStep(.box(origin: origin, size: Vector3(x: size.x, y: $0, z: size.z), datum: datum)) }
             stepField("Height (Z)", size.z) { model.updateStep(.box(origin: origin, size: Vector3(x: size.x, y: size.y, z: $0), datum: datum)) }
         case .cylinder(let base, let axis, let radius, let height):
-            stepField("Radius", radius) { model.updateStep(.cylinder(base: base, axis: axis, radius: $0, height: height)) }
+            stepField("Diameter", radius * 2) { model.updateStep(.cylinder(base: base, axis: axis, radius: $0 / 2, height: height)) }
             stepField("Height", height) { model.updateStep(.cylinder(base: base, axis: axis, radius: radius, height: $0)) }
         case .revolve(let sketch, let region, let axis, let angle):
             stepField("Angle", angle, unit: "°") { model.updateStep(.revolve(sketch: sketch, region: region, axis: axis, angle: $0)) }
@@ -407,7 +407,7 @@ struct ToolPanelContent: View {
     @ViewBuilder
     private var cylinderInspector: some View {
         panelHeader("Cylinder")
-        NumericField(title: "Radius", value: $model.newCylinderRadius)
+        NumericField(title: "Diameter", value: $model.newCylinderDiameter)
         NumericField(title: "Height", value: $model.newCylinderHeight)
     }
 

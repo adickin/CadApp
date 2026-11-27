@@ -19,7 +19,7 @@ enum OperationLabel {
         case .box(_, let size, _):
             return "Box \(whole(size.x))\u{00D7}\(whole(size.y))\u{00D7}\(whole(size.z))"
         case .cylinder(_, _, let radius, let height):
-            return "Cylinder r=\(len(radius)) h=\(len(height))"
+            return "Cylinder ⌀\(len(radius * 2)) h=\(len(height))"
         case .extrude(_, let region, let distance, _):
             return region == nil ? "Extrude \(len(distance))" : "Extrude face, \(len(distance))"
         case .revolve(_, _, _, let angle):

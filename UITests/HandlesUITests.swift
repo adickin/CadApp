@@ -27,6 +27,24 @@ final class HandlesUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "Remove step").count, 1)
     }
 
+    /// Adam: "change cylinders to define their diameter instead of radius" --
+    /// the tool's field, its side arrow and the History step all say diameter.
+    @MainActor
+    func testCylinderIsSizedByItsDiameter() throws {
+        let app = XCUIApplication.launchFresh()
+        app.useTool("cylinder", in: "create")
+        XCTAssertEqual(app.buttons["field.Diameter"].value as? String, "10")
+        XCTAssertTrue(app.descendants(matching: .any)["cylinderArrow.diameter"].exists)
+        app.buttons["cylinderArrow.diameter.value"].tap(); sleep(1)
+        type(["3", "0"], in: app)
+        XCTAssertEqual(app.buttons["field.Diameter"].value as? String, "30", "the arrow and the field are one value")
+        app.done()
+        app.showSidebar("History")
+        XCTAssertTrue(app.staticTexts["Cylinder ⌀30.0 h=20.0"].exists)
+        app.buttons["history.step.1"].tap(); sleep(1)
+        XCTAssertEqual(app.buttons["field.Diameter"].value as? String, "30", "the step shows its diameter")
+    }
+
     /// ✕ drops the preview: nothing is added, and there's nothing to undo.
     @MainActor
     func testCancellingTheBoxToolAddsNothing() throws {
