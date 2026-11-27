@@ -142,6 +142,12 @@ public enum SketchConstraint: Codable, Hashable, Sendable {
     /// the third -- a rectangle's diagonal corners about a circle's centre
     /// keep the rectangle centred on it.
     case symmetric(SketchPointRef, SketchPointRef, about: SketchPointRef)
+    /// ROADMAP.md U13 round 6 (Adam: "text 15mm above the hole, lined up
+    /// with it, but not centred on it"): two points one above the other --
+    /// the same x, on one vertical line.
+    case alignedVertically(SketchPointRef, SketchPointRef)
+    /// Two points side by side -- the same y, on one horizontal line.
+    case alignedHorizontally(SketchPointRef, SketchPointRef)
 }
 
 /// A fuzzy reference to a planar face of an evaluated body -- which node
@@ -390,7 +396,8 @@ extension SketchConstraint {
     /// `arcStart`/`arcEnd` point reference).
     public var referencedEntityIDs: Set<SketchEntityID> {
         switch self {
-        case .coincident(let a, let b), .distance(let a, let b, _):
+        case .coincident(let a, let b), .distance(let a, let b, _),
+             .alignedVertically(let a, let b), .alignedHorizontally(let a, let b):
             return Set([a.entityID, b.entityID].compactMap { $0 })
         case .horizontal(let e), .vertical(let e), .radius(let e, _):
             return [e]
@@ -409,7 +416,8 @@ extension SketchConstraint {
     /// Every free point this constraint pins (only the point-to-point kinds).
     public var referencedPointIDs: Set<SketchPointID> {
         switch self {
-        case .coincident(let a, let b), .distance(let a, let b, _):
+        case .coincident(let a, let b), .distance(let a, let b, _),
+             .alignedVertically(let a, let b), .alignedHorizontally(let a, let b):
             return Set([a.pointID, b.pointID].compactMap { $0 })
         case .pointLineDistance(let p, _, _), .pointOnEntity(let p, _):
             return Set([p.pointID].compactMap { $0 })

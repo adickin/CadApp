@@ -37,7 +37,16 @@ extension XCUIApplication {
             buttons["rail.create"].tap(); sleep(1)
             buttons["tool.\(id)"].tap()
         case "sketch":
-            buttons[id == "sketch" ? "rail.sketch" : "tool.\(id)"].tap()
+            let button = buttons[id == "sketch" ? "rail.sketch" : "tool.\(id)"]
+            // The sketch strip scrolls on a phone: bring the tool into view
+            // (the keyboard or the strip's end can hide it).
+            let strip = scrollViews.containing(.button, identifier: button.identifier).firstMatch
+            let screen = windows.firstMatch.frame.insetBy(dx: 0, dy: 20)
+            for _ in 0..<4 where strip.exists && !screen.contains(button.frame) {
+                if button.frame.midY < strip.frame.midY { strip.swipeDown() } else { strip.swipeUp() }
+                sleep(1)
+            }
+            button.tap()
         default:
             if buttons["smart.\(id)"].exists {
                 buttons["smart.\(id)"].tap()

@@ -21,7 +21,6 @@ final class ReExtrudeUITests: XCTestCase {
         app.useTool("text", in: "sketch")
         app.at(c.x, c.y + 75).tap(); sleep(1)
         app.at(600, 60).tap(); sleep(1)
-        app.useTool("text", in: "sketch")             // put the pen down
         app.at(c.x, c.y + 75).tap(); sleep(1)       // the text
         let apply = app.buttons["extrude.apply"]
         XCTAssertTrue(apply.exists, "the text is selected")

@@ -38,6 +38,8 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     case horizontal, vertical, parallel, perpendicular, equal, tangent, coincident, concentric
     // In a sketch: centre a shape on a circle's centre or a point (U13 round 4)
     case centre
+    // In a sketch: line two things up, middle to middle (U13 round 6)
+    case lineUpVertical, lineUpHorizontal
     case deleteSketchItems
 }
 
@@ -141,6 +143,18 @@ public enum ToolRegistry {
     private static func p(_ kinds: [SelectionKind: Arity], planar: Bool = false) -> SelectionPattern {
         SelectionPattern(kinds, planarFacesOnly: planar)
     }
+
+    /// Any two sketch things -- shapes, lines, circles, points -- for the
+    /// tools that line one up with the other (round 6).
+    private static let twoThings: [SelectionPattern] = {
+        let kinds: [SelectionKind] = [.region, .line, .circle, .point]
+        var patterns: [SelectionPattern] = []
+        for (i, a) in kinds.enumerated() {
+            patterns.append(p([a: .exactly(2)]))
+            for b in kinds[(i + 1)...] { patterns.append(p([a: .exactly(1), b: .exactly(1)])) }
+        }
+        return patterns
+    }()
 
     public static let all: [ToolSpec] = [
         // Create
@@ -266,11 +280,18 @@ public enum ToolRegistry {
                  priority: 64, isDefault: false, isModal: false),
         // U13 round 4: a shape (rectangle, line, circle, text) and a circle or
         // point -- the shape's middle on the circle's centre / the point.
+        // Round 6: any two things, the first's middle on the second's.
         ToolSpec(id: .centre, title: "Centre", icon: "plus.viewfinder", context: .sketch, group: nil,
-                 accepts: [p([.region: .exactly(1), .circle: .exactly(1)]), p([.region: .exactly(1), .point: .exactly(1)]),
-                           p([.line: .exactly(1), .circle: .exactly(1)]), p([.line: .exactly(1), .point: .exactly(1)])],
-                 priority: 62, isDefault: false, isModal: false,
+                 accepts: twoThings, priority: 62, isDefault: false, isModal: false,
                  aliases: ["center", "middle", "symmetric", "align"]),
+        // Round 6 (Adam: "text above the hole, lined up with it but not
+        // centred on it"): middles one above the other, or side by side.
+        ToolSpec(id: .lineUpVertical, title: "Line Up Vertically", icon: "align.horizontal.center", context: .sketch, group: nil,
+                 accepts: twoThings, priority: 61, isDefault: false, isModal: false,
+                 aliases: ["align", "vertical", "above", "below", "stack", "centre horizontally", "center horizontally"]),
+        ToolSpec(id: .lineUpHorizontal, title: "Line Up Horizontally", icon: "align.vertical.center", context: .sketch, group: nil,
+                 accepts: twoThings, priority: 60, isDefault: false, isModal: false,
+                 aliases: ["align", "horizontal", "level", "side by side", "centre vertically", "center vertically"]),
         ToolSpec(id: .coincident, title: "Coincident", icon: "smallcircle.filled.circle", context: .sketch, group: nil,
                  accepts: [p([.point: .exactly(2)])], priority: 62, isDefault: false, isModal: false),
         ToolSpec(id: .concentric, title: "Concentric", icon: "circle.circle", context: .sketch, group: nil,

@@ -350,6 +350,8 @@ extension AppModel {
         case .fixed: return "Fixed"
         case .pointOnEntity: return "On curve"
         case .symmetric: return "Centred"
+        case .alignedVertically: return "Lined up vertically"
+        case .alignedHorizontally: return "Lined up horizontally"
         }
     }
 

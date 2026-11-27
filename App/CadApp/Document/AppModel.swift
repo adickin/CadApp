@@ -3214,35 +3214,20 @@ final class AppModel: ObservableObject {
             }
         }
         switch tool {
-        case .centre:
-            // Round 4: the selected shape (or line, circle, text) held centred
-            // on the selected circle's centre or point.
-            let target: SketchPointID?
-            let circles = round.filter { center($0) != nil }
-            if points.count == 1 { target = points[0] }
-            else if circles.count == 1, lines.count + selection.regions.count >= 1 || round.count == 2 { target = center(circles.last!) }
-            else { target = nil }
-            guard let target else {
-                sketchErrorMessage = "Select the shape, then the circle or point to centre it on."
+        case .centre, .lineUpVertical, .lineUpHorizontal:
+            // Round 4: a shape centred on a circle's centre or a point.
+            // Round 6: any two things, the first tapped lined up with the
+            // last -- on it, above or below it, or level with it.
+            let axis: SketchAlignment.Axis = tool == .centre ? .centre : tool == .lineUpVertical ? .vertical : .horizontal
+            let items = selection.items.compactMap(alignmentItem)
+            guard items.count == 2, selection.items.count == 2 else {
+                sketchErrorMessage = "Select the thing to move, then what to line it up with."
                 return
             }
-            let hold: SketchConstraint?
-            if let region = resolvedSelectedRegions.first {
-                if let id = region.text, case .atPoint(let anchor, _)? = sketch.texts[id]?.placement {
-                    hold = .coincident(.point(anchor), .point(target))
-                } else {
-                    hold = SketchCentring.constraint(centring: region.entities, on: .point(target), in: sketch, solved: solvedSketch)
-                }
-            } else if let line = lines.first {
-                hold = SketchCentring.constraint(centring: [line], on: .point(target), in: sketch, solved: solvedSketch)
-            } else {
-                hold = nil
-            }
-            guard let hold else {
-                sketchErrorMessage = "Centre works on rectangles and other even-sided shapes, circles, lines and text."
+            guard SketchAlignment.align(items[0], with: items[1], axis: axis, in: &sketch, solved: solvedSketch) else {
+                sketchErrorMessage = "That has no middle to line up -- try a rectangle or other even-sided shape, a circle, a line, text or a point."
                 return
             }
-            sketch.addConstraint(hold)
         case .horizontal:
             for line in lines { sketch.addConstraint(.horizontal(line)) }
         case .vertical:
@@ -3263,6 +3248,25 @@ final class AppModel: ObservableObject {
             return
         }
         applySketchEdit(sketch)
+    }
+
+    /// What a selected sketch thing lines up by (round 6): a point, a
+    /// text's anchor, or a shape's edges / one line / one circle.
+    private func alignmentItem(_ item: SelectionItem) -> SketchAlignment.Item? {
+        switch item {
+        case .sketchPoint(let p):
+            return .point(.point(p))
+        case .sketchEntity(let e, _):
+            return .shape([e])
+        case .sketchRegion(let ref):
+            if let id = ref.text {
+                guard case .atPoint(let anchor, _)? = activeSketch?.texts[id]?.placement else { return nil }
+                return .point(.point(anchor))
+            }
+            return resolvedSelectedRegions.first { $0.ref == ref }.map { .shape($0.entities) }
+        default:
+            return nil
+        }
     }
 
     /// A sketch tool picked from the rail or (U3) the Smart menu.

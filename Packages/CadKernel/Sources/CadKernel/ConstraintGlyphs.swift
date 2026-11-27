@@ -25,6 +25,9 @@ public enum ConstraintGlyphs {
         case onCurve = "⦿"
         /// Centred on a point (round 4's symmetric).
         case centred = "⌖"
+        /// Lined up with another point (round 6): one above the other, or side by side.
+        case alignedVertically = "⇅"
+        case alignedHorizontally = "⇄"
     }
 
     public struct Glyph: Equatable, Sendable {
@@ -56,6 +59,8 @@ public enum ConstraintGlyphs {
         case .fixed: return .fixed
         case .pointOnEntity: return .onCurve
         case .symmetric: return .centred
+        case .alignedVertically: return .alignedVertically
+        case .alignedHorizontally: return .alignedHorizontally
         case .distance, .angle, .radius, .pointLineDistance:
             return nil
         }
@@ -134,7 +139,7 @@ public enum ConstraintGlyphs {
                 for e in [a, b] where !sketch.construction.contains(e) {
                     if let p = beside(e) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
                 }
-            case .coincident(let a, _), .pointOnEntity(let a, _):
+            case .coincident(let a, _), .pointOnEntity(let a, _), .alignedVertically(let a, _), .alignedHorizontally(let a, _):
                 if let p = besidePoint(a) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
             case .symmetric(_, _, let centre):
                 // Beside the centre the shape is held on.

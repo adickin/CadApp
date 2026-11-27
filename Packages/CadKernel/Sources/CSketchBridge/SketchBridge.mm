@@ -235,6 +235,24 @@ KSketchResult k_sketch_add_constraint_symmetric(KSketchSystem* sys, KPointRef p1
     return okResult();
 }
 
+KSketchResult k_sketch_add_constraint_points_horizontal(KSketchSystem* sys, KPointRef p1Ref, KPointRef p2Ref) {
+    GCS::Point p1, p2;
+    if (!resolvePoint(sys, p1Ref, p1) || !resolvePoint(sys, p2Ref, p2)) {
+        return errorResult("k_sketch_add_constraint_points_horizontal: invalid point reference");
+    }
+    sys->sys.addConstraintHorizontal(p1, p2);
+    return okResult();
+}
+
+KSketchResult k_sketch_add_constraint_points_vertical(KSketchSystem* sys, KPointRef p1Ref, KPointRef p2Ref) {
+    GCS::Point p1, p2;
+    if (!resolvePoint(sys, p1Ref, p1) || !resolvePoint(sys, p2Ref, p2)) {
+        return errorResult("k_sketch_add_constraint_points_vertical: invalid point reference");
+    }
+    sys->sys.addConstraintVertical(p1, p2);
+    return okResult();
+}
+
 KSketchResult k_sketch_add_constraint_horizontal(KSketchSystem* sys, uint32_t lineIndex) {
     if (lineIndex >= sys->lines.size()) {
         return errorResult("k_sketch_add_constraint_horizontal: line index out of range");

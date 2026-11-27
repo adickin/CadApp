@@ -111,6 +111,9 @@ KSketchResult k_sketch_add_constraint_coincident(KSketchSystem* sys, KPointRef p
 /// what puts a rectangle's middle (its diagonal's) on a circle's centre.
 KSketchResult k_sketch_add_constraint_symmetric(KSketchSystem* sys, KPointRef p1, KPointRef p2, KPointRef center);
 KSketchResult k_sketch_add_constraint_horizontal(KSketchSystem* sys, uint32_t lineIndex);
+/// Two points at the same y (side by side) / the same x (one above the other).
+KSketchResult k_sketch_add_constraint_points_horizontal(KSketchSystem* sys, KPointRef p1, KPointRef p2);
+KSketchResult k_sketch_add_constraint_points_vertical(KSketchSystem* sys, KPointRef p1, KPointRef p2);
 KSketchResult k_sketch_add_constraint_vertical(KSketchSystem* sys, uint32_t lineIndex);
 KSketchResult k_sketch_add_constraint_parallel(KSketchSystem* sys, uint32_t line1Index, uint32_t line2Index);
 KSketchResult k_sketch_add_constraint_perpendicular(KSketchSystem* sys, uint32_t line1Index, uint32_t line2Index);

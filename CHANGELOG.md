@@ -5,6 +5,27 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Phase U13, round 6: lining things up
+
+### Added
+- Line Up Vertically / Line Up Horizontally (sketch, Smart menu): the
+  first thing tapped has its middle put straight above/below, or level
+  with, the last thing's -- keeping the gap between them (text 15 mm above
+  a hole, lined up with it). `SketchConstraint.alignedVertically` /
+  `.alignedHorizontally`, bridge `k_sketch_add_constraint_points_vertical`
+  / `_horizontal` (PlaneGCS point-point horizontal/vertical).
+- `SketchAlignment`: any two things -- shapes, lines, circles, text,
+  points -- lined up middle to middle. A shape's middle is a point of its
+  own, made once and found again, so it can be lined up with afterwards; a
+  placed point can be lined up, then used to line something else up.
+
+### Changed
+- Centre takes any two things, the first centred on the last (it was a
+  shape on a circle or point only).
+- What's tapped first is what moves: it's put in place before the solve,
+  so a free circle no longer moves under the text instead. Something held
+  in place (a projected edge) stays, and the other comes to it.
+
 ## [Unreleased] — Phase U13, round 5: a hole through
 
 ### Added

@@ -246,6 +246,10 @@ public enum SketchSolver {
             case .pointOnEntity(let p, let entity):
                 let (kind, index) = try onEntity(entity)
                 try check(k_sketch_add_constraint_point_on(sys, try resolvePointRef(p), kind, index))
+            case .alignedVertically(let a, let b):
+                try check(k_sketch_add_constraint_points_vertical(sys, try resolvePointRef(a), try resolvePointRef(b)))
+            case .alignedHorizontally(let a, let b):
+                try check(k_sketch_add_constraint_points_horizontal(sys, try resolvePointRef(a), try resolvePointRef(b)))
             case .symmetric(let a, let b, let center):
                 try check(k_sketch_add_constraint_symmetric(sys, try resolvePointRef(a), try resolvePointRef(b),
                                                            try resolvePointRef(center)))
