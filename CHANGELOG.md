@@ -13,6 +13,12 @@ have releases yet.
 - Extruding a shape that's already extruded (in the same sketch) changes
   that extrusion -- distance, direction, join/cut -- instead of adding a
   second; the panel shows its settings and the button reads Update.
+
+### Fixed
+- A sketch on a body's face, extruded and finished, couldn't be reopened
+  from the Outliner: an unchanged evaluation took the joined body from the
+  cache and left the steps under it (the face's body) out of the result.
+  A cache hit now brings its inputs along, cache hits too.
 - `ExtrudeDirection.through`: depth found at evaluation from the face's
   body, so it stays through as the body changes; a Through choice under
   More and in a selected extrusion's panel.

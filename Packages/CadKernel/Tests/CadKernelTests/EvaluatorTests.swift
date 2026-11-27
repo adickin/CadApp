@@ -239,4 +239,22 @@ final class EvaluatorTests: XCTestCase {
         // tolerance-warning threshold -- no diagnostic at all.
         XCTAssertNil(result.diagnostics[booleanNode.id])
     }
+
+    /// A second evaluation of an unchanged document is all cache hits, and
+    /// its result still has every step under each body -- a sketch on the
+    /// cylinder under a join reopens against the cylinder (Adam couldn't
+    /// reopen one from the Outliner: the cached join left it out).
+    func testACachedEvaluationStillHasTheStepsUnderEachBody() async throws {
+        var doc = Document()
+        let cyl = doc.addBody(.cylinder(base: .zero, axis: Vector3(x: 0, y: 0, z: 1), radius: 5, height: 20))
+        let box = doc.addBody(.box(origin: Point3(x: -1, y: -1, z: 19), size: Vector3(x: 2, y: 2, z: 3), datum: BuiltInDatum.worldXY))
+        let join = try XCTUnwrap(doc.combine(.union, target: cyl, tool: box))
+        let evaluator = Evaluator()
+        let first = await evaluator.evaluate(doc)
+        XCTAssertNotNil(try? first.shapes[cyl]?.get())
+        let second = await evaluator.evaluate(doc)
+        XCTAssertNotNil(try? second.shapes[join]?.get())
+        XCTAssertNotNil(try? second.shapes[cyl]?.get(), "the cylinder under the cached join")
+        XCTAssertNotNil(try? second.shapes[box]?.get(), "and the box joined to it")
+    }
 }

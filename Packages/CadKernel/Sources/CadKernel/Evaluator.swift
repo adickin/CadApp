@@ -122,6 +122,15 @@ public actor Evaluator {
             guard let node = document.node(id) else { return .failure(.missingNode(id)) }
 
             if let contentHash = try? hash(of: id), let cached = cache[id], cached.contentHash == contentHash {
+                // The steps under a cached one are in the result too (cache
+                // hits as well, so no geometry is rebuilt): a sketch on the
+                // cylinder under a join reopens on the cylinder's face, and
+                // a cached join used to leave the cylinder out (Adam: "I
+                // finish the sketch, go into the Outliner and try to reopen
+                // it -- I can't").
+                for dependency in document.dependencies(of: node) {
+                    _ = evaluateNode(dependency)
+                }
                 return .success(cached.shape)
             }
 
