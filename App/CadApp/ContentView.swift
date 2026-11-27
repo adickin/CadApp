@@ -30,6 +30,8 @@ struct ContentView: View {
     /// see `SketchPlaneUnprojector` for why it isn't a `@State` closure.
     @State private var unprojector = SketchPlaneUnprojector()
     @State private var shareURL: URL?
+    /// The file an export just wrote into Exports (Files), for its alert.
+    @State private var savedExport: URL?
     @State private var exportError: String?
     @State private var confirmingClear = false
     @State private var confirmingDiscardSketch = false
@@ -121,6 +123,13 @@ struct ContentView: View {
         )) { wrapped in
             ShareSheet(url: wrapped.url)
         }
+        .alert("Saved to Exports", isPresented: Binding(get: { savedExport != nil }, set: { if !$0 { savedExport = nil } })) {
+            Button("Share…") { shareURL = savedExport; savedExport = nil }
+            Button("OK", role: .cancel) { savedExport = nil }
+        } message: {
+            Text("\(savedExport?.lastPathComponent ?? "") is in the Files app: \(ProjectsView.filesLocation) › Exports.")
+        }
+        .fullScreenCover(isPresented: $model.projectsOpen) { ProjectsView(model: model) }
     }
 
     /// Changes whenever the tool panel's subject changes.
@@ -319,7 +328,7 @@ struct ContentView: View {
 
     private func export(_ makeURL: () throws -> URL) {
         do {
-            shareURL = try makeURL()
+            savedExport = try makeURL()
         } catch {
             exportError = "\(error)"
         }

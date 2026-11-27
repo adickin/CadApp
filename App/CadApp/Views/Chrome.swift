@@ -38,19 +38,42 @@ struct TopBarLeading: View {
     let onClear: () -> Void
 
     var body: some View {
-        Menu {
-            Button("Clear All…", role: .destructive, action: onClear)
-                .disabled(model.bodies.isEmpty && model.finishedSketches.isEmpty && !model.activeSketchIsPresent)
-            Button("Settings…") { model.settingsOpen = true }
-            Button("Keyboard Shortcuts…") { model.hotkeyEditorOpen = true }
-        } label: {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 17, weight: .medium))
-                .frame(width: 40, height: 36)
-                .contentShape(Rectangle())
+        HStack(spacing: 0) {
+            Menu {
+                // Not mid-sketch: the draft would be lost.
+                Button("Projects…", systemImage: "square.grid.2x2") { model.showProjects() }
+                    .disabled(model.activeSketchIsPresent)
+                Button("New Project", systemImage: "plus") { model.newProject() }
+                    .disabled(model.activeSketchIsPresent)
+                Divider()
+                Button("Clear All…", role: .destructive, action: onClear)
+                    .disabled(model.bodies.isEmpty && model.finishedSketches.isEmpty && !model.activeSketchIsPresent)
+                Button("Settings…") { model.settingsOpen = true }
+                Button("Keyboard Shortcuts…") { model.hotkeyEditorOpen = true }
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 40, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Menu")
+            .accessibilityIdentifier("chrome.menu")
+            // The open project's name: tap for the project list.
+            Button { model.showProjects() } label: {
+                Text(model.projectName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 140)
+                    .padding(.trailing, 12)
+                    .frame(height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.activeSketchIsPresent)
+            .accessibilityLabel("Projects, \(model.projectName) open")
+            .accessibilityIdentifier("chrome.projects")
         }
-        .accessibilityLabel("Menu")
-        .accessibilityIdentifier("chrome.menu")
         .chromeCapsule()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chrome.topLeading")

@@ -5,6 +5,26 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Projects
+
+### Added
+- Projects: a project list (the project name in the top bar, or Menu ›
+  Projects…) with a picture of each, New, Open, and Rename / Duplicate /
+  Share / Delete on each card. Each project is its own file and the open one
+  autosaves into it; opening one starts its own undo history.
+- The app's folder in the Files app (On My iPhone › CadApp):
+  `Projects/<name>.icad` and `Exports/`. A project file copied in through
+  Files is listed; renaming one there renames it here. `ProjectStore`.
+- Export writes to Exports/<project name>.step / .stl (the newest replaces
+  that project's last one of its kind) and says where; Share is a tap away.
+- Thumbnails: the 3D view's next frame copied out (`Renderer.captureRequest`,
+  `CameraControl.capture`; the view is no longer `framebufferOnly`).
+
+### Changed
+- The single `Documents/Autosave.icad` is moved in as the first project,
+  "My Project", on first launch. UI tests (`-freshDocument`) use an empty
+  temporary store.
+
 ## [Unreleased] — Phase U13, round 6: lining things up
 
 ### Added

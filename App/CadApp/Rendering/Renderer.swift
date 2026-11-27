@@ -360,6 +360,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// reports the new distance -- it has no `Shape` to re-tessellate with;
     /// that lives in `AppModel`.
     var onDistanceChanged: ((Float) -> Void)?
+    /// A project thumbnail (Projects list): the next frame drawn is copied
+    /// out and handed over as an image, on the main thread, once.
+    var captureRequest: (@MainActor @Sendable (CGImage?) -> Void)?
     private var lastNotifiedDistance: Float?
 
     init(device: MTLDevice) {
@@ -1050,6 +1053,38 @@ final class Renderer: NSObject, MTKViewDelegate {
         return PickResult(encodedId: value)
     }
 
+    /// Copies `texture` (the drawable, so the view isn't `framebufferOnly`)
+    /// into a CPU-readable one and reads it back when the GPU's done.
+    /// Not main-actor isolated: the completion handler runs on a Metal
+    /// thread, and a closure formed in a `@MainActor` method traps there.
+    private nonisolated static func encodeCapture(of texture: MTLTexture, in commandBuffer: MTLCommandBuffer,
+                                                  then deliver: @escaping @MainActor @Sendable (CGImage?) -> Void) {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: texture.pixelFormat, width: texture.width, height: texture.height, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = [.shaderRead]
+        guard let copy = commandBuffer.device.makeTexture(descriptor: descriptor),
+              let blit = commandBuffer.makeBlitCommandEncoder() else {
+            Task { @MainActor in deliver(nil) }
+            return
+        }
+        blit.copy(from: texture, to: copy)
+        blit.endEncoding()
+        commandBuffer.addCompletedHandler { _ in
+            let width = copy.width, height = copy.height, bytesPerRow = width * 4
+            var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
+            copy.getBytes(&bytes, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            // BGRA, opaque.
+            let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            let image = CGDataProvider(data: Data(bytes) as CFData).flatMap {
+                CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info, provider: $0,
+                        decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+            }
+            Task { @MainActor in deliver(image) }
+        }
+    }
+
     func draw(in view: MTKView) {
         guard
             let drawable = view.currentDrawable,
@@ -1239,6 +1274,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         commandBuffer.addCompletedHandler { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in self.idTextureReady = true }
+        }
+
+        if let request = captureRequest {
+            captureRequest = nil
+            Self.encodeCapture(of: drawable.texture, in: commandBuffer, then: request)
         }
 
         commandBuffer.present(drawable)

@@ -132,6 +132,7 @@ struct MetalView: UIViewRepresentable {
         let view = SketchCapableMTKView(frame: .zero, device: device)
         view.coordinator = context.coordinator
         view.colorPixelFormat = .bgra8Unorm
+        view.framebufferOnly = false // project thumbnails copy a frame out
         view.depthStencilPixelFormat = .depth32Float
         view.clearDepth = 1.0
         view.preferredFramesPerSecond = 60
@@ -239,6 +240,11 @@ struct MetalView: UIViewRepresentable {
             coordinator.perform(command, control: cameraControl)
         }
         cameraControl.snapshot = { [weak coordinator = context.coordinator] in coordinator?.renderer?.camera }
+        cameraControl.capture = { [weak coordinator = context.coordinator] deliver in
+            guard let coordinator, let renderer = coordinator.renderer, let view = coordinator.view else { return deliver(nil) }
+            renderer.captureRequest = deliver
+            view.setNeedsDisplay()
+        }
         context.coordinator.onTap = onTap
         context.coordinator.onBoxChanged = onBoxChanged
         context.coordinator.boxCandidates = boxCandidates
@@ -910,4 +916,6 @@ final class CameraControl: ObservableObject {
     var perform: ((CameraCommand) -> Void)?
     /// The camera as it is now (saved views).
     var snapshot: (() -> Camera?)?
+    /// The 3D view as an image, after the next frame (project thumbnails).
+    var capture: ((@escaping @MainActor @Sendable (CGImage?) -> Void) -> Void)?
 }

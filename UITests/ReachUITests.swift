@@ -72,7 +72,7 @@ final class ReachUITests: XCTestCase {
         app.addBox()
         app.at(700, 330).tap(); sleep(1)
         XCTAssertFalse(app.staticTexts["Body 1"].exists)
-        app.at(150, 40).press(forDuration: 0.8, thenDragTo: app.at(860, 395)); sleep(1)
+        app.at(150, 75).press(forDuration: 0.8, thenDragTo: app.at(860, 395)) // below the top bar (the project name); sleep(1)
         XCTAssertTrue(app.staticTexts["Body 1"].exists, "the box inside the rectangle is selected")
     }
 }

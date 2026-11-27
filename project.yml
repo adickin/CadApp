@@ -14,6 +14,8 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: App/CadApp
+        excludes:
+          - Info.plist
     dependencies:
       - package: CadKernel
         product: CadKernel
@@ -37,6 +39,10 @@ targets:
         # Info.plist). Fine here anyway since iPad and iPhone want the same
         # landscape-only restriction.
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        # The app's Documents folder in Files (On My iPhone › CadApp):
+        # Projects/ and Exports/ (see ProjectStore).
+        INFOPLIST_FILE: App/CadApp/Info.plist # UIFileSharingEnabled
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
   CadAppUITests:
     type: bundle.ui-testing
     platform: iOS

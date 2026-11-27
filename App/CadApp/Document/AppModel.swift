@@ -614,7 +614,7 @@ final class AppModel: ObservableObject {
     }
     private(set) var bodyRanges: [BodyRange] = []
     private let evaluator = Evaluator()
-    let history: DocumentHistory
+    private(set) var history: DocumentHistory
 
     var activeSketch: Sketch? { didSet { recordSketchCheckpointIfIdle() } }
     private(set) var solvedSketch: SolvedSketch?
@@ -860,16 +860,62 @@ final class AppModel: ObservableObject {
     private var pendingAutosave: DispatchWorkItem?
     private var pendingAutosaveDocument: Document?
 
-    private nonisolated static let autosaveURL = FileManager.default
-        .urls(for: .documentDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Autosave.icad")
-
+    /// The projects on disk (`ProjectStore`) and the one open -- every edit
+    /// autosaves into its file.
+    let projects: ProjectStore
+    @Published private(set) var projectURL: URL
+    var projectName: String { projectURL.deletingPathExtension().lastPathComponent }
+    /// Bumped when the project list may have changed on disk.
+    @Published var projectsRevision = 0
+    @Published var projectsOpen = false
+    @Published var projectError: String?
+    private static let currentProjectKey = "currentProject"
 
     init() {
-        let restored = Self.loadAutosaveDocument() ?? Document()
+        let store = ProjectStore.standard()
+        store.prepare()
+        // The project open last time, else the newest, else a new one.
+        let remembered = UserDefaults.standard.string(forKey: Self.currentProjectKey)
+            .map { store.projectsFolder.appendingPathComponent($0) }
+            .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        let url = remembered ?? store.projects().first?.url ?? store.freeURL(for: "Untitled")
+        let restored = Self.loadDocument(at: url, store: store) ?? Document()
+        self.projects = store
+        self.projectURL = url
         self.doc = restored
         self.history = DocumentHistory(initial: restored)
+        UserDefaults.standard.set(url.lastPathComponent, forKey: Self.currentProjectKey)
         evaluateAndAutosave()
+    }
+
+    /// Opens another project: what's on screen is saved first, then the new
+    /// one replaces it with a fresh undo history, framed by the camera.
+    func loadProject(at url: URL) {
+        flushAutosave()
+        guard url.standardizedFileURL != projectURL.standardizedFileURL else { return }
+        let document = Self.loadDocument(at: url, store: projects) ?? Document()
+        if activeTool != nil { endTool() }
+        resetSketchSession()
+        selection.clear()
+        selectedExtrudeID = nil
+        dimensionPlacements = [:]
+        projectURL = url
+        UserDefaults.standard.set(url.lastPathComponent, forKey: Self.currentProjectKey)
+        doc = document
+        history = DocumentHistory(initial: document)
+        canUndo = false
+        canRedo = false
+        hadVisibleModel = false // frame the new model when it appears
+        evaluateAndAutosave()
+        projectsRevision &+= 1
+    }
+
+    /// The open project's file moved (renamed): autosave follows it.
+    func projectMoved(to url: URL) {
+        flushAutosave()
+        projectURL = url
+        UserDefaults.standard.set(url.lastPathComponent, forKey: Self.currentProjectKey)
+        projectsRevision &+= 1
     }
 
     /// Call after any structural edit to `doc` (append/delete/combine, or a
@@ -4125,14 +4171,16 @@ final class AppModel: ObservableObject {
         return shapes.count == 1 ? shapes[0] : try Shape.compound(shapes)
     }
 
+    /// Exports go to Exports/<project name>.step (or .stl), in Files --
+    /// the newest export of a project replaces its last one of that kind.
     func exportSTEP() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Model.step")
+        let url = projects.exportURL(for: projectName, fileExtension: "step")
         try exportShape().exportSTEP(to: url.path)
         return url
     }
 
     func exportSTL() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Model.stl")
+        let url = projects.exportURL(for: projectName, fileExtension: "stl")
         try exportShape().exportSTL(to: url.path, deflection: 0.1)
         return url
     }
@@ -4152,7 +4200,7 @@ final class AppModel: ObservableObject {
 
     private func scheduleAutosave(_ document: Document) {
         pendingAutosave?.cancel()
-        let work = Self.autosaveWork(document)
+        let work = Self.autosaveWork(document, to: projectURL)
         pendingAutosave = work
         Self.autosaveQueue.asyncAfter(deadline: .now() + Self.autosaveDelay, execute: work)
         pendingAutosaveDocument = document
@@ -4164,31 +4212,29 @@ final class AppModel: ObservableObject {
         work.cancel()
         pendingAutosave = nil
         pendingAutosaveDocument = nil
-        Self.autosaveQueue.sync { Self.writeAutosave(document) }
+        let url = projectURL
+        Self.autosaveQueue.sync { Self.writeAutosave(document, to: url) }
     }
 
     /// Made outside the main actor: a closure formed in a `@MainActor`
     /// method is main-actor isolated, and Swift traps when it then runs on
     /// the autosave queue (it did -- every launch, in the first UI test run).
-    private nonisolated static func autosaveWork(_ document: Document) -> DispatchWorkItem {
-        DispatchWorkItem { writeAutosave(document) }
+    private nonisolated static func autosaveWork(_ document: Document, to url: URL) -> DispatchWorkItem {
+        DispatchWorkItem { writeAutosave(document, to: url) }
     }
 
-    private nonisolated static func writeAutosave(_ document: Document) {
+    private nonisolated static func writeAutosave(_ document: Document, to url: URL) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted] // SS3.5
         guard let data = try? encoder.encode(document) else { return }
-        try? data.write(to: autosaveURL, options: .atomic)
+        try? data.write(to: url, options: .atomic)
     }
 
-    /// Restores the full `Document` (every feature, every sketch) -- unlike
-    /// Phases 1-4, which only restored two scalar params, Phase 5's feature
-    /// timeline has nothing simpler than the real document to restore from.
-    /// `-freshDocument` (passed by `CadAppUITests`) starts empty, so a test
-    /// never inherits whatever the previous run left autosaved.
-    private static func loadAutosaveDocument() -> Document? {
-        guard !ProcessInfo.processInfo.arguments.contains("-freshDocument"),
-              let data = try? Data(contentsOf: autosaveURL) else { return nil }
+    /// Restores the full `Document` (every feature, every sketch) of a
+    /// project. `-freshDocument` (UI tests) uses an empty temporary
+    /// `ProjectStore`, so a test never inherits the last run's work.
+    private static func loadDocument(at url: URL, store: ProjectStore) -> Document? {
+        guard let data = try? store.read(url) else { return nil }
         return try? JSONDecoder().decode(Document.self, from: data)
     }
 }

@@ -76,7 +76,7 @@ final class U12UITests: XCTestCase {
         app.buttons["filter.bodies"].tap()
         app.buttons["filter.edges"].tap(); sleep(1)
         app.at(600, 60).tap(); sleep(1)
-        app.at(150, 40).press(forDuration: 0.8, thenDragTo: app.at(860, 395)); sleep(1)
+        app.at(150, 75).press(forDuration: 0.8, thenDragTo: app.at(860, 395)) // below the top bar (the project name); sleep(1)
         XCTAssertTrue(app.buttons["smart.shell"].exists, "faces are selected: Shell is offered")
     }
 
