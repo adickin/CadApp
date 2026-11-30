@@ -66,8 +66,10 @@ struct ContentView: View {
 
     private static let margin: CGFloat = 8
     private static let topBarHeight: CGFloat = 36
-    private static let sidebarWidth: CGFloat = 280
-    private static let viewControlsWidth: CGFloat = 140
+    /// 280 was a third of a landscape iPhone (HANDOFF 6.5.9).
+    private static var sidebarWidth: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 240 : 280 }
+    /// The view controls' capsule: filter, section, Home, Views (HANDOFF 6.5.4).
+    private static let viewControlsWidth: CGFloat = 190
 
     var body: some View {
         ZStack {
@@ -287,7 +289,10 @@ struct ContentView: View {
                 }
             }
             .padding(.leading, m)
-            .frame(height: size.height)
+            // Below the top bar (HANDOFF 6.5.8): centred in the whole height,
+            // the sketch strip ran up over the top bar's ≡ menu.
+            .frame(height: max(0, size.height - top - m))
+            .offset(y: top)
             .animation(.easeOut(duration: 0.15), value: openRailGroup)
 
             // Sidebar.
@@ -307,7 +312,6 @@ struct ContentView: View {
             // it squeezed the iPhone tool sheet and the Smart menu.
             VStack(alignment: .trailing, spacing: m) {
                 SectionControls(model: model)
-                ViewOptions(model: model)
                 ViewControls(model: model, camera: model.camera)
             }
             .frame(width: size.width - sidebarSpace - m - (sidebarOpen ? 0 : cornerInset), height: size.height - m,

@@ -17,6 +17,10 @@ struct NumericField: View {
     var unit = "mm"
     var onCommit: (() -> Void)?
     var showsTitle = true
+    /// Shown in place of `title`, inline and compact -- "X" for "Width (X)"
+    /// in a row of three (`AxisFields`). `title` stays its name for
+    /// VoiceOver, the numpad and the tests.
+    var shortTitle: String? = nil
     @State private var editing = false
     @AppStorage(LengthUnit.defaultsKey) private var unitSetting = LengthUnit.millimetres.rawValue
     @Environment(\.toolPanelIsSheet) private var isSheet
@@ -29,8 +33,38 @@ struct NumericField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if showsTitle && !inlineLabel { Text(title).font(.caption).foregroundStyle(.muted) }
+            if showsTitle && !inlineLabel && shortTitle == nil { Text(title).font(.caption).foregroundStyle(.muted) }
             Button { editing = true } label: {
+                if let shortTitle { compactLabel(shortTitle) } else { fullLabel }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(NumpadView.format(shown))
+            .accessibilityIdentifier("field.\(title)")
+            .popover(isPresented: $editing) {
+                NumpadView(title: title, initial: shown, unit: shownUnit) { typed in
+                    value = lengthUnit.map { $0.toMM(typed) } ?? typed
+                    onCommit?()
+                }
+                .presentationCompactAdaptation(.popover)
+            }
+        }
+    }
+
+    /// "X 40" in a small box: one of a row of three.
+    private func compactLabel(_ short: String) -> some View {
+        HStack(spacing: 4) {
+            Text(short).font(.caption.weight(.semibold)).foregroundStyle(.muted)
+            Text(NumpadView.format(shown)).font(.callout.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.horizontal, 7).frame(height: 32)
+        .frame(width: 76)
+        .background(Color(uiColor: .systemBackground).opacity(isEnabled ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(editing ? Color.accentColor : .secondary.opacity(0.35)))
+    }
+
+    private var fullLabel: some View {
                 HStack(spacing: 6) {
                     if showsTitle && inlineLabel {
                         Text(title).font(.caption).foregroundStyle(.muted).lineLimit(1).fixedSize()
@@ -48,19 +82,38 @@ struct NumericField: View {
                 .frame(maxWidth: isSheet ? nil : .infinity)
                 .background(Color(uiColor: .systemBackground).opacity(isEnabled ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(editing ? Color.accentColor : .secondary.opacity(0.35)))
+    }
+}
+
+/// Three sizes or positions in one row, labelled X, Y and Z, the unit once
+/// at the end (HANDOFF 6.5.2: one row each made a box's panel ~230 pt tall).
+struct AxisFields: View {
+    /// The fields' full names ("Width (X)"): what VoiceOver, the numpad and
+    /// the tests call them.
+    let titles: [String]
+    let values: Vector3
+    var unit = "mm"
+    let set: (Vector3) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<3, id: \.self) { axis in
+                NumericField(title: titles[axis], value: Binding(get: { values[axis] }, set: { new in
+                    var v = values
+                    v[axis] = new
+                    set(v)
+                }), unit: unit, shortTitle: ["X", "Y", "Z"][axis])
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(NumpadView.format(shown))
-            .accessibilityIdentifier("field.\(title)")
-            .popover(isPresented: $editing) {
-                NumpadView(title: title, initial: shown, unit: shownUnit) { typed in
-                    value = lengthUnit.map { $0.toMM(typed) } ?? typed
-                    onCommit?()
-                }
-                .presentationCompactAdaptation(.popover)
-            }
+            Text(unit == "mm" ? LengthUnit.current.symbol : unit).font(.caption2).foregroundStyle(.muted)
         }
+    }
+}
+
+extension Vector3 {
+    /// The x, y or z component, by 0, 1 or 2.
+    subscript(axis: Int) -> Double {
+        get { axis == 0 ? x : axis == 1 ? y : z }
+        set { if axis == 0 { x = newValue } else if axis == 1 { y = newValue } else { z = newValue } }
     }
 }
 

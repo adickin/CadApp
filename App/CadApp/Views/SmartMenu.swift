@@ -22,6 +22,10 @@ struct SmartMenu: View {
     /// Where it may be dragged to (`movablePanel`).
     var bounds: CGRect = .null
     @State private var menuWidth: CGFloat = 300
+    /// Compact width (a landscape iPhone): icons only, the names in each
+    /// tool's long-press help (HANDOFF 6.5.11).
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var iconsOnly: Bool { sizeClass == .compact }
 
     static let height: CGFloat = 40
 
@@ -42,9 +46,10 @@ struct SmartMenu: View {
                 ForEach(shown) { tool in
                     Button { ToolHelpGate.run { model.invoke(tool.id) } } label: {
                         Label(tool.title, systemImage: tool.icon)
+                            .labelStyle(SmartMenuLabelStyle(iconsOnly: iconsOnly))
                             .font(.caption)
                             .lineLimit(1)
-                            .padding(.horizontal, 8).frame(height: Self.height - 8)
+                            .padding(.horizontal, iconsOnly ? 10 : 8).frame(height: Self.height - 8)
                             .foregroundStyle(model.activeTool == tool.id ? Color.white : Color.primary)
                             .background(model.activeTool == tool.id ? Color.accentColor : Color.clear, in: Capsule())
                             .contentShape(Capsule())
@@ -61,6 +66,7 @@ struct SmartMenu: View {
                         }
                     } label: {
                         Label("More", systemImage: "ellipsis")
+                            .labelStyle(SmartMenuLabelStyle(iconsOnly: iconsOnly))
                             .font(.caption)
                             .padding(.horizontal, 8).frame(height: Self.height - 8)
                     }
@@ -83,5 +89,16 @@ struct SmartMenu: View {
 
     private var position: CGPoint {
         CGPoint(x: free.midX, y: atTop ? free.minY + Self.height / 2 : free.maxY - Self.height / 2 - 4)
+    }
+}
+
+private struct SmartMenuLabelStyle: LabelStyle {
+    let iconsOnly: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        if iconsOnly {
+            configuration.icon.font(.system(size: 15))
+        } else {
+            Label(configuration)
+        }
     }
 }

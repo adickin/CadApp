@@ -6,19 +6,17 @@ import XCTest
 final class ControlsUITests: XCTestCase {
     private let c = CGPoint(x: 437, y: 201) // XCUIApplication.centre
 
-    /// A rectangle side picked by its label gives its length; round 3's
+    /// A rectangle side picked gives its length; round 3's
     /// numpad is digits, a point, a minus and delete -- no calculator or unit
     /// keys -- fits the phone, and sets the length.
     @MainActor
     func testTheNumpadSetsALength() throws {
         let app = XCUIApplication.launchFresh(preset: "fingerOnly")
-        app.useTool("sketch", in: "sketch")
-        app.buttons["Top (XY)"].tap(); sleep(1)
+        app.sketchOnGrid()
         app.useTool("rectangle", in: "sketch")
         app.at(c.x - 60, c.y - 40).press(forDuration: 0.3, thenDragTo: app.at(c.x + 60, c.y + 40)); sleep(1)
-        let labels = app.dimensionLabels
-        XCTAssertGreaterThanOrEqual(labels.count, 2, "a rectangle shows its two side lengths")
-        labels.element(boundBy: 0).tap(); sleep(1)
+        XCTAssertGreaterThanOrEqual(app.dimensionLabels.count, 2, "a rectangle shows its two side lengths")
+        app.at(c.x - 30, c.y - 40).tap(); sleep(1) // its top side, clear of its label
         app.buttons["field.Length"].tap(); sleep(1)
         XCTAssertFalse(app.buttons["key.plus"].exists, "no calculator keys")
         XCTAssertFalse(app.buttons["key.cm"].exists, "no unit keys")

@@ -64,7 +64,8 @@ struct TopBarLeading: View {
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(maxWidth: 140)
+                    // 100 on a phone (HANDOFF 6.5.12): the top bar's middle is the sketch's.
+                    .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .phone ? 100 : 140)
                     .padding(.trailing, 12)
                     .frame(height: 36)
                     .contentShape(Rectangle())
@@ -194,6 +195,21 @@ struct TopBarCenter: View {
             }
             .padding(.horizontal, 4)
             .chromeCapsule()
+            .overlay(alignment: .top) {
+                // What the sketch is waiting for, under it (it was a whole
+                // panel of its own, HANDOFF 6.5.1).
+                if let hint = model.sketchHint {
+                    Text(hint)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(.regularMaterial, in: Capsule())
+                        .fixedSize()
+                        .offset(y: 40)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("sketch.hint")
+                }
+            }
         } else {
             // The grid's step beside the units (U13), so the grid reads as a scale.
             Text("\(LengthUnit.current.symbol) · grid \(Self.format(model.gridStep))")
@@ -357,46 +373,34 @@ struct ViewControls: View {
     @ObservedObject var model: AppModel
     @ObservedObject var camera: CameraControl
 
-    var body: some View {
-        HStack(spacing: 2) {
-            chromeButton("house", "Home") { model.goHome() }
-            Menu {
-                ForEach(StandardView.allCases, id: \.self) { view in
-                    Button(view.title) { model.showStandardView(view) }
-                }
-            } label: {
-                Image(systemName: "cube").frame(width: 40, height: 36).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Views")
-            Button { model.setOrthographic(!camera.isOrthographic) } label: {
-                Text(camera.isOrthographic ? "Ortho" : "Persp")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 48, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(camera.isOrthographic ? "Orthographic" : "Perspective")
-        }
-        .font(.system(size: 16, weight: .medium))
-        .chromeCapsule()
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chrome.viewControls")
-    }
-}
-
-/// Selection filter (U10) and section view (U11), above the view controls.
-struct ViewOptions: View {
-    @ObservedObject var model: AppModel
-
+    /// One capsule (HANDOFF 6.5.4): the selection filter and section view,
+    /// then Home and the Views list -- Perspective / Orthographic is the
+    /// list's last item. They were two capsules stacked in the corner.
     var body: some View {
         HStack(spacing: 2) {
             SelectionFilterButton(model: model)
             chromeButton("square.split.diagonal", model.section == nil ? "Section" : "End section",
                          active: model.section != nil) { model.toggleSection() }
+            Divider().frame(height: 22).padding(.horizontal, 2)
+            chromeButton("house", "Home") { model.goHome() }
+            Menu {
+                ForEach(StandardView.allCases, id: \.self) { view in
+                    Button(view.title) { model.showStandardView(view) }
+                }
+                Divider()
+                Button(camera.isOrthographic ? "Perspective" : "Orthographic") {
+                    model.setOrthographic(!camera.isOrthographic)
+                }
+            } label: {
+                Image(systemName: "cube").frame(width: 40, height: 36).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Views")
+            .accessibilityValue(camera.isOrthographic ? "Orthographic" : "Perspective")
         }
         .font(.system(size: 16, weight: .medium))
         .chromeCapsule()
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chrome.viewOptions")
+        .accessibilityIdentifier("chrome.viewControls")
     }
 }
 
@@ -564,6 +568,16 @@ struct ToolPanelContainer: View {
         static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
     }
     @State private var contentWidth: CGFloat = 300
+    /// The floating panel's content at its own width, unwrapped -- the panel
+    /// hugs it (HANDOFF 6.5.3: always 300 wide, the measured content was
+    /// stretched to fill it, so the measure only ever said 300).
+    @State private var idealWidth: CGFloat = 300
+    private struct IdealWidthKey: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    }
+    static let floatingMinWidth: CGFloat = 220
+    private var floatingWidth: CGFloat { min(max(idealWidth, Self.floatingMinWidth), Self.floatingWidth) }
 
     var body: some View {
         if ToolPanelContent.isShowing(model) {
@@ -593,6 +607,19 @@ struct ToolPanelContainer: View {
             .id(scrollIdentity)
             .onPreferenceChange(HeightKey.self) { contentHeight = $0 }
             .onPreferenceChange(WidthKey.self) { contentWidth = $0 }
+            .background(alignment: .topLeading) {
+                if !sheet {
+                    ToolPanelContent(model: model)
+                        .environment(\.toolPanelIsSheet, false)
+                        .environment(\.inlineFieldLabels, true)
+                        .padding(12)
+                        .fixedSize()
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .background(GeometryReader { g in Color.clear.preference(key: IdealWidthKey.self, value: g.size.width) })
+                }
+            }
+            .onPreferenceChange(IdealWidthKey.self) { idealWidth = $0 }
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.secondary.opacity(0.25)))
             .overlay(alignment: sheet ? .leading : .top) {
@@ -608,7 +635,9 @@ struct ToolPanelContainer: View {
                 // and a tall sheet covers the middle of the model, which is
                 // exactly where the next tap goes.
                 let height = min(contentHeight, 130)
-                let width = min(contentWidth, free.width)
+                // The grip's 14 inside the free width: it pushed a wide row
+                // under the view controls.
+                let width = min(contentWidth, max(0, free.width - 14))
                 panel
                     .padding(.leading, 14) // the grip's
                     .frame(width: width + 14, height: height)
@@ -618,15 +647,16 @@ struct ToolPanelContainer: View {
                 let height = min(contentHeight, min(420, free.height))
                 // Beside the work -- right of it if there's room, else left --
                 // and never off the free canvas.
-                let a = anchor ?? CGPoint(x: free.maxX - Self.floatingWidth / 2, y: free.minY + height / 2)
-                let right = a.x + 40 + Self.floatingWidth / 2
-                let x = right + Self.floatingWidth / 2 <= free.maxX ? right : a.x - 40 - Self.floatingWidth / 2
-                let cx = min(max(x, free.minX + Self.floatingWidth / 2), free.maxX - Self.floatingWidth / 2)
+                let w = floatingWidth
+                let a = anchor ?? CGPoint(x: free.maxX - w / 2, y: free.minY + height / 2)
+                let right = a.x + 40 + w / 2
+                let x = right + w / 2 <= free.maxX ? right : a.x - 40 - w / 2
+                let cx = min(max(x, free.minX + w / 2), free.maxX - w / 2)
                 let cy = min(max(a.y, free.minY + height / 2), free.maxY - height / 2)
                 panel
-                    .frame(width: Self.floatingWidth, height: height)
+                    .frame(width: w, height: height)
                     .movablePanel("toolPanel", at: CGPoint(x: cx, y: cy),
-                                  size: CGSize(width: Self.floatingWidth, height: height), in: area)
+                                  size: CGSize(width: w, height: height), in: area)
             }
         }
     }

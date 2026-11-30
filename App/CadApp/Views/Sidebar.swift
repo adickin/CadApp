@@ -23,17 +23,17 @@ struct Sidebar: View {
                 selection: Binding(get: { shown }, set: { page = $0 }),
                 options: [.init(value: .outliner, title: "Outliner"), .init(value: .history, title: "History")]
                     + (sketching ? [.init(value: .constraints, title: "Constraints")] : []))
-                .padding(10)
+                .padding(6)
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
                     switch shown {
                     case .outliner: OutlinerView(model: model)
                     case .history: HistoryView(model: model)
                     case .constraints: ConstraintsView(model: model)
                     }
                 }
-                .padding(12)
+                .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -65,9 +65,9 @@ struct OutlinerView: View {
     }
 
     var body: some View {
-        section("Bodies") {
+        section("Bodies", add: ("New Folder", "outliner.newFolder", { model.addFolder(in: nil) })) {
             if model.bodies.isEmpty {
-                empty("No bodies yet -- Create a Box or Cylinder, or Sketch and extrude.")
+                empty("None yet.")
             }
             ForEach(model.doc.bodies(inFolder: nil)) { body in
                 bodyRow(body)
@@ -77,16 +77,13 @@ struct OutlinerView: View {
             ForEach(model.doc.childFolders(of: nil), id: \.self) { id in
                 folderTree(id, depth: 0)
             }
-            Button { model.addFolder(in: nil) } label: { Label("New Folder", systemImage: "folder.badge.plus").font(.caption) }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("outliner.newFolder")
         }
         section("Sketches") {
             let loose = model.sketchRows.filter { model.doc.sketchFolder[$0.id] == nil }
-            if loose.isEmpty { empty(model.sketchRows.isEmpty ? "No sketches." : "All in folders.") }
+            if loose.isEmpty { empty(model.sketchRows.isEmpty ? "None." : "All in folders.") }
             ForEach(loose) { row in sketchRow(row) }
         }
-        section("Views") {
+        section("Views", add: ("Save Current View", "outliner.saveView", { model.saveCurrentView() })) {
             // ROADMAP.md Phase U11: saved views (camera + section).
             ForEach(model.doc.savedViews) { view in
                 HStack {
@@ -104,8 +101,6 @@ struct OutlinerView: View {
                         .accessibilityLabel("\(view.name) options")
                 }
             }
-            Button { model.saveCurrentView() } label: { Label("Save Current View", systemImage: "plus").font(.caption) }
-                .buttonStyle(.borderless)
         }
         section("Planes") {
             ForEach(model.planeRows.filter { model.doc.planeFolder[$0.id] == nil }) { row in
@@ -266,11 +261,23 @@ struct OutlinerView: View {
         })
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.muted)
+    /// A section, its "+" (if it adds anything) at the end of its header --
+    /// HANDOFF 6.5.9: "New Folder" and "Save Current View" were rows of their own.
+    private func section<Content: View>(_ title: String, add: (label: String, id: String, run: () -> Void)? = nil,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.muted)
+                Spacer()
+                if let add {
+                    Button(action: add.run) { Image(systemName: "plus").font(.caption.weight(.semibold)) }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(add.label)
+                        .accessibilityIdentifier(add.id)
+                }
+            }
             content()
         }
     }
@@ -288,8 +295,19 @@ struct HistoryView: View {
     @State private var showOthers = false
 
     var body: some View {
-        Toggle("Only the selection's steps", isOn: $model.historyFilterOn)
-            .font(.caption)
+        // The filter is an icon at the end of the header (HANDOFF 6.5.9: a
+        // Toggle row of its own).
+        HStack {
+            Text("STEPS").font(.system(size: 10, weight: .semibold)).foregroundStyle(.muted)
+            Spacer()
+            Button { model.historyFilterOn.toggle() } label: {
+                Image(systemName: model.historyFilterOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Only the selection's steps")
+            .accessibilityValue(model.historyFilterOn ? "on" : "off")
+            .accessibilityIdentifier("history.filter")
+        }
         if model.historyRows.isEmpty {
             Text("Nothing yet.").font(.caption).foregroundStyle(.muted)
         }

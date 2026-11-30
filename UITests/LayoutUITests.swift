@@ -10,7 +10,7 @@ final class LayoutUITests: XCTestCase {
     func testCanvasShareIsAtLeast85Percent() throws {
         let app = XCUIApplication.launchFresh()
         let screen = app.windows.firstMatch.frame
-        let chrome = ["chrome.topLeading", "chrome.topTrailing", "chrome.rail", "chrome.viewControls", "chrome.viewOptions"]
+        let chrome = ["chrome.topLeading", "chrome.topTrailing", "chrome.rail", "chrome.viewControls"]
             .map { app.descendants(matching: .any)[$0].firstMatch.frame }
         let badge = app.staticTexts["gridStep"].frame
         let covered = (chrome + [badge]).reduce(0) { $0 + $1.width * $1.height }
@@ -35,8 +35,11 @@ final class LayoutUITests: XCTestCase {
         XCTAssertTrue(app.buttons["plane.Top (XY)"].exists)
         app.buttons["Hide sidebar"].tap(); sleep(1)
 
-        app.buttons["Perspective"].tap(); sleep(1)
-        XCTAssertTrue(app.buttons["Orthographic"].exists)
+        // One capsule (HANDOFF 6.5.4): Perspective / Orthographic is in Views.
+        XCTAssertEqual(app.buttons["Views"].value as? String, "Perspective")
+        app.buttons["Views"].tap(); sleep(1)
+        app.buttons["Orthographic"].tap(); sleep(1)
+        XCTAssertEqual(app.buttons["Views"].value as? String, "Orthographic")
         app.buttons["Views"].tap(); sleep(1)
         app.buttons["Top"].tap(); sleep(1)
         app.buttons["Home"].tap(); sleep(1)

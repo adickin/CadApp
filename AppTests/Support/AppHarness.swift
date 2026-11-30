@@ -289,6 +289,23 @@ final class AppHarness {
     var failures: [String] { Array(model.evaluationErrors.values) }
 }
 
+// MARK: - Seeing the screen
+
+extension AppHarness {
+    /// The window as drawn, as a PNG at `name`.png in `$APP_SCREENSHOTS` (or
+    /// the temporary folder) -- for looking at a layout, not for asserting.
+    @discardableResult
+    func screenshot(_ name: String) -> URL {
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        let image = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let folder = ProcessInfo.processInfo.environment["APP_SCREENSHOTS"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.temporaryDirectory
+        let url = folder.appendingPathComponent("\(name).png")
+        try? image.pngData()?.write(to: url)
+        return url
+    }
+}
+
 extension XCTestCase {
     /// A fresh in-process app, closed when the test ends.
     @MainActor

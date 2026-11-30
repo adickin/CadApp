@@ -20,7 +20,11 @@ struct ToolPanelContent: View {
 
     /// Whether anything would show -- the container hides itself otherwise.
     static func isShowing(_ model: AppModel) -> Bool {
-        model.activeSketchIsPresent || model.activeTool != nil || model.selectedExtrude != nil || model.editingStep != nil
+        // A sketch's panel only when it has something to set (HANDOFF 6.5.1):
+        // most of the time it held one hint line, a whole card over the
+        // canvas -- the hint is under "Sketch" in the top bar now.
+        if model.activeSketchIsPresent { return model.sketchPanelHasControls }
+        return model.activeTool != nil || model.selectedExtrude != nil || model.editingStep != nil
     }
 
     var body: some View {
@@ -108,9 +112,9 @@ struct ToolPanelContent: View {
         panelHeader("Step \(model.editingStepNumber ?? 0): \(OperationLabel.text(for: step.operation))")
         switch step.operation {
         case .box(let origin, let size, let datum):
-            stepField("Width (X)", size.x) { model.updateStep(.box(origin: origin, size: Vector3(x: $0, y: size.y, z: size.z), datum: datum)) }
-            stepField("Depth (Y)", size.y) { model.updateStep(.box(origin: origin, size: Vector3(x: size.x, y: $0, z: size.z), datum: datum)) }
-            stepField("Height (Z)", size.z) { model.updateStep(.box(origin: origin, size: Vector3(x: size.x, y: size.y, z: $0), datum: datum)) }
+            AxisFields(titles: ["Width (X)", "Depth (Y)", "Height (Z)"], values: size) {
+                model.updateStep(.box(origin: origin, size: $0, datum: datum))
+            }
         case .cylinder(let base, let axis, let radius, let height):
             stepField("Diameter", radius * 2) { model.updateStep(.cylinder(base: base, axis: axis, radius: $0 / 2, height: height)) }
             stepField("Height", height) { model.updateStep(.cylinder(base: base, axis: axis, radius: radius, height: $0)) }
@@ -118,36 +122,33 @@ struct ToolPanelContent: View {
             stepField("Angle", angle, unit: "°") { model.updateStep(.revolve(sketch: sketch, region: region, axis: axis, angle: $0)) }
             Button("Edit Sketch") { model.closeStep(); model.editSketchFeature(step) }.buttonStyle(.bordered)
         case .fillet(let junction, let radius):
-            SegmentedButtons(selection: Binding(get: { FilletChamferKind.fillet }, set: {
+            Dropdown(label: "Kind", selection: Binding(get: { FilletChamferKind.fillet }, set: {
                 if $0 == .chamfer { model.updateStep(.chamfer(junction: junction, distance: radius, angle: nil)) }
-            }), options: [.init(value: .fillet, title: "Fillet"), .init(value: .chamfer, title: "Chamfer")])
+            }), items: Self.filletKindItems, identifier: "step.filletKind")
             stepField("Radius", radius) { model.updateStep(.fillet(junction: junction, radius: $0)) }
         case .chamfer(let junction, let distance, let angle):
-            SegmentedButtons(selection: Binding(get: { FilletChamferKind.chamfer }, set: {
+            Dropdown(label: "Kind", selection: Binding(get: { FilletChamferKind.chamfer }, set: {
                 if $0 == .fillet { model.updateStep(.fillet(junction: junction, radius: distance)) }
-            }), options: [.init(value: .fillet, title: "Fillet"), .init(value: .chamfer, title: "Chamfer")])
+            }), items: Self.filletKindItems, identifier: "step.filletKind")
             stepField("Distance", distance) { model.updateStep(.chamfer(junction: junction, distance: $0, angle: angle)) }
         case .boolean(let op, let target, let tool):
-            SegmentedButtons(
-                selection: Binding(get: { op }, set: { model.updateStep(.boolean(op: $0, target: target, tool: tool)) }),
-                options: Self.booleanOptions)
+            Dropdown(label: "Combine", selection: Binding(get: { op }, set: { model.updateStep(.boolean(op: $0, target: target, tool: tool)) }),
+                     items: Self.booleanItems, identifier: "step.booleanOp")
         case .transform(let node, let matrix):
             // A Move: its translation and its turn about the origin (U8).
             if matrix.isRigid {
                 let t = matrix.translationPart, e = matrix.eulerDegrees
-                stepField("X", t.x) { model.updateStep(Self.moved(node, matrix, Vector3(x: $0, y: t.y, z: t.z))) }
-                stepField("Y", t.y) { model.updateStep(Self.moved(node, matrix, Vector3(x: t.x, y: $0, z: t.z))) }
-                stepField("Z", t.z) { model.updateStep(Self.moved(node, matrix, Vector3(x: t.x, y: t.y, z: $0))) }
-                stepField("Rotate X", e.x, unit: "°") { model.updateStep(Self.turned(node, matrix, Vector3(x: $0, y: e.y, z: e.z))) }
-                stepField("Rotate Y", e.y, unit: "°") { model.updateStep(Self.turned(node, matrix, Vector3(x: e.x, y: $0, z: e.z))) }
-                stepField("Rotate Z", e.z, unit: "°") { model.updateStep(Self.turned(node, matrix, Vector3(x: e.x, y: e.y, z: $0))) }
+                AxisFields(titles: ["X", "Y", "Z"], values: t) { model.updateStep(Self.moved(node, matrix, $0)) }
+                AxisFields(titles: ["Rotate X", "Rotate Y", "Rotate Z"], values: e, unit: "°") {
+                    model.updateStep(Self.turned(node, matrix, $0))
+                }
             }
         case .pushPull(let node, let point, let normal, let distance):
             stepField("Distance", distance) { model.updateStep(.pushPull(node: node, point: point, normal: normal, distance: $0)) }
         case .mirror(let node, let origin, let normal, let keep, let ref):
-            SegmentedButtons(
-                selection: Binding(get: { keep }, set: { model.updateStep(.mirror(node: node, origin: origin, normal: normal, keepOriginal: $0, reference: ref)) }),
-                options: [.init(value: true, title: "Join both"), .init(value: false, title: "Reflection only")])
+            Dropdown(label: "Keep", selection: Binding(get: { keep }, set: {
+                model.updateStep(.mirror(node: node, origin: origin, normal: normal, keepOriginal: $0, reference: ref))
+            }), items: Self.mirrorKeepItems, identifier: "step.mirrorKeep")
         case .pattern(let node, let spec):
             switch spec {
             case .linear(let d, let spacing, let n):
@@ -166,8 +167,14 @@ struct ToolPanelContent: View {
         }
     }
 
-    private static let booleanOptions: [SegmentedButtons<BooleanOp>.Option] = [
+    private static let booleanItems: [Dropdown<BooleanOp>.Item] = [
         .init(value: .union, title: "Join"), .init(value: .subtract, title: "Cut"), .init(value: .intersect, title: "Intersect"),
+    ]
+    private static let mirrorKeepItems: [Dropdown<Bool>.Item] = [
+        .init(value: true, title: "Join both"), .init(value: false, title: "Reflection only"),
+    ]
+    private static let filletKindItems: [Dropdown<FilletChamferKind>.Item] = [
+        .init(value: .fillet, title: "Fillet"), .init(value: .chamfer, title: "Chamfer"),
     ]
 
     /// A Move step with its translation replaced, its turn kept.
@@ -208,8 +215,10 @@ struct ToolPanelContent: View {
 
     @ViewBuilder
     private var combineInspector: some View {
-        panelHeader("Combine")
-        SegmentedButtons(selection: $model.combineOp, options: Self.booleanOptions)
+        panelHeader {
+            Text("Combine").font(.headline).lineLimit(1)
+            Dropdown(label: "Combine", selection: $model.combineOp, items: Self.booleanItems, identifier: "combine.op")
+        }
     }
 
     // MARK: - Modify tools (ROADMAP.md Phase U11)
@@ -220,11 +229,14 @@ struct ToolPanelContent: View {
         if model.modifyBody == nil {
             waiting("Tap a body.")
         } else {
-            SegmentedButtons(selection: Binding(get: { model.mirrorPlane }, set: { model.mirrorPlane = $0 }),
-                             options: [.init(value: .yz, title: "YZ"), .init(value: .xz, title: "XZ"), .init(value: .xy, title: "XY")]
-                                + (Self.isPicked(model.mirrorPlane) ? [.init(value: model.mirrorPlane, title: "Picked")] : []))
-            SegmentedButtons(selection: $model.mirrorKeepOriginal,
-                             options: [.init(value: true, title: "Join both"), .init(value: false, title: "Reflection only")])
+            // `[YZ ▾] [Join both ▾]` (HANDOFF 6.5.10: two segmented rows).
+            HStack(spacing: 6) {
+                Dropdown(label: "Mirror plane", selection: Binding(get: { model.mirrorPlane }, set: { model.mirrorPlane = $0 }),
+                         items: [.init(value: .yz, title: "YZ"), .init(value: .xz, title: "XZ"), .init(value: .xy, title: "XY")]
+                            + (Self.isPicked(model.mirrorPlane) ? [.init(value: model.mirrorPlane, title: "Picked")] : []),
+                         identifier: "mirror.plane")
+                Dropdown(label: "Keep", selection: $model.mirrorKeepOriginal, items: Self.mirrorKeepItems, identifier: "mirror.keep")
+            }
         }
     }
 
@@ -239,24 +251,30 @@ struct ToolPanelContent: View {
         if model.modifyBody == nil && !model.hasPatternSession {
             waiting("Tap a body.")
         } else {
-            SegmentedButtons(selection: $model.patternKind,
-                             options: [.init(value: .linear, title: "Linear"), .init(value: .circular, title: "Circular")])
-            if model.patternKind == .circular, model.patternAxisPick != nil {
-                SegmentedButtons(selection: Binding(get: { -1 }, set: { model.patternAxis = $0; model.patternAxisPick = nil; model.refreshPatternSession() }),
-                                 options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z"),
-                                           .init(value: -1, title: "Picked")])
-            } else {
-                SegmentedButtons(selection: $model.patternAxis,
-                                 options: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z")])
-            }
-            Stepper("\(model.patternCount) copies", value: $model.patternCount, in: 2...50).font(.caption)
-            if model.patternKind == .linear {
-                NumericField(title: "Spacing", value: $model.patternSpacing)
-            } else {
-                NumericField(title: "Angle", value: $model.patternAngle, unit: "°")
-                if model.patternAxisPick == nil {
-                    waiting("Or tap an edge, a round face or a plane to turn about it.")
-                        .accessibilityIdentifier("pattern.axisHint")
+            // One row (HANDOFF 6.5.7: five): what kind, about which axis,
+            // how many, how far apart (or round).
+            HStack(spacing: 6) {
+                Dropdown(label: "Kind", selection: $model.patternKind,
+                         items: [.init(value: .linear, title: "Linear"), .init(value: .circular, title: "Circular")],
+                         identifier: "pattern.kind")
+                Dropdown(label: "Axis", selection: Binding(get: { model.patternAxisPick == nil ? model.patternAxis : -1 }, set: {
+                    guard $0 >= 0 else { return }
+                    model.patternAxis = $0
+                    model.patternAxisPick = nil
+                    model.refreshPatternSession()
+                }), items: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z")]
+                    + (model.patternAxisPick != nil ? [.init(value: -1, title: "Picked")] : []),
+                         actions: model.patternKind == .circular ? [.init(title: "Pick axis…", icon: "scope", identifier: "pattern.pickAxis") {
+                             model.notice = "Tap an edge, a round face or a plane to turn about it."
+                         }] : [],
+                         identifier: "pattern.axis")
+                NumericField(title: "Count", value: Binding(get: { Double(model.patternCount) },
+                                                            set: { model.patternCount = min(50, max(2, Int($0.rounded()))) }),
+                             unit: "", shortTitle: "×")
+                if model.patternKind == .linear {
+                    NumericField(title: "Spacing", value: $model.patternSpacing)
+                } else {
+                    NumericField(title: "Angle", value: $model.patternAngle, unit: "°")
                 }
             }
         }
@@ -344,13 +362,7 @@ struct ToolPanelContent: View {
                     Button("New Copy") { model.startNewCopy() }.buttonStyle(.bordered).font(.caption)
                 }
             }
-            let offset = model.moveOffset
-            NumericField(title: "X", value: Binding(get: { offset.x }, set: {
-                model.setMoveOffset(Vector3(x: $0, y: offset.y, z: offset.z)) }))
-            NumericField(title: "Y", value: Binding(get: { offset.y }, set: {
-                model.setMoveOffset(Vector3(x: offset.x, y: $0, z: offset.z)) }))
-            NumericField(title: "Z", value: Binding(get: { offset.z }, set: {
-                model.setMoveOffset(Vector3(x: offset.x, y: offset.y, z: $0)) }))
+            AxisFields(titles: ["X", "Y", "Z"], values: model.moveOffset) { model.setMoveOffset($0) }
             MoveRotateSection(model: model)
         } else {
             waiting("Tap a body.")
@@ -400,9 +412,7 @@ struct ToolPanelContent: View {
     @ViewBuilder
     private var boxInspector: some View {
         panelHeader("Box")
-        NumericField(title: "Width (X)", value: $model.newBoxSize.x)
-        NumericField(title: "Depth (Y)", value: $model.newBoxSize.y)
-        NumericField(title: "Height (Z)", value: $model.newBoxSize.z)
+        AxisFields(titles: ["Width (X)", "Depth (Y)", "Height (Z)"], values: model.newBoxSize) { model.newBoxSize = $0 }
     }
 
     @ViewBuilder
@@ -417,11 +427,6 @@ struct ToolPanelContent: View {
     /// The open sketch (its Cancel / Finish are on the top bar since U2).
     @ViewBuilder
     private var sketchInspector: some View {
-        if model.pendingArc != nil {
-            waiting("Now touch the arc's third point.")
-        } else if let hint = Self.toolHint(model.toolMode) {
-            waiting(hint)
-        }
 
         // ROADMAP.md Phase U9: typing while drawing fixes the length (⚠).
         if let typed = model.typedStrokeLength {
@@ -501,7 +506,7 @@ struct ToolPanelContent: View {
 
     /// What an armed pen wants, in a few words; nothing for Select (U13: the
     /// select hint was a standing paragraph).
-    private static func toolHint(_ mode: ToolMode) -> String? {
+    static func toolHint(_ mode: ToolMode) -> String? {
         switch mode {
         case .none, .line, .rectangle, .circle, .point: return nil
         case .arc: return "Drag start to end, then touch a point on the arc."
@@ -522,11 +527,7 @@ struct ToolPanelContent: View {
     @ViewBuilder
     private var extrudeRevolveTool: some View {
         if !model.isEditingExistingSketch, !model.canExtrudeSelectedRegion {
-            if model.regionCount == 0, model.toolMode == .none {
-                waiting("Close a shape to extrude it.")
-            } else if model.regionCount > 0, model.toolMode == .none, model.sketchSelectionDescription == nil {
-                waiting("Tap inside a shape to extrude it.")
-            }
+            EmptyView() // what to do next is the top bar's hint (`AppModel.sketchHint`)
         } else if !model.isEditingExistingSketch {
             // Two short rows (one on iPhone), was up to eight: what it makes
             // and which way as drop-downs, then how far and the button.
@@ -658,12 +659,7 @@ private struct MoveRotateSection: View {
         let turned = turn.x != 0 || turn.y != 0 || turn.z != 0
         DisclosureGroup(isExpanded: Binding(get: { open || turned || model.pickingMovePivot }, set: { open = $0 })) {
             VStack(alignment: .leading, spacing: 8) {
-                NumericField(title: "Rotate X", value: Binding(get: { turn.x }, set: {
-                    model.setMoveRotation(Vector3(x: $0, y: turn.y, z: turn.z)) }), unit: "°")
-                NumericField(title: "Rotate Y", value: Binding(get: { turn.y }, set: {
-                    model.setMoveRotation(Vector3(x: turn.x, y: $0, z: turn.z)) }), unit: "°")
-                NumericField(title: "Rotate Z", value: Binding(get: { turn.z }, set: {
-                    model.setMoveRotation(Vector3(x: turn.x, y: turn.y, z: $0)) }), unit: "°")
+                AxisFields(titles: ["Rotate X", "Rotate Y", "Rotate Z"], values: turn, unit: "°") { model.setMoveRotation($0) }
                 HStack(spacing: 6) {
                     Button(model.pickingMovePivot ? "Tap a face or edge…" : "Pick Pivot") { model.pickingMovePivot.toggle() }
                         .accessibilityIdentifier("move.pickPivot")
@@ -695,24 +691,31 @@ private struct SketchTextEditor: View {
         .textFieldStyle(.roundedBorder)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-        .frame(minWidth: 140)
+        .frame(minWidth: 110) // was 140: the iPhone row overflowed (HANDOFF 6.5.5)
         .accessibilityIdentifier("text.string")
 
         switch text.placement {
         case .atPoint(_, let angle), .straight(_, let angle):
-            HStack(spacing: 4) {
-                Button { model.turnSelectedText(by: 15) } label: { Image(systemName: "rotate.left") }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Turn left 15 degrees")
+            // The ±15° turns inside the angle's own box (HANDOFF 6.5.5: two
+            // bordered buttons either side of it).
+            HStack(spacing: 0) {
+                Button { model.turnSelectedText(by: 15) } label: {
+                    Image(systemName: "rotate.left").frame(width: 28, height: 32).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Turn left 15 degrees")
                 NumericField(title: "Angle", value: Binding(get: { angle * 180 / .pi }, set: { degrees in
                     model.updateSelectedText {
                         if case .atPoint(let p, _) = $0.placement { $0.placement = .atPoint(p, angle: degrees * .pi / 180) }
                     }
-                }), unit: "°")
-                Button { model.turnSelectedText(by: -15) } label: { Image(systemName: "rotate.right") }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Turn right 15 degrees")
+                }), unit: "°", shortTitle: "∠")
+                Button { model.turnSelectedText(by: -15) } label: {
+                    Image(systemName: "rotate.right").frame(width: 28, height: 32).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Turn right 15 degrees")
             }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
         case .alongCircle(let circle, let centerAngle, let outside):
             SegmentedButtons(selection: Binding(get: { outside }, set: { value in
                 model.updateSelectedText { $0.placement = .alongCircle(circle, centerAngle: centerAngle, outside: value) }
@@ -726,18 +729,33 @@ private struct SketchTextEditor: View {
             model.updateSelectedText { $0.height = max(0.1, value) }
         }))
 
-        Picker("Font", selection: Binding(get: { text.fontName }, set: { name in
+        // "Aa ▾" (HANDOFF 6.5.5: the font's name took a third of the row).
+        // A font we don't list (say, from another device) still shows.
+        let fonts = (model.textFonts.contains(where: { $0.postScriptName == text.fontName }) ? [] : [(family: text.fontName, postScriptName: text.fontName)])
+            + model.textFonts
+        Dropdown(label: "Font", selection: Binding(get: { text.fontName }, set: { name in
             model.updateSelectedText { $0.fontName = name }
-        })) {
-            // A font we don't list (say, from another device) still shows.
-            if !model.textFonts.contains(where: { $0.postScriptName == text.fontName }) {
-                Text(text.fontName).tag(text.fontName)
-            }
-            ForEach(model.textFonts, id: \.postScriptName) { font in
-                Text(font.family).font(.custom(font.postScriptName, size: 15)).tag(font.postScriptName)
-            }
-        }
-        .pickerStyle(.menu)
-        .accessibilityIdentifier("text.font")
+        }), items: fonts.map { .init(value: $0.postScriptName, title: $0.family, icon: nil) },
+                 iconOnly: true, identifier: "text.font", buttonTitle: "Aa")
+    }
+}
+
+extension AppModel {
+    /// What the open sketch is waiting for, in a few words -- under "Sketch"
+    /// in the top bar (HANDOFF 6.5.1).
+    var sketchHint: String? {
+        if pendingArc != nil { return "Now touch the arc's third point." }
+        if let hint = ToolPanelContent.toolHint(toolMode) { return hint }
+        guard toolMode == .none, !isEditingExistingSketch, !canExtrudeSelectedRegion else { return nil }
+        if regionCount == 0 { return "Close a shape to extrude it." }
+        if sketchSelectionDescription == nil { return "Tap inside a shape to extrude it." }
+        return nil
+    }
+
+    /// Whether the sketch's panel has anything to set or show besides a hint.
+    var sketchPanelHasControls: Bool {
+        typedStrokeLength != nil || [.arc, .arcCenter, .rectangle, .polygon].contains(toolMode) || offsetIsAdjustable
+            || selectedText != nil || dimensionTarget != nil || (canExtrudeSelectedRegion && !isEditingExistingSketch)
+            || isEditingExistingSketch || sketchErrorMessage != nil
     }
 }

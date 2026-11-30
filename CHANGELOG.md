@@ -5,6 +5,38 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — More canvas (HANDOFF 6.5)
+
+### Changed
+- A sketch's panel only shows when it has something to set; what the sketch
+  is waiting for ("Close a shape to extrude it.") is a small line under
+  "Sketch" in the top bar -- it was a whole card over the canvas.
+- Box, Move, Rotate and their History steps: X, Y and Z in one row of three
+  small fields (a box's panel was ~230 pt tall).
+- The floating panel (iPad) is as wide as what it holds, 220-300 pt (it was
+  always 300). Two-option toggles in the iPhone row are as wide as their
+  words (a fixed 210).
+- One view-controls capsule: filter, section, Home, Views -- Perspective /
+  Orthographic is the last item in Views.
+- The text editor fits the iPhone row: the ±15° turns sit inside the angle's
+  box, the font is "Aa ▾".
+- Pattern is one row: `[Linear ▾] [X ▾] [× 3] [Spacing]`, "Pick axis…" in
+  the axis drop-down. Combine, Mirror (`[YZ ▾] [Join both ▾]`) and the
+  History step's boolean, mirror and fillet/chamfer choices are drop-downs.
+- Sidebar: 240 wide on a phone (was 280, a third of the screen), tighter,
+  "+" in the section headers for New Folder and Save Current View, the
+  History filter an icon, shorter empty text.
+- The Smart menu is icons only at compact width (hold one for its name).
+- The project name gives up 40 pt on a phone.
+
+### Fixed
+- In a sketch the tool strip ran up over the top bar's ≡ menu.
+- A wide iPhone tool row ran under the view controls by its grip's width.
+
+### Tests
+- `PanelGalleryTests` (app tier) screenshots the panels to
+  `TEST_RUNNER_APP_SCREENSHOTS` -- the harness can draw the real screen.
+
 ## [Unreleased] — The kernel bridge (HANDOFF 6.4)
 
 ### Changed

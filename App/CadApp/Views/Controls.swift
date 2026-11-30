@@ -55,7 +55,11 @@ struct SegmentedButtons<Value: Hashable>: View {
                         }
                     }
                     .font(.caption.weight(selected ? .semibold : .regular))
-                    .frame(maxWidth: .infinity, minHeight: 32)
+                    // In the iPhone row each option is as wide as its words
+                    // (HANDOFF 6.5.6: the control was a fixed 210 pt, so
+                    // Corner / Centre took as much row as three options).
+                    .padding(.horizontal, isSheet ? 10 : 0)
+                    .frame(minWidth: isSheet ? 44 : nil, maxWidth: isSheet ? nil : .infinity, minHeight: 32)
                     .foregroundStyle(selected ? Color.white : Color.primary)
                     .background(selected ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                     .contentShape(RoundedRectangle(cornerRadius: 7))
@@ -68,7 +72,7 @@ struct SegmentedButtons<Value: Hashable>: View {
         .padding(2)
         .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 9))
         .opacity(isEnabled ? 1 : 0.4)
-        .frame(width: isSheet ? 210 : nil)
+        .fixedSize(horizontal: isSheet, vertical: false)
     }
 }
 
@@ -103,14 +107,20 @@ struct Dropdown<Value: Hashable>: View {
     /// Only the current item's icon on the button -- the list has the words.
     var iconOnly = false
     let identifier: String
+    /// Shown on the button in place of the current choice ("Aa" for a font).
+    var buttonTitle: String? = nil
     @State private var open = false
 
     var body: some View {
         let current = items.first { $0.value == selection }
         Button { open = true } label: {
             HStack(spacing: 4) {
-                if let icon = current?.icon { Image(systemName: icon) }
-                if !iconOnly || current?.icon == nil { Text(current?.title ?? label).lineLimit(1) }
+                if let buttonTitle {
+                    Text(buttonTitle).lineLimit(1)
+                } else {
+                    if let icon = current?.icon { Image(systemName: icon) }
+                    if !iconOnly || current?.icon == nil { Text(current?.title ?? label).lineLimit(1) }
+                }
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.muted)
             }
             .font(.caption.weight(.semibold))
@@ -125,12 +135,18 @@ struct Dropdown<Value: Hashable>: View {
         .accessibilityIdentifier(identifier)
         .popover(isPresented: $open) {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(items) { item in
+                // A long list (fonts) scrolls; a short one is just its rows.
+                let list = ForEach(items) { item in
                     row(item.title, icon: item.icon, checked: item.value == selection,
                         identifier: "\(identifier).\(item.title)") {
                         selection = item.value
                         open = false
                     }
+                }
+                if items.count > 8 {
+                    ScrollView { VStack(alignment: .leading, spacing: 0) { list } }.frame(maxHeight: 320)
+                } else {
+                    list
                 }
                 if !actions.isEmpty {
                     Divider().padding(.vertical, 4)
@@ -198,7 +214,9 @@ private struct PanelText: ViewModifier {
     func body(content: Content) -> some View {
         content
             .fixedSize(horizontal: false, vertical: true)
-            .frame(width: isSheet ? 210 : nil, alignment: .leading)
+            // A short hint as wide as it is; a long one wraps at 210 (it was
+            // always 210, HANDOFF 6.5.6).
+            .frame(maxWidth: isSheet ? 210 : nil, alignment: .leading)
     }
 }
 
