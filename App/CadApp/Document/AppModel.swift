@@ -2017,6 +2017,8 @@ final class AppModel: ObservableObject {
     /// The Measure tool's prompt; the picks themselves are the selection
     /// (`AppModel+Selection.swift`).
     @Published var measureMessage: String?
+    /// The gap or overlap of the last two bodies measured (HANDOFF 6.6.4).
+    @Published var measuredBodiesReport: [String] = []
 
     struct MeasureLine {
         let points: [SIMD3<Float>]
@@ -4649,6 +4651,30 @@ final class AppModel: ObservableObject {
 
     /// What the canvas draws a body in (`Shaders.metal`'s base colour).
     static let bodyColour = (red: 0.72, green: 0.74, blue: 0.78)
+
+    /// 3MF -- what slicers prefer (HANDOFF 6.6.3): one named object per
+    /// visible body, in millimetres, meshed finer than the screen's.
+    func export3MF() throws -> URL {
+        let url = projects.exportURL(for: projectName, fileExtension: "3mf")
+        try MeshExport.threeMF(try exportParts()).write(to: url)
+        return url
+    }
+
+    func exportOBJ() throws -> URL {
+        let url = projects.exportURL(for: projectName, fileExtension: "obj")
+        try MeshExport.obj(try exportParts()).write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    /// Each visible body, meshed for a file: 0.02 mm, finer than any zoom level.
+    private func exportParts() throws -> [MeshExport.Part] {
+        let parts = try doc.visibleBodies.compactMap { body -> MeshExport.Part? in
+            guard let shape = evaluatedShapes[body.head] else { return nil }
+            return MeshExport.Part(name: body.name, mesh: try shape.copied().tessellated(deflection: 0.02))
+        }
+        guard !parts.isEmpty else { throw ExportError.noShape }
+        return parts
+    }
 
     func exportSTL() throws -> URL {
         let url = projects.exportURL(for: projectName, fileExtension: "stl")

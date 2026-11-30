@@ -328,6 +328,20 @@ struct ToolPanelContent: View {
     private var measureInspector: some View {
         panelHeader("Measure")
         waiting(model.measureMessage ?? "Tap a flat face or an edge.")
+        let report = model.bodyReport
+        if !report.isEmpty {
+            // HANDOFF 6.6.4: what the touched body weighs, or two bodies' gap.
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(report, id: \.self) { Text($0).font(.caption.monospacedDigit()) }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("measure.bodyReport")
+            if report.count == 3 {
+                Dropdown(label: "Material", selection: Binding(get: { model.material }, set: { model.material = $0 }),
+                         items: AppModel.Material.allCases.map { .init(value: $0, title: $0.rawValue) },
+                         identifier: "measure.material")
+            }
+        }
         if !model.measurementRows.isEmpty {
             Divider()
             ForEach(model.measurementRows) { row in

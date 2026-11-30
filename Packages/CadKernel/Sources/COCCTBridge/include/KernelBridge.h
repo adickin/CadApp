@@ -366,6 +366,13 @@ KResult k_curved_face_at_point(const KShape* shape, double px, double py, double
 double k_volume(const KShape* shape);
 
 /// Axis-aligned bounding box: xmin, ymin, zmin, xmax, ymax, zmax.
+/// HANDOFF 6.6.4: volume (mm^3), surface area (mm^2) and centre of mass.
+KResult k_mass_properties(const KShape* shape, double* outVolume, double* outArea, double outCentre[3]);
+
+/// HANDOFF 6.6.4: the least distance between two shapes (0 when they touch
+/// or overlap) and the nearest points on each.
+KResult k_min_distance(const KShape* a, const KShape* b, double* outDistance, double outPointA[3], double outPointB[3]);
+
 KResult k_bounding_box(const KShape* shape, double outBox[6]);
 
 /// A compound holding every shape in `shapes` (each copied by reference, as

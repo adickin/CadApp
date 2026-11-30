@@ -18,6 +18,13 @@ have releases yet.
   and their rows in Constraints carry a warning until an edit goes through.
   The Constraints page says how much is still free ("4 free to move") or
   "Fully defined", and so does the sketch's hint.
+- **Export 3MF and OBJ** (Export menu): one named object per visible body,
+  millimetres, vertices welded so the solid is watertight -- 3MF is what
+  slicers prefer. Written by the app (OCCT has no 3MF writer): a stored zip
+  of the package's three parts.
+- **Body properties in Measure**: with one body touched, its volume,
+  surface area and mass in a chosen material (PLA, PETG, ABS, aluminium,
+  steel); with two, the gap between them, or how much they overlap.
 
 ## [Unreleased] — More canvas (HANDOFF 6.5)
 

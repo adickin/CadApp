@@ -2335,6 +2335,59 @@ double k_volume(const KShape* shape) {
     }
 }
 
+KResult k_mass_properties(const KShape* shape, double* outVolume, double* outArea, double outCentre[3]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_mass_properties: shape is null");
+        return result;
+    }
+    try {
+        GProp_GProps volume;
+        BRepGProp::VolumeProperties(shape->shape, volume);
+        GProp_GProps surface;
+        BRepGProp::SurfaceProperties(shape->shape, surface);
+        *outVolume = volume.Mass();
+        *outArea = surface.Mass();
+        const gp_Pnt c = volume.CentreOfMass();
+        outCentre[0] = c.X(); outCentre[1] = c.Y(); outCentre[2] = c.Z();
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    } catch (...) {
+        setError(result, "unexpected exception in the geometry kernel");
+    }
+    return result;
+}
+
+KResult k_min_distance(const KShape* a, const KShape* b, double* outDistance, double outPointA[3], double outPointB[3]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (a == nullptr || b == nullptr) {
+        setError(result, "k_min_distance: shape is null");
+        return result;
+    }
+    try {
+        BRepExtrema_DistShapeShape distance(a->shape, b->shape);
+        if (!distance.IsDone() || distance.NbSolution() == 0) {
+            setError(result, "the distance couldn't be measured");
+            return result;
+        }
+        *outDistance = distance.Value();
+        const gp_Pnt pa = distance.PointOnShape1(1), pb = distance.PointOnShape2(1);
+        outPointA[0] = pa.X(); outPointA[1] = pa.Y(); outPointA[2] = pa.Z();
+        outPointB[0] = pb.X(); outPointB[1] = pb.Y(); outPointB[2] = pb.Z();
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    } catch (...) {
+        setError(result, "unexpected exception in the geometry kernel");
+    }
+    return result;
+}
+
 KResult k_bounding_box(const KShape* shape, double outBox[6]) {
     KResult result{};
     result.ok = false;

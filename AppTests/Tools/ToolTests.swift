@@ -366,6 +366,44 @@ final class ToolTests: XCTestCase {
         XCTAssertNotNil(app.model.section, "the view brings its section back")
     }
 
+    // MARK: Measure: body properties (HANDOFF 6.6.4)
+
+    func testMeasureReportsABodysVolumeAndMass() async throws {
+        let app = try await launchApp()
+        app.model.material = .pla
+        try await app.addBox() // 40×30×20, selected
+        try await app.use(.measure)
+        XCTAssertEqual(app.model.bodyReport, ["Volume 24.00 cm³", "Surface 52.0 cm²", "Mass 29.8 g (PLA)"])
+        app.model.material = .aluminium
+        XCTAssertEqual(app.model.bodyReport.last, "Mass 64.8 g (Aluminium)")
+        app.model.material = .pla
+    }
+
+    func testMeasureReportsTheGapBetweenTwoBodies() async throws {
+        let app = try await launchApp()
+        try await app.addBox()
+        try await app.use(.move)
+        app.model.moveCopyMode = true
+        app.model.setMoveOffset(Vector3(x: 60, y: 0, z: 0))
+        try await app.done()
+        app.model.selection.set(app.model.bodies.map { .body($0.base) })
+        try await app.use(.measure)
+        XCTAssertEqual(app.model.bodyReport, ["Gap 20.0 mm between Body 1 and Body 2"])
+    }
+
+    // MARK: Export (HANDOFF 6.6.3)
+
+    func testExport3MFAndOBJ() async throws {
+        let app = try await launchApp()
+        try await app.addBox()
+        let threeMF = try app.model.export3MF()
+        XCTAssertGreaterThan(try Data(contentsOf: threeMF).count, 500)
+        let obj = try String(contentsOf: try app.model.exportOBJ(), encoding: .utf8)
+        XCTAssertTrue(obj.contains("o Body 1"))
+        let step = try String(contentsOf: try app.model.exportSTEP(), encoding: .utf8)
+        XCTAssertTrue(step.contains("'Body 1'"), "STEP names the part (6.4.8)")
+    }
+
     // MARK: Projects
 
     /// Adam: "a nice project list you can choose from".

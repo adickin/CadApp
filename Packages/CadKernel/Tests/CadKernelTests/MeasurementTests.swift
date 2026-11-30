@@ -86,3 +86,24 @@ final class MeasurementTests: XCTestCase {
         XCTAssertEqual(old.nodes.count, doc.nodes.count)
     }
 }
+
+/// HANDOFF 6.6.4: mass properties, clearance and interference.
+final class BodyPropertiesTests: XCTestCase {
+    func testABoxsProperties() throws {
+        let p = try Shape.box(dx: 40, dy: 30, dz: 20).massProperties()
+        XCTAssertEqual(p.volume, 24000, accuracy: 1e-6)
+        XCTAssertEqual(p.area, 5200, accuracy: 1e-6)
+        XCTAssertEqual(p.centre.x, 20, accuracy: 1e-6)
+        XCTAssertEqual(p.centre.z, 10, accuracy: 1e-6)
+    }
+
+    func testClearanceAndInterference() throws {
+        let a = Shape.box(dx: 10, dy: 10, dz: 10)
+        let apart = try Shape.box(dx: 10, dy: 10, dz: 10).transformed(by: .translation(dx: 13, dy: 0, dz: 0))
+        XCTAssertEqual(try a.clearance(to: apart).distance, 3, accuracy: 1e-9)
+        XCTAssertEqual(try a.interferenceVolume(with: apart), 0)
+        let overlapping = try Shape.box(dx: 10, dy: 10, dz: 10).transformed(by: .translation(dx: 7, dy: 0, dz: 0))
+        XCTAssertEqual(try a.clearance(to: overlapping).distance, 0, accuracy: 1e-9)
+        XCTAssertEqual(try a.interferenceVolume(with: overlapping), 300, accuracy: 1e-6)
+    }
+}

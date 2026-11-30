@@ -293,6 +293,33 @@ public final class Shape {
         return Shape(handle: outHandle)
     }
 
+    /// Volume (mm³), surface area (mm²) and centre of mass (HANDOFF 6.6.4).
+    public func massProperties() throws -> (volume: Double, area: Double, centre: Point3) {
+        var volume = 0.0, area = 0.0
+        var c = [0.0, 0.0, 0.0]
+        try c.withUnsafeMutableBufferPointer { try check(k_mass_properties(handle, &volume, &area, $0.baseAddress)) }
+        return (volume, area, Point3(x: c[0], y: c[1], z: c[2]))
+    }
+
+    /// The gap to `other` (0 when touching or overlapping) and where it is.
+    public func clearance(to other: Shape) throws -> (distance: Double, from: Point3, to: Point3) {
+        var d = 0.0
+        var a = [0.0, 0.0, 0.0], b = [0.0, 0.0, 0.0]
+        try a.withUnsafeMutableBufferPointer { pa in
+            try b.withUnsafeMutableBufferPointer { pb in
+                try check(k_min_distance(handle, other.handle, &d, pa.baseAddress, pb.baseAddress))
+            }
+        }
+        return (d, Point3(x: a[0], y: a[1], z: a[2]), Point3(x: b[0], y: b[1], z: b[2]))
+    }
+
+    /// How much of this and `other` occupy the same space (mm³) -- 0 when
+    /// they don't overlap.
+    public func interferenceVolume(with other: Shape) throws -> Double {
+        guard try clearance(to: other).distance <= 1e-9 else { return 0 }
+        return (try? Shape.boolean(.intersect, target: self, tool: other).shape.volume) ?? 0
+    }
+
     /// A face with holes: `profile`'s face with each of `holes`' faces cut
     /// out of it (HANDOFF 6.6.1).
     public static func face(fromProfile profile: [ProfileSegment], holes: [[ProfileSegment]]) throws -> Shape {

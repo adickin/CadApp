@@ -147,7 +147,9 @@ struct TopBarTrailing: View {
             chromeButton("arrow.uturn.forward", "Redo", enabled: model.redoAvailable) { model.redo() }
             Menu {
                 Button("STEP") { onExport(model.exportSTEP) }
+                Button("3MF (for printing)") { onExport(model.export3MF) }
                 Button("STL") { onExport(model.exportSTL) }
+                Button("OBJ") { onExport(model.exportOBJ) }
             } label: {
                 Image(systemName: "square.and.arrow.up").frame(width: 40, height: 36).contentShape(Rectangle())
             }

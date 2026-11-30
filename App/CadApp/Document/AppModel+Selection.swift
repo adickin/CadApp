@@ -626,6 +626,8 @@ extension AppModel {
         }
         let m = ModelMeasurement(a: refs[0], b: refs[1])
         doc.measurements[m.id] = m
+        // Two bodies: their gap (or overlap) outlives the selection it came from.
+        measuredBodiesReport = selection.wholeBodies.count == 2 ? liveBodyReport : []
         selection.clear()
         measureMessage = "Measurement added. Tap another face or edge to start the next."
         reevaluate()
@@ -668,6 +670,59 @@ extension AppModel {
         default:
             return nil
         }
+    }
+
+    // MARK: - Body properties (HANDOFF 6.6.4)
+
+    /// What a body is made of, for its mass: the common printing plastics and
+    /// two metals, g/cm³.
+    enum Material: String, CaseIterable, Identifiable {
+        case pla = "PLA", petg = "PETG", abs = "ABS", aluminium = "Aluminium", steel = "Steel"
+        var id: String { rawValue }
+        var density: Double {
+            switch self {
+            case .pla: return 1.24
+            case .petg: return 1.27
+            case .abs: return 1.04
+            case .aluminium: return 2.70
+            case .steel: return 7.85
+            }
+        }
+    }
+
+    /// Lines about the bodies the selection touches, for the Measure panel:
+    /// one body's volume, surface and mass; two bodies' gap, or how much
+    /// they overlap.
+    var bodyReport: [String] {
+        let live = liveBodyReport
+        return live.isEmpty ? measuredBodiesReport : live
+    }
+
+    private var liveBodyReport: [String] {
+        let touched = selection.bodies.compactMap { base in bodies.first { $0.base == base } }
+        let shapes = touched.compactMap { evaluatedShapes[$0.head] }
+        guard shapes.count == touched.count, !shapes.isEmpty else { return [] }
+        let unit = LengthUnit.current
+        if shapes.count == 1, let p = try? shapes[0].massProperties() {
+            let cm3 = p.volume / 1000
+            return [
+                "Volume \(String(format: "%.2f", cm3)) cm³",
+                "Surface \(String(format: "%.1f", p.area / 100)) cm²",
+                "Mass \(String(format: "%.1f", cm3 * material.density)) g (\(material.rawValue))",
+            ]
+        }
+        if shapes.count == 2, let gap = try? shapes[0].clearance(to: shapes[1]) {
+            if gap.distance > 1e-9 { return ["Gap \(unit.formatFixed(gap.distance)) \(unit.symbol) between \(touched[0].name) and \(touched[1].name)"] }
+            let overlap = (try? shapes[0].interferenceVolume(with: shapes[1])) ?? 0
+            return [overlap > 1e-6 ? "\(touched[0].name) and \(touched[1].name) overlap by \(String(format: "%.2f", overlap / 1000)) cm³"
+                                   : "\(touched[0].name) and \(touched[1].name) touch"]
+        }
+        return []
+    }
+
+    var material: Material {
+        get { Material(rawValue: UserDefaults.standard.string(forKey: "material") ?? "") ?? .pla }
+        set { objectWillChange.send(); UserDefaults.standard.set(newValue.rawValue, forKey: "material") }
     }
 
     /// The first pick of a measurement in progress, drawn as a small cross.
