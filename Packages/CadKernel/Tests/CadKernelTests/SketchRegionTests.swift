@@ -184,3 +184,47 @@ final class SketchRegionTests: XCTestCase {
         String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
     }
 }
+
+/// HANDOFF 6.6.1: a loop inside another is a hole in it.
+final class SketchHoleTests: XCTestCase {
+    private func extrudedVolume(_ sketch: Sketch, seed: Point2) async throws -> Double {
+        var doc = Document()
+        let sid = SketchID()
+        doc.sketches[sid] = sketch
+        let body = doc.addBody(.extrude(sketch: sid, region: SketchRegionRef(seedPoint: seed), distance: 10, direction: .positive))
+        let shape = try await Evaluator().evaluate(doc, node: body)
+        return shape.volume
+    }
+
+    private func plateWithAHole() -> Sketch {
+        var sketch = Sketch(plane: .datum(BuiltInDatum.worldXY))
+        _ = SketchConstructionHelpers.rectangle(in: &sketch, corner: .zero, width: 40, height: 30)
+        _ = sketch.addEntity(.circle(center: sketch.addPoint(Point2(x: 20, y: 15)), radius: 5))
+        return sketch
+    }
+
+    func testACircleInARectangleIsAHole() async throws {
+        let plate = try await extrudedVolume(plateWithAHole(), seed: Point2(x: 3, y: 3))
+        let expected: Double = 12000 - Double.pi * 250
+        XCTAssertEqual(plate, expected, accuracy: 1e-3, "a plate with a hole through it")
+        let plug = try await extrudedVolume(plateWithAHole(), seed: Point2(x: 20, y: 15))
+        XCTAssertEqual(plug, Double.pi * 250, accuracy: 1e-3, "inside the circle: the circle")
+    }
+
+    /// An island in the hole is the hole's, not a second hole in the plate.
+    func testOnlyTheLoopsDirectlyInsideAreHoles() async throws {
+        var sketch = plateWithAHole()
+        _ = sketch.addEntity(.circle(center: sketch.addPoint(Point2(x: 20, y: 15)), radius: 2))
+        let plate = try await extrudedVolume(sketch, seed: Point2(x: 3, y: 3))
+        XCTAssertEqual(plate, 12000 - Double.pi * 250, accuracy: 1e-3)
+        let ring = try await extrudedVolume(sketch, seed: Point2(x: 20, y: 18.5))
+        XCTAssertEqual(ring, Double.pi * 210, accuracy: 1e-3, "between the circles: a ring")
+    }
+
+    func testTwoHoles() async throws {
+        var sketch = plateWithAHole()
+        _ = sketch.addEntity(.circle(center: sketch.addPoint(Point2(x: 6, y: 6)), radius: 2))
+        let plate = try await extrudedVolume(sketch, seed: Point2(x: 35, y: 3))
+        XCTAssertEqual(plate, 12000 - Double.pi * 290, accuracy: 1e-3)
+    }
+}

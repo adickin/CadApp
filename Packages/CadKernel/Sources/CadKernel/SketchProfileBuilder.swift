@@ -65,10 +65,11 @@ public struct SketchRegionRef: Codable, Hashable, Sendable {
 /// sharing (SS5.1: an arc's start/end are derived, not stored).
 ///
 /// A sketch may contain several disjoint closed loops, each of which is an
-/// independently extrudable region (ROADMAP.md Phase 6a). Nesting is *not*
-/// interpreted: a loop drawn inside another loop is a second region, not a
-/// hole in the first. Holes need `Shape.face` to accept inner wires, which
-/// v1 doesn't do.
+/// independently extrudable region (ROADMAP.md Phase 6a). Nesting is
+/// interpreted (HANDOFF 6.6.1): a loop drawn inside another is a region of
+/// its own *and* a hole in the one round it -- a point between them means the
+/// outer shape, which then extrudes as a plate with a hole (`holes(of:in:)`);
+/// a point inside the inner loop means the inner shape.
 public enum SketchProfileBuilder {
     /// Every closed region in the sketch, in no meaningful order (callers
     /// address a region by `SketchRegionRef`, never by index). Throws if
@@ -182,6 +183,36 @@ public enum SketchProfileBuilder {
             throw SketchProfileError.noRegionAtPoint(ref.seedPoint)
         }
         return match
+    }
+
+    /// The loops directly inside `region` -- its holes: each wholly inside
+    /// it, and not inside another loop that is (an island in a hole is the
+    /// hole's own business, not a second hole in the plate).
+    public static func holes(of region: [ProfileSegment], in regions: [[ProfileSegment]]) -> [[ProfileSegment]] {
+        let outerArea = area(region)
+        let inside = regions.filter { other in
+            other != region && area(other) < outerArea && isInside(other, region)
+        }
+        return inside.filter { candidate in
+            !inside.contains { other in other != candidate && area(other) > area(candidate) && isInside(candidate, other) }
+        }
+    }
+
+    /// Whether loop `a` lies inside loop `b` (every flattened point of it).
+    private static func isInside(_ a: [ProfileSegment], _ b: [ProfileSegment]) -> Bool {
+        let points = flattened(a, curveSteps: 16)
+        return !points.isEmpty && points.allSatisfy { contains(point: $0, region: b) }
+    }
+
+    /// The region containing `ref`'s seed point, with its holes.
+    public static func buildProfileWithHoles(
+        sketch: Sketch, solved: SolvedSketch, region ref: SketchRegionRef
+    ) throws -> (outer: [ProfileSegment], holes: [[ProfileSegment]]) {
+        let regions = try buildRegions(sketch: sketch, solved: solved)
+        guard let match = region(containing: ref.seedPoint, in: regions) else {
+            throw SketchProfileError.noRegionAtPoint(ref.seedPoint)
+        }
+        return (match, holes(of: match, in: regions))
     }
 
     /// The region a point is in: the smallest that contains it (U13 round 4).

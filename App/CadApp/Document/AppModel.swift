@@ -734,12 +734,14 @@ final class AppModel: ObservableObject {
         /// A whole text block (U13): its letters' outlines instead of one loop.
         var text: SketchTextID? = nil
         var textContours: [[Point2]] = []
+        /// The loops inside it -- holes through it (HANDOFF 6.6.1).
+        var holes: [[ProfileSegment]] = []
 
         /// Every closed outline, local: the loop, or each letter's.
         var loops: [[Point2]] { text == nil ? [SketchProfileBuilder.flattened(segments)] : textContours }
 
         func contains(_ point: Point2) -> Bool {
-            loops.contains { loop in
+            func inside(_ loop: [Point2]) -> Bool {
                 var inside = false
                 var j = loop.count - 1
                 for i in loop.indices {
@@ -749,6 +751,8 @@ final class AppModel: ObservableObject {
                 }
                 return inside
             }
+            // In a hole isn't in the plate.
+            return loops.contains(where: inside) && !holes.contains { inside(SketchProfileBuilder.flattened($0)) }
         }
     }
     private var resolvedSelectedRegions: [ResolvedRegion] = []
@@ -3929,7 +3933,8 @@ final class AppModel: ObservableObject {
                 return ResolvedRegion(ref: ref, segments: [], entities: [], text: text, textContours: textContours(text))
             }
             return region(containing: ref.seedPoint).map {
-                ResolvedRegion(ref: ref, segments: $0, entities: entities(bounding: $0, in: sketch, solved: solved))
+                ResolvedRegion(ref: ref, segments: $0, entities: entities(bounding: $0, in: sketch, solved: solved),
+                               holes: SketchProfileBuilder.holes(of: $0, in: regions))
             }
         }
         func world(_ local: [Point2]) -> [SIMD3<Float>] {
@@ -3940,7 +3945,8 @@ final class AppModel: ObservableObject {
         }
         var outlines = resolvedSelectedRegions.flatMap { region -> [[SIMD3<Float>]] in
             if region.text != nil { return region.textContours.map { world($0 + [$0[0]]) } }
-            return Self.worldOutline(of: region.segments, datum: datum).map { [$0] } ?? []
+            // The holes through it are outlined too: they're what it isn't.
+            return ([region.segments] + region.holes).compactMap { Self.worldOutline(of: $0, datum: datum) }
         }
         for id in selection.entities {
             if let local = Self.entityPolyline(id, sketch: sketch, solved: solved) { outlines.append(world(local)) }

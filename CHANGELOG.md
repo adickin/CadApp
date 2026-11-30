@@ -5,6 +5,15 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Features (HANDOFF 6.6)
+
+### Added
+- **Holes in sketch shapes**: a loop drawn inside another is a hole in it.
+  A tap between a rectangle and a circle inside it picks the plate --
+  outlined with its hole -- and it extrudes (or revolves, or cuts) with the
+  hole through it; a tap inside the circle still means the circle. Only the
+  loops directly inside count (an island in the hole is the hole's).
+
 ## [Unreleased] — More canvas (HANDOFF 6.5)
 
 ### Changed

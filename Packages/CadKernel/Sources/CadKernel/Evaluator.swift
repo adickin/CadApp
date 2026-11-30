@@ -103,9 +103,15 @@ public actor Evaluator {
                 hasher.combine(text.height)
                 hasher.combine(TextOutline.frame(for: text, in: sketch, solved: solved))
             } else {
-                guard let profile = try? (region.map { try SketchProfileBuilder.buildProfile(sketch: sketch, solved: solved, region: $0) }
-                    ?? SketchProfileBuilder.buildProfile(sketch: sketch, solved: solved)) else { return nil }
-                hasher.combine(profile)
+                if let region {
+                    guard let (outer, holes) = try? SketchProfileBuilder.buildProfileWithHoles(sketch: sketch, solved: solved, region: region)
+                    else { return nil }
+                    hasher.combine(outer)
+                    hasher.combine(holes) // a hole drawn in it changes it
+                } else {
+                    guard let profile = try? SketchProfileBuilder.buildProfile(sketch: sketch, solved: solved) else { return nil }
+                    hasher.combine(profile)
+                }
             }
             return hasher.finalize()
         }
@@ -468,7 +474,13 @@ private func profileFace(sketch: Sketch, region: SketchRegionRef?) throws -> Sha
         return shape
     }
 
-    return try Shape.face(fromProfile: profileSegments(sketch: sketch, region: region))
+    guard let region else {
+        return try Shape.face(fromProfile: profileSegments(sketch: sketch, region: nil))
+    }
+    // Loops inside it are holes (HANDOFF 6.6.1).
+    let solved = try SketchSolver.solve(sketch)
+    let (outer, holes) = try SketchProfileBuilder.buildProfileWithHoles(sketch: sketch, solved: solved, region: region)
+    return try Shape.face(fromProfile: outer, holes: holes)
 }
 
 /// Text faces by what they're made from (HANDOFF 6.2.9: ~10 ms for "The quick

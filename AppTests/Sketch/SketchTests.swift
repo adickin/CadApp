@@ -410,6 +410,23 @@ final class SketchTests: XCTestCase {
         XCTAssertTrue(app.constraintTitles.contains("Centred"))
     }
 
+    // MARK: Holes (HANDOFF 6.6.1)
+
+    /// A circle drawn inside a rectangle: a tap between them picks the plate,
+    /// outlined with its hole, and it extrudes with the hole through it.
+    func testARectangleWithACircleInItExtrudesAsAPlateWithAHole() async throws {
+        try await draw(.rectangle, at(-100, -60), at(100, 60))
+        try await draw(.circle, c, at(30, 0))
+        try await app.tap(at(-80, -45)) // between them
+        XCTAssertNotNil(app.model.selectedRegion)
+        XCTAssertEqual(app.model.sketchSelectionOutlines.count, 2, "the plate's outline and its hole's")
+        app.model.extrudeSelectedRegion()
+        try await app.settle()
+        let head = try XCTUnwrap(app.model.bodies.first?.head)
+        let shape = try XCTUnwrap(app.model.evaluatedShapes[head])
+        XCTAssertEqual(shape.faceCount, 7, "a plate's six faces and the hole's wall")
+    }
+
     // MARK: Labels
 
     /// ROADMAP.md Phase 6l: "if I draw a small circle the UI radius overlaps

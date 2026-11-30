@@ -293,6 +293,15 @@ public final class Shape {
         return Shape(handle: outHandle)
     }
 
+    /// A face with holes: `profile`'s face with each of `holes`' faces cut
+    /// out of it (HANDOFF 6.6.1).
+    public static func face(fromProfile profile: [ProfileSegment], holes: [[ProfileSegment]]) throws -> Shape {
+        let outer = try face(fromProfile: profile)
+        guard !holes.isEmpty else { return outer }
+        let cutters = try holes.map { try face(fromProfile: $0) }
+        return try boolean(.subtract, target: outer, tools: cutters).shape
+    }
+
     /// Extrudes this (planar) shape along `direction` (need not be unit
     /// length -- its magnitude is the extrude distance).
     public func extruded(by direction: Vector3) throws -> Shape {
