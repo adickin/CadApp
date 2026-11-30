@@ -154,10 +154,29 @@ public final class Shape {
     }
 
     public func nearestEdge(to point: Point3) throws -> Int {
+        try nearestEdgeAndDistance(to: point).index
+    }
+
+    /// The edge nearest `point`, and how far `point` is from it (mm).
+    public func nearestEdgeAndDistance(to point: Point3) throws -> (index: Int, distance: Double) {
         var outIndex: UInt32 = 0
-        let result = k_nearest_edge_to_point(handle, point.x, point.y, point.z, &outIndex)
+        var distance = 0.0
+        let result = k_nearest_edge_to_point_distance(handle, point.x, point.y, point.z, &outIndex, &distance)
         try check(result)
-        return Int(outIndex)
+        return (Int(outIndex), distance)
+    }
+
+    /// The point halfway along edge `index` by arc length, on the exact curve:
+    /// what a selected edge is remembered by. The tessellated polyline's
+    /// middle moved with the mesh -- for an r=200 circle by up to 0.025 mm
+    /// between zoom levels, far past the selection's 1e-4 match, so a big
+    /// hole's edge selected, zoomed and tapped again was added twice.
+    public func edgeMidpoint(at index: Int) throws -> Point3 {
+        var p = [0.0, 0.0, 0.0]
+        try p.withUnsafeMutableBufferPointer { buffer in
+            try check(k_edge_midpoint(handle, UInt32(index), buffer.baseAddress))
+        }
+        return Point3(x: p[0], y: p[1], z: p[2])
     }
 
     public func tangentChain(from seedIndex: Int, angleToleranceDegrees: Double = 1) throws -> [Int] {
@@ -502,7 +521,7 @@ public struct FacePlane: Hashable, Sendable {
 /// Built by `Evaluator` from a `SolvedSketch`, not stored on `Sketch`
 /// itself (SS5's sketch layer is kernel-independent; this type is the
 /// kernel-facing translation of one).
-public enum ProfileSegment: Sendable, Equatable {
+public enum ProfileSegment: Sendable, Hashable {
     case line(p1: Point2, p2: Point2)
     /// `reversed`: traverse the arc from `endAngle` to `startAngle` instead
     /// of `startAngle` to `endAngle` -- needed when `SketchProfileBuilder`

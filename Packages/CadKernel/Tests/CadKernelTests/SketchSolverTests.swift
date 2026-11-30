@@ -139,3 +139,37 @@ final class SketchSolverTests: XCTestCase {
         }
     }
 }
+
+/// HANDOFF 6.3: solving while a point is dragged.
+final class SketchDragSolveTests: XCTestCase {
+    /// A rectangle's corner dragged: the corner follows the finger and the
+    /// rectangle stays a rectangle -- its neighbours move with it.
+    func testADraggedCornerKeepsTheRectangleSquare() throws {
+        var sketch = Sketch(plane: .datum(BuiltInDatum.worldXY))
+        let lines = SketchConstructionHelpers.rectangle(in: &sketch, corner: .zero, width: 10, height: 10)
+        let corner = try XCTUnwrap(sketch.points.first { $0.value == Point2(x: 10, y: 10) }?.key)
+        let solved = try SketchSolver.solve(sketch, dragging: [corner: Point2(x: 15, y: 14)])
+        let p = try XCTUnwrap(solved.points[corner])
+        XCTAssertEqual(p.x, 15, accuracy: 1e-6)
+        XCTAssertEqual(p.y, 14, accuracy: 1e-6)
+        for line in lines {
+            guard case .line(let a, let b)? = sketch.entities[line], let pa = solved.points[a], let pb = solved.points[b] else {
+                return XCTFail("a side")
+            }
+            XCTAssertTrue(abs(pa.x - pb.x) < 1e-6 || abs(pa.y - pb.y) < 1e-6, "every side still horizontal or vertical")
+        }
+        let xs = Set(solved.points.values.map { ($0.x * 1e6).rounded() }), ys = Set(solved.points.values.map { ($0.y * 1e6).rounded() })
+        XCTAssertEqual(xs.count, 2, "two x positions: a rectangle")
+        XCTAssertEqual(ys.count, 2)
+    }
+
+    /// The finger can't pull a point past what holds it: a fixed point stays.
+    func testAFixedPointDoesNotFollow() throws {
+        var sketch = Sketch(plane: .datum(BuiltInDatum.worldXY))
+        let p = sketch.addPoint(Point2(x: 3, y: 4))
+        sketch.addConstraint(.fixed(p))
+        let solved = try SketchSolver.solve(sketch, dragging: [p: Point2(x: 9, y: 9)])
+        XCTAssertEqual(solved.points[p]?.x ?? 0, 3, accuracy: 1e-6)
+        XCTAssertEqual(solved.points[p]?.y ?? 0, 4, accuracy: 1e-6)
+    }
+}

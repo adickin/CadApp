@@ -84,7 +84,7 @@ public enum MeasurementResolver {
                 return false
             }
             .map(\.id)
-            .min { $0.uuid.uuidString < $1.uuid.uuidString }
+            .min { $0.uuid.isOrdered(before: $1.uuid) }
     }
 
     /// Every Move applied between `node` and its head, composed (ROADMAP.md

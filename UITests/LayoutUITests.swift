@@ -1,6 +1,7 @@
 import XCTest
 
-/// ROADMAP.md Phase U2: the layout. UI design doc SS12: "the canvas uses at
+/// ROADMAP.md Phase U2: the layout -- what only the real screen shows (see
+/// `GestureUITests` for why most tests are app tests now). UI design doc SS12: "the canvas uses at
 /// least 85% of the screen" -- measured here as the screen minus the chrome
 /// clusters (they don't overlap each other), with nothing selected and no
 /// tool running.
@@ -40,21 +41,6 @@ final class LayoutUITests: XCTestCase {
         app.buttons["Top"].tap(); sleep(1)
         app.buttons["Home"].tap(); sleep(1)
 
-    }
-
-    /// The Plane tool adds a construction plane that the Outliner lists and
-    /// a sketch can be started on.
-    @MainActor
-    func testConstructionPlane() throws {
-        let app = XCUIApplication.launchFresh()
-        app.useTool("plane", in: "create")
-        app.done()
-        app.showSidebar("Outliner")
-        XCTAssertTrue(app.buttons["plane.Plane 1"].exists)
-        // The new plane is selected; Sketch starts on it directly.
-        app.buttons["Hide sidebar"].tap(); sleep(1)
-        app.useTool("sketch", in: "sketch")
-        XCTAssertTrue(app.buttons["Finish Sketch"].exists)
     }
 
     /// Fillet's Fillet / Chamfer choice (U13: Chamfer is no longer a tool of

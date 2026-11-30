@@ -71,7 +71,7 @@ public enum TextOutline {
     }
 
     /// Where a text sits, solved: along a line, or round a circle.
-    public enum Frame: Equatable, Sendable {
+    public enum Frame: Hashable, Sendable {
         /// The baseline's middle at `origin`, turned `angle` radians.
         case line(origin: Point2, angle: Double)
         case circle(center: Point2, radius: Double, centerAngle: Double, outside: Bool)

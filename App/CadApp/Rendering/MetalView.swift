@@ -33,6 +33,8 @@ struct MetalView: UIViewRepresentable {
     var mesh: Mesh?
     var edges: EdgePolylines?
     var sketchPolylines: [[SIMD3<Float>]]
+    var sketchTextPolylines: [[SIMD3<Float>]]
+    var sketchPreviewPolylines: [[SIMD3<Float>]]
     var sketchDimensionLabels: [SketchDimensionLabel]
     var sketchDimensionLines: [[SIMD3<Float>]]
     /// Everything selected in the sketch (ROADMAP.md Phase 6a's region, a
@@ -144,6 +146,15 @@ struct MetalView: UIViewRepresentable {
         view.depthStencilPixelFormat = .depth32Float
         view.clearDepth = 1.0
         view.preferredFramesPerSecond = 60
+        // Draws when something changed, not 60 times a second (HANDOFF
+        // 6.2.5): every `setNeedsDisplay` here did nothing while the view ran
+        // continuously, re-projecting every label, glyph and handle each
+        // frame -- battery and heat with the model sitting still. Everything
+        // that changes the picture asks: SwiftUI updates (`updateUIView`),
+        // gestures, raw touches, hover, and a camera move in flight
+        // (`Renderer.draw` asks for the next frame while it lasts).
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
 
         let renderer = Renderer(device: device)
         context.coordinator.renderer = renderer
@@ -345,6 +356,8 @@ struct MetalView: UIViewRepresentable {
         // "don't clear a good shape" case being lost by always updating.
         context.coordinator.renderer?.update(mesh: mesh ?? .empty, edges: edges ?? .empty, revision: geometryRevision)
         context.coordinator.renderer?.update(sketchPolylines: sketchPolylines)
+        context.coordinator.renderer?.update(sketchText: sketchTextPolylines)
+        context.coordinator.renderer?.update(sketchPreview: sketchPreviewPolylines)
         context.coordinator.renderer?.update(sketchDimensionLines: sketchDimensionLines)
         context.coordinator.renderer?.update(sketchSnapHighlight: sketchSnapHighlight ?? [])
         context.coordinator.renderer?.update(sketchSelection: sketchSelectionOutlines)
@@ -404,9 +417,13 @@ struct MetalView: UIViewRepresentable {
         /// Whether the raw-touch stream takes this touch: the preset says a
         /// drag starting here draws, or it landed on something grabbable.
         func rawStreamClaims(_ touch: UITouch, touchCount: Int, in view: MTKView) -> Bool {
-            let pointer = Self.pointer(of: touch)
+            rawStreamClaims(at: touch.location(in: view), pointer: Self.pointer(of: touch), touchCount: touchCount, in: view)
+        }
+
+        /// The same, for a touch at a view point (the app tests' simulated touches go through here too).
+        func rawStreamClaims(at location: CGPoint, pointer: PointerKind, touchCount: Int, in view: MTKView) -> Bool {
             guard pointer == .pencil || touchCount == 1 else { return false }
-            let over = grabbableTarget(at: touch.location(in: view), in: view) != nil
+            let over = grabbableTarget(at: location, in: view) != nil
             let intent = IntentMapper.intent(
                 for: .drag(pointer, touches: 1), context: intentContext(overHandle: over), preset: inputPreset)
             return intent == .drawStroke || intent == .dragHandle
@@ -548,10 +565,15 @@ struct MetalView: UIViewRepresentable {
         }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view, CACurrentMediaTime() - lastDoubleTap > 0.3 else { return }
-            let location = gesture.location(in: view)
+            guard let view = gesture.view else { return }
+            recognizedTap(at: gesture.location(in: view), pointer: lastTapPointer)
+        }
+
+        /// A single tap the recognizer accepted (the app tests' taps come in here too).
+        func recognizedTap(at location: CGPoint, pointer: PointerKind) {
+            guard CACurrentMediaTime() - lastDoubleTap > 0.3 else { return }
             recentTaps = (recentTaps + [(location, CACurrentMediaTime())]).suffix(2)
-            tap(at: location, pointer: lastTapPointer, double: false)
+            tap(at: location, pointer: pointer, double: false)
         }
 
         /// The last two single taps -- a double-tap's two are among them.
@@ -565,9 +587,12 @@ struct MetalView: UIViewRepresentable {
 
         @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
+            recognizedDoubleTap(at: gesture.location(in: view), pointer: lastTapPointer)
+        }
+
+        func recognizedDoubleTap(at second: CGPoint, pointer: PointerKind) {
             // Its second tap is where it was recognised; its first, the single
             // tap before that one (whichever order UIKit delivered them in).
-            let second = gesture.location(in: view)
             let earlier = recentTaps.filter { hypot($0.location.x - second.x, $0.location.y - second.y) > 1 }
             if let first = earlier.last ?? (recentTaps.count == 2 ? recentTaps.first : nil),
                CACurrentMediaTime() - first.time < 0.6,
@@ -575,7 +600,7 @@ struct MetalView: UIViewRepresentable {
                 return // two taps on two things, not a double-tap
             }
             lastDoubleTap = CACurrentMediaTime()
-            tap(at: gesture.location(in: view), pointer: lastTapPointer, double: true)
+            tap(at: second, pointer: pointer, double: true)
         }
 
         /// Everything a tap on the canvas does, at a view-coordinate point --
@@ -661,7 +686,11 @@ struct MetalView: UIViewRepresentable {
 
         /// Whether a Pencil touch here starts a box (no pen armed, nothing grabbable).
         func pencilBoxSelects(_ touch: UITouch, in view: MTKView) -> Bool {
-            let over = grabbableTarget(at: touch.location(in: view), in: view) != nil
+            pencilBoxSelects(at: touch.location(in: view), in: view)
+        }
+
+        func pencilBoxSelects(at location: CGPoint, in view: MTKView) -> Bool {
+            let over = grabbableTarget(at: location, in: view) != nil
             return IntentMapper.intent(for: .drag(.pencil, touches: 1), context: intentContext(overHandle: over),
                                        preset: inputPreset) == .boxSelect
         }
@@ -736,7 +765,7 @@ struct MetalView: UIViewRepresentable {
             return scale > 0 ? scale : nil
         }
 
-        fileprivate func reportScale(in view: MTKView, at location: CGPoint? = nil) {
+        func reportScale(in view: MTKView, at location: CGPoint? = nil) {
             if let scale = planeUnitsPerPoint(in: view) { onSketchScaleChanged?(scale) }
             if let location, let metric = screenMetric(at: location, in: view) { onSketchMetricChanged?(metric) }
             if let metric = screenMetric(at: CGPoint(x: view.bounds.midX, y: view.bounds.midY), in: view) {
@@ -809,9 +838,13 @@ struct MetalView: UIViewRepresentable {
         }
 
         func sketchTouchBegan(_ touch: UITouch, in view: MTKView) {
-            guard let point = sketchPoint(at: touch.preciseLocation(in: view), in: view) else { return }
-            let grabbedTarget = grabbableTarget(at: touch.preciseLocation(in: view), in: view)
-            reportScale(in: view, at: touch.preciseLocation(in: view))
+            sketchTouchBegan(at: touch.preciseLocation(in: view), in: view)
+        }
+
+        func sketchTouchBegan(at location: CGPoint, in view: MTKView) {
+            guard let point = sketchPoint(at: location, in: view) else { return }
+            let grabbedTarget = grabbableTarget(at: location, in: view)
+            reportScale(in: view, at: location)
             onSketchTouchBegan?(point, grabbedTarget)
             view.setNeedsDisplay()
         }
@@ -827,14 +860,22 @@ struct MetalView: UIViewRepresentable {
             // Pencil, for a preview showing only the last (perf sweep: ~3-6
             // ms a frame on device at 50 entities).
             let sample = event?.coalescedTouches(for: touch)?.last ?? touch
-            if let point = sketchPoint(at: sample.preciseLocation(in: view), in: view) {
+            sketchTouchMoved(at: sample.preciseLocation(in: view), in: view)
+        }
+
+        func sketchTouchMoved(at location: CGPoint, in view: MTKView) {
+            if let point = sketchPoint(at: location, in: view) {
                 onSketchTouchMoved?(point)
             }
             view.setNeedsDisplay()
         }
 
         func sketchTouchEnded(_ touch: UITouch, in view: MTKView) {
-            guard let point = sketchPoint(at: touch.preciseLocation(in: view), in: view) else {
+            sketchTouchEnded(at: touch.preciseLocation(in: view), in: view)
+        }
+
+        func sketchTouchEnded(at location: CGPoint, in view: MTKView) {
+            guard let point = sketchPoint(at: location, in: view) else {
                 onSketchTouchCancelled?()
                 view.setNeedsDisplay()
                 return
@@ -869,7 +910,7 @@ struct MetalView: UIViewRepresentable {
 /// otherwise the first finger touch, but only while it's the sole active
 /// touch, so a second finger joining mid-stroke hands off to the two-finger
 /// camera gestures instead of being misread as part of the stroke.
-private final class SketchCapableMTKView: MTKView {
+final class SketchCapableMTKView: MTKView {
     weak var coordinator: MetalView.Coordinator?
     private var activeSketchTouch: UITouch?
     /// A Pencil dragging out a box (ROADMAP.md Phase U10 ⚠).

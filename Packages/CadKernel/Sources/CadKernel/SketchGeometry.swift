@@ -5,6 +5,27 @@ import Foundation
 /// offsetting a chain of lines and arcs (Offset). Pure `Point2` maths, no
 /// solver or kernel, so all of it is headlessly tested.
 public enum SketchGeometry {
+    /// The convex hull of `points`, counter-clockwise, no point repeated
+    /// (Andrew's monotone chain). Fewer than three distinct points come back
+    /// as they are.
+    public static func convexHull(_ points: [Point2]) -> [Point2] {
+        let sorted = Array(Set(points)).sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
+        guard sorted.count >= 3 else { return sorted }
+        func cross(_ o: Point2, _ a: Point2, _ b: Point2) -> Double {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        var lower: [Point2] = [], upper: [Point2] = []
+        for p in sorted {
+            while lower.count >= 2, cross(lower[lower.count - 2], lower[lower.count - 1], p) <= 0 { lower.removeLast() }
+            lower.append(p)
+        }
+        for p in sorted.reversed() {
+            while upper.count >= 2, cross(upper[upper.count - 2], upper[upper.count - 1], p) <= 0 { upper.removeLast() }
+            upper.append(p)
+        }
+        return Array(lower.dropLast() + upper.dropLast())
+    }
+
     /// A curve as Trim and Offset see it: a segment, or a circle/arc as
     /// centre, radius and (for an arc) its CCW span from `start` to `end`.
     public enum Curve: Equatable, Sendable {

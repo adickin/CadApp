@@ -327,7 +327,7 @@ extension AppModel {
     }
 
     /// The input the session's step builds on (the body as it was before it).
-    private var filletSessionInput: NodeID? {
+    var filletSessionInput: NodeID? {
         filletSessionNode.flatMap { doc.nodes[$0] }.flatMap { FeatureTimeline.primaryInput(of: $0.operation) }
     }
 

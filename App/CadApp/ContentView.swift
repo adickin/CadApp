@@ -7,7 +7,12 @@ import CadKernel
 /// U2 a 112pt rail and a 250pt inspector sat beside the canvas, leaving it
 /// ~57% of an iPhone 14 Pro's landscape screen.
 struct ContentView: View {
-    @StateObject private var model = AppModel()
+    @StateObject private var model: AppModel
+
+    /// `model`: the app tests host the real view around a model of their own.
+    init(model: AppModel? = nil) {
+        _model = StateObject(wrappedValue: model ?? AppModel())
+    }
     /// The overlays the renderer re-projects as the camera moves. Held, not
     /// observed (U13): as `@StateObject`s here, each of their per-frame
     /// updates re-ran this whole view -- the chrome, and `MetalView`'s
@@ -144,6 +149,8 @@ struct ContentView: View {
             mesh: model.mesh,
             edges: model.edges,
             sketchPolylines: model.sketchPolylines,
+            sketchTextPolylines: model.sketchTextPolylines,
+            sketchPreviewPolylines: model.sketchPreviewPolylines,
             sketchDimensionLabels: model.sketchDimensionLabels,
             sketchDimensionLines: model.sketchDimensionLines,
             sketchSelectionOutlines: model.sketchSelectionOutlines,

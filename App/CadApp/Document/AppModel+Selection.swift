@@ -399,10 +399,35 @@ extension AppModel {
             return .face(body: body.base, point: point, normal: nil)
         case .edge(let index):
             guard let range = bodyRanges.first(where: { $0.edges.contains(index) }),
-                  let body = bodies.first(where: { $0.head == range.nodeID }),
-                  let polyline = edges?.polylines.first(where: { $0.edgeIndex == index }) else { return nil }
-            return .edge(body: body.base, point: Self.midpoint(of: polyline))
+                  let body = bodies.first(where: { $0.head == range.nodeID }) else { return nil }
+            let local = index - range.edges.lowerBound
+            // Its exact middle (HANDOFF 6.1.2) -- the polyline's moved with
+            // the mesh, so a curved edge tapped at two zooms was two edges.
+            guard let point = (try? range.shape.edgeMidpoint(at: local))
+                    ?? edges?.polylines.first(where: { $0.edgeIndex == index }).map(Self.midpoint(of:)) else { return nil }
+            return .edge(body: body.base, point: edgeName(point, on: body))
         }
+    }
+
+    /// The shape a body's edges are named on: what's drawn -- except while
+    /// Fillet's step is the body's head. Then what's drawn is already rounded
+    /// (HANDOFF 6.1.1): the edge picked first is gone from it, its remembered
+    /// middle sits between the two tangent edges that replaced it, and tapping
+    /// the highlighted one named a new edge -- "2 edges", both the same input
+    /// edge, and no way to deselect. Named on the step's input, every tap on
+    /// what came of an edge names that edge.
+    func edgeNamingShape(for body: BodySummary) -> Shape? {
+        guard activeTool == .fillet, let node = filletSessionNode, body.head == node,
+              let input = filletSessionInput else { return nil }
+        return evaluatedShapes[input]
+    }
+
+    /// `point` on `body`'s drawn shape, as the name of the edge it's on --
+    /// the edge's exact middle on `edgeNamingShape` when that differs.
+    func edgeName(_ point: Point3, on body: BodySummary) -> Point3 {
+        guard let shape = edgeNamingShape(for: body), let index = try? shape.nearestEdge(to: point),
+              let middle = try? shape.edgeMidpoint(at: index) else { return point }
+        return middle
     }
 
     /// Turns the camera to face `plane` square on (a finger double-tap, U13).
@@ -468,7 +493,7 @@ extension AppModel {
     // MARK: - Keeping the selection current
 
     /// After an evaluation: drop items whose body is gone, and re-find each
-    /// flat face on its body as it is now -- an edit elsewhere can move it,
+    /// face and edge on its body as it is now -- an edit elsewhere can move it,
     /// and a stale centroid would seat the next sketch where the user never
     /// pointed (the job `refreshFaceSelection` did for the single face slot).
     func refreshModelSelection() {
@@ -485,22 +510,39 @@ extension AppModel {
                 updated.remove { $0.matches(item) }
                 continue
             }
-            if case .face(_, let point, let normal?) = item {
-                // Not evaluated yet (a step just added, its result still on
-                // the way): keep it as it is -- the result will refresh it.
-                guard let shape = evaluatedShapes[body.head] else { continue }
-                guard let plane = try? shape.planarFace(nearestTo: point, facing: normal) else {
-                    updated.remove { $0.matches(item) }
-                    continue
+            // Not evaluated yet (a step just added, its result still on the
+            // way): keep it as it is -- the result will refresh it.
+            guard let shape = evaluatedShapes[body.head] else { continue }
+            let refreshed: SelectionItem?
+            switch item {
+            case .face(_, let point, let normal?):
+                refreshed = (try? shape.planarFace(nearestTo: point, facing: normal)).map { plane in
+                    .face(body: base, point: (try? shape.pointInFace(at: plane.faceIndex)) ?? plane.origin, normal: plane.normal)
                 }
-                let onFace = (try? shape.pointInFace(at: plane.faceIndex)) ?? plane.origin
-                let refreshed = SelectionItem.face(body: base, point: onFace, normal: plane.normal)
-                // Two picks that now name one face (an edit merged them) stay one.
-                if updated.items.contains(where: { $0 != item && $0.matches(refreshed) }) {
-                    updated.remove { $0 == item }
-                } else {
-                    updated.replace(item, with: refreshed)
+            case .face(_, let point, nil):
+                // Curved faces and edges too (HANDOFF 6.1.4): they kept
+                // their old points through an edit or undo, the highlight went
+                // to whatever was nearest, and a re-tap added a duplicate.
+                refreshed = (try? shape.faceIndex(nearestTo: point, normal: nil)).flatMap { index in
+                    (try? shape.pointInFace(at: index)).map { .face(body: base, point: $0, normal: nil) }
                 }
+            case .edge(_, let point):
+                let naming = edgeNamingShape(for: body) ?? shape
+                refreshed = (try? naming.nearestEdge(to: point)).flatMap { index in
+                    (try? naming.edgeMidpoint(at: index)).map { .edge(body: base, point: $0) }
+                }
+            default:
+                continue
+            }
+            guard let refreshed else {
+                updated.remove { $0.matches(item) }
+                continue
+            }
+            // Two picks that now name one face or edge (an edit merged them) stay one.
+            if updated.items.contains(where: { $0 != item && $0.matches(refreshed) }) {
+                updated.remove { $0 == item }
+            } else if refreshed != item {
+                updated.replace(item, with: refreshed)
             }
         }
         if updated != selection { selection = updated }

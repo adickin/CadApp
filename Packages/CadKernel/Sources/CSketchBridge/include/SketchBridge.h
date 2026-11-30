@@ -143,6 +143,13 @@ KSketchResult k_sketch_add_constraint_radius(KSketchSystem* sys, KRadiusEntityRe
 /// must not move when the rest of the sketch solves.
 KSketchResult k_sketch_add_constraint_fixed(KSketchSystem* sys, KPointRef p, double x, double y);
 
+/// HANDOFF 6.3: pulls a point toward (x, y) while it's dragged -- as a
+/// lower-priority (negative-tag) pair of constraints, which planegcs solves
+/// in its auxiliary subsystem after the real ones: the point follows the
+/// finger as far as the sketch's own constraints let it, and everything
+/// joined to it follows along.
+KSketchResult k_sketch_add_drag_target(KSketchSystem* sys, KPointRef p, double x, double y);
+
 /// ROADMAP.md Phase U9: holds a point on a line (unbounded), circle or arc's
 /// circle -- a trimmed end stays on the curve that cut it.
 typedef enum {

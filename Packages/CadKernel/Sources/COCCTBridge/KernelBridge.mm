@@ -115,19 +115,65 @@ static const double kAngularDeflection = 0.08;
 #include <gp_Torus.hxx>
 #include <gp_Dir.hxx>
 #include <gp_GTrsf.hxx>
+#include <mutex>
+#include <Extrema_ExtPC.hxx>
+#include <ChFi3d.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
+using EdgeFaceMap = NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>;
+
+/// A shape's topology, indexed once (HANDOFF 6.4.1). Every query used to
+/// re-run `TopExp::MapShapes` -- and the ancestor maps -- on every call:
+/// nearest-edge, convexity, tangent chains, face lookups, after every
+/// re-mesh and through every fillet drag, on the main thread.
+struct KTopology {
+    /// In `TopExp::MapShapes` order: the indices every `k_*` call uses.
+    std::vector<TopoDS_Edge> edges;
+    std::vector<TopoDS_Face> faces;
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edgeIndex;
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faceIndex;
+    EdgeFaceMap edgeFaces;
+    EdgeFaceMap vertexEdges;
+    /// Each edge's bounds, from its geometry (not a mesh): nearest-edge
+    /// skips every edge whose box is farther than the best so far.
+    std::vector<Bnd_Box> edgeBoxes;
+};
+
+static std::unique_ptr<KTopology> buildTopology(const TopoDS_Shape& shape) {
+    auto t = std::make_unique<KTopology>();
+    TopExp::MapShapes(shape, TopAbs_EDGE, t->edgeIndex);
+    t->edges.reserve(t->edgeIndex.Extent());
+    for (int i = 1; i <= t->edgeIndex.Extent(); ++i) t->edges.push_back(TopoDS::Edge(t->edgeIndex.FindKey(i)));
+    TopExp::MapShapes(shape, TopAbs_FACE, t->faceIndex);
+    t->faces.reserve(t->faceIndex.Extent());
+    for (int i = 1; i <= t->faceIndex.Extent(); ++i) t->faces.push_back(TopoDS::Face(t->faceIndex.FindKey(i)));
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, t->edgeFaces);
+    TopExp::MapShapesAndAncestors(shape, TopAbs_VERTEX, TopAbs_EDGE, t->vertexEdges);
+    t->edgeBoxes.resize(t->edges.size());
+    for (size_t i = 0; i < t->edges.size(); ++i) {
+        try { BRepBndLib::Add(t->edges[i], t->edgeBoxes[i], false); } catch (...) { t->edgeBoxes[i].SetWhole(); }
+    }
+    return t;
+}
+
+/// A shape handed across the C boundary. Never changed once made, so its
+/// topology is built the first time it's asked for and kept.
 struct KShape {
     TopoDS_Shape shape;
+    mutable std::once_flag topologyOnce{};
+    mutable std::unique_ptr<KTopology> topologyCache{};
+
+    const KTopology& topology() const {
+        std::call_once(topologyOnce, [this] { topologyCache = buildTopology(shape); });
+        return *topologyCache;
+    }
 };
 
 namespace {
-
-using EdgeFaceMap = NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>;
 
 void setError(KResult& result, const char* message) {
     result.ok = false;
@@ -167,6 +213,27 @@ std::vector<TopoDS_Face> enumerateFaces(const TopoDS_Shape& shape) {
         faces.push_back(TopoDS::Face(faceMap.FindKey(i)));
     }
     return faces;
+}
+
+/// How far `p` is from `edge`: the nearest of its interior extrema and its
+/// two ends (the ends aren't extrema of the curve), -1 if neither could be
+/// found. What BRepExtrema_DistShapeShape answered, without building one
+/// per edge per query.
+double pointToEdgeDistance(const gp_Pnt& p, const TopoDS_Edge& edge) {
+    double best = -1;
+    auto consider = [&](double d) { if (best < 0 || d < best) best = d; };
+    TopoDS_Vertex v1, v2;
+    TopExp::Vertices(edge, v1, v2);
+    if (!v1.IsNull()) consider(p.Distance(BRep_Tool::Pnt(v1)));
+    if (!v2.IsNull()) consider(p.Distance(BRep_Tool::Pnt(v2)));
+    if (!BRep_Tool::Degenerated(edge)) {
+        BRepAdaptor_Curve curve(edge);
+        Extrema_ExtPC extrema(p, curve);
+        if (extrema.IsDone()) {
+            for (int i = 1; i <= extrema.NbExt(); ++i) consider(std::sqrt(extrema.SquareDistance(i)));
+        }
+    }
+    return best;
 }
 
 /// Fills `out` with `face`'s plane, or returns false if it isn't planar
@@ -609,7 +676,7 @@ uint32_t k_edge_count(const KShape* shape) {
     if (shape == nullptr) {
         return 0;
     }
-    return static_cast<uint32_t>(enumerateEdges(shape->shape).size());
+    return static_cast<uint32_t>(shape->topology().edges.size());
 }
 
 KResult k_classify_edge_convexity(const KShape* shape, KIndexList* outConvex, KIndexList* outConcave) {
@@ -627,30 +694,26 @@ KResult k_classify_edge_convexity(const KShape* shape, KIndexList* outConvex, KI
     }
 
     try {
-        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
-        EdgeFaceMap edgeFaces;
-        TopExp::MapShapesAndAncestors(shape->shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+        const KTopology& topology = shape->topology();
+        const std::vector<TopoDS_Edge>& edges = topology.edges;
+        const EdgeFaceMap& edgeFaces = topology.edgeFaces;
 
-        // Classifying by a cross product of the two face normals is
-        // antisymmetric in their order, and NCollection_List's ancestor
-        // order isn't canonical -- that flips the sign for an
-        // order-dependent, effectively arbitrary subset of edges.
+        // HANDOFF 6.4.1: each edge is classified from the two faces' local
+        // geometry (ChFi3d::DefineConnectType, what OCCT's own fillets use,
+        // orientation-aware) -- a solid classifier probe per edge took 578 ms
+        // on a 376-face body. The probe is kept for the edges that test
+        // can't decide.
         //
-        // The two outward face normals n1/n2 split the space around the
-        // edge into four quadrants: "both inward" (always material) and
-        // "both outward" (always empty, by definition of "outward") are
-        // fixed regardless of convexity, so probing along n1+n2 (which
-        // always lands in the "both outward" quadrant) can never tell
-        // convex from concave -- it's always OUT. The two "mixed" quadrants
-        // are the ones that actually differ: empty for a convex (90
-        // degree-material) edge, material for a concave/reflex (270
-        // degree-material) edge. n1-n2 points into one of those --
-        // order-independent in outcome, since swapping n1/n2 just points
-        // into the *other* mixed quadrant, and both mixed quadrants always
-        // share the same in/out state.
-        BRepClass3d_SolidClassifier classifier(shape->shape);
+        // The probe, as before: classifying by a cross product of the two
+        // face normals is antisymmetric in their order, and
+        // NCollection_List's ancestor order isn't canonical. The two outward
+        // normals n1/n2 split the space round the edge into four quadrants;
+        // n1-n2 points into a "mixed" one -- empty beside a convex edge,
+        // material beside a concave one -- whichever order the faces come in.
+        std::unique_ptr<BRepClass3d_SolidClassifier> classifier;
         static constexpr double kProbeDistance = 1e-3; // mm
         static constexpr double kClassifyTolerance = 1e-6;
+        static constexpr double kSinTolerance = 1e-6;
 
         std::vector<uint32_t> convex;
         std::vector<uint32_t> concave;
@@ -670,6 +733,13 @@ KResult k_classify_edge_convexity(const KShape* shape, KIndexList* outConvex, KI
             it.Next();
             TopoDS_Face face2 = TopoDS::Face(it.Value());
 
+            switch (ChFi3d::DefineConnectType(edge, face1, face2, kSinTolerance, true)) {
+            case ChFiDS_Convex: convex.push_back(i); continue;
+            case ChFiDS_Concave: concave.push_back(i); continue;
+            case ChFiDS_Tangential: case ChFiDS_FreeBound: continue; // smooth or open: neither
+            case ChFiDS_Mixed: case ChFiDS_Other: break; // undecided: probe
+            }
+
             gp_Dir n1, n2;
             if (!faceNormalNearEdge(face1, edge, n1) || !faceNormalNearEdge(face2, edge, n2)) {
                 continue;
@@ -680,9 +750,10 @@ KResult k_classify_edge_convexity(const KShape* shape, KIndexList* outConvex, KI
                 continue; // faces ~coplanar at this edge -- not meaningfully convex or concave
             }
 
+            if (!classifier) classifier = std::make_unique<BRepClass3d_SolidClassifier>(shape->shape);
             gp_Pnt probe = edgeMidpoint(edge).Translated(diff.Normalized() * kProbeDistance);
-            classifier.Perform(probe, kClassifyTolerance);
-            switch (classifier.State()) {
+            classifier->Perform(probe, kClassifyTolerance);
+            switch (classifier->State()) {
             case TopAbs_OUT:
                 convex.push_back(i);
                 break;
@@ -724,7 +795,7 @@ KResult k_edges_parallel_to(const KShape* shape, double dx, double dy, double dz
         }
 
         double tolRad = angleToleranceDegrees * M_PI / 180.0;
-        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
         std::vector<uint32_t> matches;
 
         for (uint32_t i = 0; i < edges.size(); ++i) {
@@ -753,6 +824,51 @@ KResult k_edges_parallel_to(const KShape* shape, double dx, double dy, double dz
 
 KResult k_nearest_edge_to_point(const KShape* shape, double px, double py, double pz,
                                  uint32_t* outIndex) {
+    double distance = 0;
+    return k_nearest_edge_to_point_distance(shape, px, py, pz, outIndex, &distance);
+}
+
+KResult k_edge_midpoint(const KShape* shape, uint32_t edgeIndex, double outPoint[3]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_edge_midpoint: shape is null");
+        return result;
+    }
+    try {
+        const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
+        if (edgeIndex >= edges.size()) {
+            setError(result, "k_edge_midpoint: edge index out of range");
+            return result;
+        }
+        const TopoDS_Edge& edge = edges[edgeIndex];
+        gp_Pnt p;
+        if (BRep_Tool::Degenerated(edge)) {
+            TopoDS_Vertex v1, v2;
+            TopExp::Vertices(edge, v1, v2);
+            p = BRep_Tool::Pnt(v1);
+        } else {
+            BRepAdaptor_Curve curve(edge);
+            const double first = curve.FirstParameter(), last = curve.LastParameter();
+            const double length = GCPnts_AbscissaPoint::Length(curve, first, last);
+            GCPnts_AbscissaPoint half(curve, length / 2, first);
+            p = curve.Value(half.IsDone() ? half.Parameter() : (first + last) / 2);
+        }
+        outPoint[0] = p.X();
+        outPoint[1] = p.Y();
+        outPoint[2] = p.Z();
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    } catch (...) {
+        setError(result, "k_edge_midpoint: unexpected exception");
+    }
+    return result;
+}
+
+KResult k_nearest_edge_to_point_distance(const KShape* shape, double px, double py, double pz,
+                                          uint32_t* outIndex, double* outDistance) {
     KResult result{};
     result.ok = false;
     result.errorMessage[0] = '\0';
@@ -764,23 +880,34 @@ KResult k_nearest_edge_to_point(const KShape* shape, double px, double py, doubl
 
     try {
         gp_Pnt target(px, py, pz);
-        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        const KTopology& topology = shape->topology();
+        const std::vector<TopoDS_Edge>& edges = topology.edges;
         if (edges.empty()) {
             setError(result, "k_nearest_edge_to_point: shape has no edges");
             return result;
         }
 
-        TopoDS_Vertex targetVertex = BRepBuilderAPI_MakeVertex(target).Vertex();
+        // HANDOFF 6.4.1: nearest box first, and an edge is measured only
+        // while its box could still beat the best (was one
+        // BRepExtrema_DistShapeShape per edge: 2.4 ms on a 376-face body).
+        Bnd_Box here;
+        here.Add(target);
+        std::vector<std::pair<double, uint32_t>> order;
+        order.reserve(edges.size());
+        for (uint32_t i = 0; i < edges.size(); ++i) {
+            const Bnd_Box& box = topology.edgeBoxes[i];
+            order.emplace_back(box.IsWhole() || box.IsVoid() ? 0.0 : box.Distance(here), i);
+        }
+        std::sort(order.begin(), order.end());
 
         double bestDist = -1;
         uint32_t bestIndex = 0;
-        for (uint32_t i = 0; i < edges.size(); ++i) {
-            BRepExtrema_DistShapeShape extrema(edges[i], targetVertex);
-            if (!extrema.IsDone() || extrema.NbSolution() == 0) {
-                continue;
-            }
-            double d = extrema.Value();
-            if (bestDist < 0 || d < bestDist) {
+        for (const auto& [boxDistance, i] : order) {
+            if (bestDist >= 0 && boxDistance > bestDist + 1e-9) break;
+            double d = pointToEdgeDistance(target, edges[i]);
+            if (d < 0) continue;
+            // Ties go to the lower index, as the old in-order scan had them.
+            if (bestDist < 0 || d < bestDist - 1e-12 || (std::abs(d - bestDist) <= 1e-12 && i < bestIndex)) {
                 bestDist = d;
                 bestIndex = i;
             }
@@ -792,9 +919,12 @@ KResult k_nearest_edge_to_point(const KShape* shape, double px, double py, doubl
         }
 
         *outIndex = bestIndex;
+        if (outDistance != nullptr) *outDistance = bestDist;
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        setError(result, "k_nearest_edge_to_point: unexpected exception");
     }
     return result;
 }
@@ -813,14 +943,14 @@ KResult k_tangent_chain_from(const KShape* shape, uint32_t seedIndex,
     }
 
     try {
-        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
         if (seedIndex >= edges.size()) {
             setError(result, "k_tangent_chain_from: seedIndex out of range");
             return result;
         }
 
-        EdgeFaceMap vertexEdges; // reused container type; keyed by vertex here
-        TopExp::MapShapesAndAncestors(shape->shape, TopAbs_VERTEX, TopAbs_EDGE, vertexEdges);
+        const EdgeFaceMap& vertexEdges = shape->topology().vertexEdges; // keyed by vertex
+        const auto& edgeIndex = shape->topology().edgeIndex;
 
         double angleTolRad = angleToleranceDegrees * M_PI / 180.0;
 
@@ -846,28 +976,27 @@ KResult k_tangent_chain_from(const KShape* shape, uint32_t seedIndex,
                 }
                 const NCollection_List<TopoDS_Shape>& adjacent = vertexEdges.FindFromKey(v);
                 for (NCollection_List<TopoDS_Shape>::Iterator it(adjacent); it.More(); it.Next()) {
-                    TopoDS_Edge candidate = TopoDS::Edge(it.Value());
-                    for (size_t i = 0; i < edges.size(); ++i) {
-                        if (visited[i] || !edges[i].IsSame(candidate)) {
-                            continue;
-                        }
-                        gp_Vec t1 = edgeTangentAtVertex(currentEdge, v);
-                        gp_Vec t2 = edgeTangentAtVertex(edges[i], v);
-                        if (t1.Magnitude() < 1e-12 || t2.Magnitude() < 1e-12) {
-                            break;
-                        }
-                        double angle = t1.Angle(t2); // [0, pi]
-                        // Continuity through the shared vertex: near-parallel
-                        // or near-antiparallel, since each edge's own D1
-                        // direction is independent of chain traversal order.
-                        double deviation = std::min(angle, M_PI - angle);
-                        if (deviation <= angleTolRad) {
-                            visited[i] = true;
-                            uint32_t idx = static_cast<uint32_t>(i);
-                            chain.push_back(idx);
-                            frontier.push_back(idx);
-                        }
-                        break;
+                    // Its index from the cached map (HANDOFF 6.4.1: this
+                    // scanned every edge for each neighbour).
+                    const int found = edgeIndex.FindIndex(it.Value());
+                    if (found < 1) continue;
+                    const size_t i = static_cast<size_t>(found - 1);
+                    if (visited[i]) continue;
+                    gp_Vec t1 = edgeTangentAtVertex(currentEdge, v);
+                    gp_Vec t2 = edgeTangentAtVertex(edges[i], v);
+                    if (t1.Magnitude() < 1e-12 || t2.Magnitude() < 1e-12) {
+                        continue;
+                    }
+                    double angle = t1.Angle(t2); // [0, pi]
+                    // Continuity through the shared vertex: near-parallel
+                    // or near-antiparallel, since each edge's own D1
+                    // direction is independent of chain traversal order.
+                    double deviation = std::min(angle, M_PI - angle);
+                    if (deviation <= angleTolRad) {
+                        visited[i] = true;
+                        uint32_t idx = static_cast<uint32_t>(i);
+                        chain.push_back(idx);
+                        frontier.push_back(idx);
                     }
                 }
             }
@@ -898,7 +1027,7 @@ KResult k_fillet_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_
     }
 
     try {
-        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
         std::vector<uint32_t> requestedIndices(edgeIndices, edgeIndices + edgeCount);
         BRepFilletAPI_MakeFillet mkFillet(shape->shape);
         for (uint32_t idx : requestedIndices) {
@@ -949,12 +1078,10 @@ KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32
     }
 
     try {
-        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
         std::vector<uint32_t> requestedIndices(edgeIndices, edgeIndices + edgeCount);
-        EdgeFaceMap edgeFaces;
-        if (hasAngle) {
-            TopExp::MapShapesAndAncestors(shape->shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
-        }
+        const EdgeFaceMap& edgeFaces = shape->topology().edgeFaces;
+        const auto& faceIndex = shape->topology().faceIndex;
 
         BRepFilletAPI_MakeChamfer mkChamfer(shape->shape);
         for (uint32_t idx : requestedIndices) {
@@ -971,7 +1098,17 @@ KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32
                 setError(result, "k_chamfer_edges: edge has no adjacent face for an angle chamfer");
                 return result;
             }
-            TopoDS_Face face = TopoDS::Face(edgeFaces.FindFromKey(edge).First());
+            // The face the angle is measured from: the edge's face with the
+            // lowest index, the same one every rebuild (HANDOFF 6.4.7: the
+            // ancestor list's first isn't canonical, and the chamfer's
+            // long side could flip between rebuilds).
+            TopoDS_Face face;
+            int lowest = 0;
+            for (NCollection_List<TopoDS_Shape>::Iterator it(edgeFaces.FindFromKey(edge)); it.More(); it.Next()) {
+                const int index = faceIndex.FindIndex(it.Value());
+                if (index > 0 && (lowest == 0 || index < lowest)) { lowest = index; face = TopoDS::Face(it.Value()); }
+            }
+            if (face.IsNull()) face = TopoDS::Face(edgeFaces.FindFromKey(edge).First());
             mkChamfer.AddDA(distance, angleDegrees * M_PI / 180.0, edge, face);
         }
         mkChamfer.Build();
@@ -1011,12 +1148,12 @@ double k_max_tolerance(const KShape* shape) {
             maxTolerance = std::max(maxTolerance, BRep_Tool::Tolerance(TopoDS::Vertex(vertices.FindKey(i))));
         }
 
-        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
         for (const TopoDS_Edge& edge : edges) {
             maxTolerance = std::max(maxTolerance, BRep_Tool::Tolerance(edge));
         }
 
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         for (const TopoDS_Face& face : faces) {
             maxTolerance = std::max(maxTolerance, BRep_Tool::Tolerance(face));
         }
@@ -1090,7 +1227,7 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
             return result;
         }
 
-        std::vector<TopoDS_Face> faces = enumerateFaces(s);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         std::vector<float> verts;
         std::vector<uint32_t> idx;
         std::vector<uint32_t> faceIds;
@@ -1200,7 +1337,7 @@ KResult k_edge_polylines(const KShape* shape, double deflection, KEdgePolylinesO
             return result;
         }
 
-        std::vector<TopoDS_Edge> edges = enumerateEdges(s);
+        const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
         EdgeFaceMap edgeFaces;
         TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
 
@@ -1591,7 +1728,7 @@ uint32_t k_face_count(const KShape* shape) {
     if (shape == nullptr) {
         return 0;
     }
-    return static_cast<uint32_t>(enumerateFaces(shape->shape).size());
+    return static_cast<uint32_t>(shape->topology().faces.size());
 }
 
 KResult k_face_plane(const KShape* shape, uint32_t faceIndex, KFacePlane* outPlane) {
@@ -1605,7 +1742,7 @@ KResult k_face_plane(const KShape* shape, uint32_t faceIndex, KFacePlane* outPla
     }
 
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         if (faceIndex >= faces.size()) {
             setError(result, "k_face_plane: face index is out of range for this shape");
             return result;
@@ -1634,7 +1771,7 @@ KResult k_planar_face_at_point(const KShape* shape, double px, double py, double
     }
 
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         gp_Pnt target(px, py, pz);
         TopoDS_Vertex targetVertex = BRepBuilderAPI_MakeVertex(target).Vertex();
 
@@ -1692,7 +1829,7 @@ KResult k_extract_face(const KShape* shape, uint32_t faceIndex, KShape** outFace
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         if (faceIndex >= faces.size()) {
             setError(result, "k_extract_face: face index is out of range for this shape");
             return result;
@@ -1716,7 +1853,7 @@ KResult k_shell(const KShape* shape, const uint32_t* openFaces, uint32_t openCou
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         NCollection_List<TopoDS_Shape> closing;
         for (uint32_t i = 0; i < openCount; ++i) {
             if (openFaces[i] >= faces.size()) {
@@ -1815,7 +1952,7 @@ KResult k_face_normal_at(const KShape* shape, uint32_t faceIndex, double px, dou
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         if (faceIndex >= faces.size()) {
             setError(result, "k_face_normal_at: face index is out of range for this shape");
             return result;
@@ -1854,7 +1991,7 @@ KResult k_thicken_face(const KShape* shape, uint32_t faceIndex, double distance,
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         if (faceIndex >= faces.size()) {
             setError(result, "k_thicken_face: face index is out of range for this shape");
             return result;
@@ -1894,7 +2031,7 @@ KResult k_point_in_face(const KShape* shape, uint32_t faceIndex, double outPoint
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         if (faceIndex >= faces.size()) {
             setError(result, "k_point_in_face: face index is out of range for this shape");
             return result;
@@ -1930,7 +2067,7 @@ KResult k_curved_face_at_point(const KShape* shape, double px, double py, double
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         TopoDS_Vertex target = BRepBuilderAPI_MakeVertex(gp_Pnt(px, py, pz)).Vertex();
         double bestDist = -1;
         uint32_t best = 0;
@@ -1967,7 +2104,7 @@ KResult k_face_centroid(const KShape* shape, uint32_t faceIndex, double outPoint
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         if (faceIndex >= faces.size()) {
             setError(result, "k_face_centroid: face index is out of range for this shape");
             return result;
@@ -2076,7 +2213,7 @@ KResult k_edge_axis(const KShape* shape, uint32_t edgeIndex, double outOrigin[3]
         return result;
     }
     try {
-        std::vector<TopoDS_Edge> edges = enumerateEdges(shape->shape);
+        const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
         if (edgeIndex >= edges.size()) {
             setError(result, "k_edge_axis: edge index is out of range for this shape");
             return result;
@@ -2118,7 +2255,7 @@ KResult k_face_axis(const KShape* shape, uint32_t faceIndex, double outOrigin[3]
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         if (faceIndex >= faces.size()) {
             setError(result, "k_face_axis: face index is out of range for this shape");
             return result;
@@ -2220,7 +2357,7 @@ KResult k_replace_face_tools(const KShape* shape, uint32_t faceIndex,
         return result;
     }
     try {
-        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        const std::vector<TopoDS_Face>& faces = shape->topology().faces;
         if (faceIndex >= faces.size()) {
             setError(result, "k_replace_face_tools: face index is out of range for this shape");
             return result;
@@ -2238,7 +2375,7 @@ KResult k_replace_face_tools(const KShape* shape, uint32_t faceIndex,
         double reach = bboxDiagonal(shape->shape);
         TopoDS_Face tool;
         if (target != nullptr) {
-            std::vector<TopoDS_Face> targetFaces = enumerateFaces(target->shape);
+            const std::vector<TopoDS_Face>& targetFaces = target->topology().faces;
             if (targetFaceIndex >= targetFaces.size()) {
                 setError(result, "k_replace_face_tools: target face index is out of range");
                 return result;

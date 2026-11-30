@@ -25,19 +25,15 @@ xcodegen generate
 open CadApp.xcodeproj
 ```
 
-The `CadKernel` Swift package (`Packages/CadKernel`) builds and tests
-headlessly on macOS with no device/simulator needed:
+## Tests
+
+Three tiers, fastest first (see `TESTING.md`):
 
 ```sh
-cd Packages/CadKernel && swift test
-```
-
-UI tests drive the real app in the simulator (about 17-35 minutes for all 49):
-
-```sh
-xcodegen generate
-xcodebuild test -project CadApp.xcodeproj -scheme CadApp \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:CadAppUITests
+scripts/test.sh kernel        # CadKernel, headless on macOS (~1 s)
+scripts/test.sh app           # the app in-process: AppModel, real views and pick buffer (~1.5 min)
+scripts/test.sh ui            # XCUITest: layout and real gestures only (~10 min)
+scripts/test.sh selection     # kernel + app tests for one area (also sketch, tools)
 ```
 
 ## Status (2026-10-25)

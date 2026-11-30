@@ -14,8 +14,9 @@ into a phase below, just resequenced.
   adding and picking faces, real section caps and Section only, pattern and
   mirror references that follow what they were picked from, nested folders
   for sketches and planes, remappable hotkeys).
-- **Tested:** 318 headless kernel tests (`swift test`) and 58 simulator UI
-  tests (iPhone 17 Pro), all passing.
+- **Tested:** 378 headless kernel tests (`swift test`), 81 in-process app
+  tests and 19 simulator UI tests (iPhone 17 Pro), all passing -- three
+  tiers, see `TESTING.md` (2026-11-30).
 - **Not yet confirmed on a device -- any of U1-U12.** Phase D below is the
   pass that closes that gap; two U12 items (whatever Phase D finds, Esc /
   Cmd-K) wait on it.

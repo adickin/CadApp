@@ -25,6 +25,31 @@ public enum JunctionResolver {
         }
     }
 
+    /// How far a remembered edge point may be from the edge it finds before
+    /// that's reported: the edge it named has gone (or moved a long way).
+    public static let defaultEdgeTolerance = 1.0
+
+    /// The remembered points of a point-based junction that found no edge
+    /// within their tolerance -- each still resolves to the nearest edge
+    /// (SS3.4: "it degrades gracefully": a box made taller moves its top
+    /// edges, and the fillet should follow them), but the step says so
+    /// instead of rounding some other edge in silence (HANDOFF 6.1.6).
+    public static func strays(of junction: JunctionRef, shapeFor: (NodeID) throws -> Shape) throws -> [(point: Point3, distance: Double)] {
+        guard case .selection(let node, let filter) = junction else { return [] }
+        let points: [(Point3, Double)]
+        switch filter {
+        case .nearPoint(let p, let tolerance): points = [(p, tolerance)]
+        case .nearPoints(let ps): points = ps.map { ($0, defaultEdgeTolerance) }
+        case .tangentChainFrom(let p): points = [(p, defaultEdgeTolerance)]
+        case .all, .convex, .concave, .parallelTo: return []
+        }
+        let shape = try shapeFor(node)
+        return try points.compactMap { point, tolerance in
+            let found = try shape.nearestEdgeAndDistance(to: point)
+            return found.distance > tolerance ? (point, found.distance) : nil
+        }
+    }
+
     static func resolveFilter(_ filter: EdgeFilter, on shape: Shape) throws -> [Int] {
         switch filter {
         case .all:
@@ -36,10 +61,9 @@ public enum JunctionResolver {
         case .parallelTo(let direction):
             return try shape.edges(parallelTo: direction)
         case .nearPoint(let point, _):
-            // `tolerance` isn't enforced as a hard cutoff -- the bridge
-            // always returns *a* nearest edge, not a distance to check it
-            // against. Matches SS3.4's own framing ("a heuristic, but it
-            // degrades gracefully").
+            // `tolerance` isn't a hard cutoff: the nearest edge is used
+            // (SS3.4, "a heuristic, but it degrades gracefully"), and `strays`
+            // reports a point that found nothing within it.
             return [try shape.nearestEdge(to: point)]
         case .nearPoints(let points):
             var seen: Set<Int> = []

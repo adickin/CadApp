@@ -98,7 +98,11 @@ private func check(_ result: KSketchResult) throws {
 /// means (a self-contained 2D subsystem) -- this is the only file that
 /// touches `CSketchBridge`.
 public enum SketchSolver {
-    public static func solve(_ sketch: Sketch, isFine: Bool = true) throws -> SolvedSketch {
+    /// `dragging`: points pulled toward where a finger has them (HANDOFF
+    /// 6.3), as far as the sketch's constraints allow -- a rectangle's
+    /// corner dragged keeps its sides square and joined, instead of coming
+    /// apart until the finger lifts.
+    public static func solve(_ sketch: Sketch, isFine: Bool = true, dragging: [SketchPointID: Point2] = [:]) throws -> SolvedSketch {
         guard let sys = k_sketch_create() else {
             throw SketchSolverError.bridgeFailure("k_sketch_create returned nil")
         }
@@ -254,6 +258,10 @@ public enum SketchSolver {
                 try check(k_sketch_add_constraint_symmetric(sys, try resolvePointRef(a), try resolvePointRef(b),
                                                            try resolvePointRef(center)))
             }
+        }
+
+        for (id, target) in dragging {
+            try check(k_sketch_add_drag_target(sys, try freePointRef(id), target.x, target.y))
         }
 
         var dof: Int32 = 0

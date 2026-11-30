@@ -1,4 +1,5 @@
 import XCTest
+import simd
 @testable import CadKernel
 
 /// This is the automated half of Phase 1's validation gate (ROADMAP.md) and
@@ -383,5 +384,65 @@ final class KernelBridgeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(fixed.maxTolerance, 0)
         let mesh = try fixed.tessellated(deflection: 0.1)
         XCTAssertGreaterThan(mesh.vertexCount, 0)
+    }
+}
+
+/// HANDOFF 6.4.1: the topology cache and the faster lookups built on it
+/// answer as the per-call scans did.
+final class TopologyCacheTests: XCTestCase {
+    /// A chimney on a block (the fixture `JunctionResolutionTests` uses):
+    /// the post's four edges where it meets the block's top are the only
+    /// concave ones; every other edge is convex.
+    func testConvexityOfAChimney() throws {
+        let block = Shape.box(dx: 10, dy: 10, dz: 10)
+        let post = try Shape.box(dx: 4, dy: 4, dz: 10).transformed(by: Matrix4(m: [1, 0, 0, 3, 0, 1, 0, 3, 0, 0, 1, 8, 0, 0, 0, 1]))
+        let (fused, _, _) = try Shape.boolean(.union, target: block, tool: post)
+        let (convex, concave) = try fused.classifyEdgeConvexity()
+        XCTAssertEqual(concave.count, 4, "the post meets the top in four concave edges")
+        XCTAssertEqual(convex.count + concave.count, fused.edgeCount, "every edge is one or the other")
+        for index in concave {
+            XCTAssertEqual(try fused.edgeMidpoint(at: index).z, 10, accuracy: 1e-6, "on the block's top")
+        }
+    }
+
+    /// The nearest edge, found with box pruning, is the nearest by brute
+    /// force over finely meshed edges, wherever it's clear which that is.
+    func testNearestEdgeMatchesBruteForce() throws {
+        let block = Shape.box(dx: 40, dy: 30, dz: 20)
+        let hole = try Shape.cylinder(base: Point3(x: 20, y: 15, z: -1), axis: Vector3(x: 0, y: 0, z: 1), radius: 6, height: 22)
+        let (body, _, _) = try Shape.boolean(.subtract, target: block, tool: hole)
+        let filleted = try body.filleted(edges: [try body.nearestEdge(to: Point3(x: 20, y: 0, z: 20))], radius: 2)
+        let polylines = try filleted.copied().edgePolylines(deflection: 0.005).polylines
+        func meshDistance(_ p: Point3, _ polyline: EdgePolylines.Polyline) -> Double {
+            func v(_ i: Int) -> SIMD3<Double> {
+                SIMD3(Double(polyline.points[i * 3]), Double(polyline.points[i * 3 + 1]), Double(polyline.points[i * 3 + 2]))
+            }
+            let q = SIMD3(p.x, p.y, p.z)
+            guard polyline.pointCount > 1 else { return polyline.pointCount == 1 ? simd_distance(q, v(0)) : .infinity }
+            return (0..<(polyline.pointCount - 1)).map { i in
+                let a = v(i), ab = v(i + 1) - a
+                let t = max(0, min(1, simd_dot(q - a, ab) / max(simd_dot(ab, ab), 1e-18)))
+                return simd_distance(q, a + ab * t)
+            }.min()!
+        }
+        var generator = SystemRandomNumberGenerator()
+        var checked = 0
+        for _ in 0..<200 {
+            let p = Point3(x: Double.random(in: -5...45, using: &generator), y: Double.random(in: -5...35, using: &generator),
+                           z: Double.random(in: -5...25, using: &generator))
+            let ranked = polylines.map { (index: $0.edgeIndex, d: meshDistance(p, $0)) }.sorted { $0.d < $1.d }
+            guard ranked.count >= 2, ranked[1].d - ranked[0].d > 0.05 else { continue } // too close to call on a mesh
+            let found = try filleted.nearestEdgeAndDistance(to: p)
+            // A seam (the hole's) isn't drawn, so the mesh can't see it --
+            // but it's an edge, and may be the nearest (it always counted).
+            if !polylines.contains(where: { $0.edgeIndex == found.index }) {
+                XCTAssertLessThan(found.distance, ranked[0].d, "a seam nearer than any drawn edge, at \(p)")
+                continue
+            }
+            XCTAssertEqual(found.index, ranked[0].index, "nearest edge to \(p)")
+            XCTAssertEqual(found.distance, ranked[0].d, accuracy: 0.02, "and how far")
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 80)
     }
 }

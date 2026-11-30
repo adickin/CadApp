@@ -151,3 +151,25 @@ final class SketchGeometryTests: XCTestCase {
         close(out[0].start, p(1, 1))
     }
 }
+
+final class ConvexHullTests: XCTestCase {
+    func testHullOfASquareWithPointsInside() {
+        let square = [Point2(x: 0, y: 0), Point2(x: 2, y: 0), Point2(x: 2, y: 2), Point2(x: 0, y: 2)]
+        let inside = [Point2(x: 1, y: 1), Point2(x: 0.5, y: 1.5), Point2(x: 1, y: 0)] // the last on an edge
+        let hull = SketchGeometry.convexHull(inside + square + square)
+        XCTAssertEqual(Set(hull), Set(square))
+        XCTAssertEqual(hull.count, 4)
+    }
+
+    /// The farthest point from anywhere is on the hull (why the extrude
+    /// arrow's clearance needs only the hull).
+    func testFarthestPointIsOnTheHull() {
+        let points = (0..<400).map { i -> Point2 in
+            let t = Double(i) * 0.37, r = 1 + Double(i % 7)
+            return Point2(x: r * cos(t), y: r * sin(t) * 0.5)
+        }
+        let hull = SketchGeometry.convexHull(points)
+        let from = Point2(x: 0.3, y: -0.2)
+        XCTAssertEqual(hull.map { $0.distance(to: from) }.max()!, points.map { $0.distance(to: from) }.max()!, accuracy: 1e-12)
+    }
+}

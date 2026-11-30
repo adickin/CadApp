@@ -60,8 +60,15 @@ extension AppModel {
     func mirrorTap(_ item: SelectionItem) {
         switch item {
         case .face(let base, let point, let normal?) where modifyBody != nil:
-            mirrorPlane = .picked(origin: point, normal: normal, reference: referenceNode(of: base).map {
-                .face(node: $0, point: point, normal: normal) })
+            // The reference names a face of the mirror's *input*; a face
+            // tapped on the reflected half of the preview isn't one, and
+            // resolving it there found some other face (HANDOFF 6.1.5). That
+            // plane is kept as tapped, with nothing to follow.
+            let reference = referenceNode(of: base).flatMap { node -> GeometryRef? in
+                guard isOnShape(of: node, point: point, normal: normal) else { return nil }
+                return .face(node: node, point: point, normal: normal)
+            }
+            mirrorPlane = .picked(origin: point, normal: normal, reference: reference)
         case .plane(let id):
             if let datum = doc.datums[id] { mirrorPlane = .picked(origin: datum.origin, normal: datum.normal, reference: .datum(id)) }
         default:
@@ -83,10 +90,25 @@ extension AppModel {
     /// the preview. Then it's the step's input: naming the step itself made
     /// it depend on itself, which crashed every evaluation (found by sweep).
     func referenceNode(of base: NodeID) -> NodeID? {
-        guard let head = referenceNode(of: base) else { return nil }
+        // It called itself here (dee741c's sweep fix): Mirror or a circular
+        // Pattern, then a tap on a flat face, overflowed the stack.
+        guard let head = headRef(of: base) else { return nil }
         if head == mirrorSessionNode, case .mirror(let input, _, _, _, _)? = doc.nodes[head]?.operation { return input }
         if head == patternSessionNode, case .pattern(let input, _)? = doc.nodes[head]?.operation { return input }
         return head
+    }
+
+    /// Whether a flat face through `point`, facing `normal`, is on `node`'s
+    /// evaluated shape (not just on a preview drawn from it).
+    func isOnShape(of node: NodeID, point: Point3, normal: Vector3) -> Bool {
+        guard let shape = evaluatedShapes[node], let plane = try? shape.planarFace(nearestTo: point, facing: normal),
+              let box = try? shape.boundingBox() else { return false }
+        let off = (point.x - plane.origin.x) * plane.normal.x + (point.y - plane.origin.y) * plane.normal.y
+            + (point.z - plane.origin.z) * plane.normal.z
+        let t = 1e-3
+        return abs(off) < t && plane.normal.x * normal.x + plane.normal.y * normal.y + plane.normal.z * normal.z > 0.999
+            && point.x >= box.min.x - t && point.x <= box.max.x + t && point.y >= box.min.y - t && point.y <= box.max.y + t
+            && point.z >= box.min.z - t && point.z <= box.max.z + t
     }
 
     /// Mirror previews live (U13): its step is made as soon as there's a body,

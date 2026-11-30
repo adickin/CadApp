@@ -119,6 +119,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var sketchIndexBuffer: MTLBuffer?
     private var sketchIndexCount = 0
 
+    /// The open sketch's letters and the stroke being drawn, drawn like its
+    /// lines but uploaded on their own (HANDOFF 6.2.1, 6.2.4): one buffer for
+    /// everything re-uploaded ~5k text points -- ~0.9 MB -- on every sample
+    /// of a stroke, for a preview of a few points.
+    private var sketchTextLines = WideLines()
+    private var sketchPreviewLines = WideLines()
+
     /// The active sketch plane's grid + X/Y axes (ROADMAP.md Phase 5b) --
     /// same pipeline/buffers shape as `sketchVertexBuffer`, distinguished by
     /// `Uniforms.lineKind == 2`; `EdgeVertex.edgeId` here is repurposed as a
@@ -655,6 +662,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         sketchIndexCount = indices.count
     }
 
+    /// The open sketch's text outlines (closed polylines, world space).
+    func update(sketchText: [[SIMD3<Float>]]) { sketchTextLines.update(sketchText, device: device) }
+
+    /// The shape being dragged out, its snap cross and the like.
+    func update(sketchPreview: [[SIMD3<Float>]]) { sketchPreviewLines.update(sketchPreview, device: device) }
+
     /// Real dimension annotations (ROADMAP.md Phase 5c) -- see
     /// `AppModel.dimensionLines(sketch:solved:datum:)` for how these
     /// world-space polylines (extension lines, offset dimension lines,
@@ -1014,6 +1027,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let duration: CFTimeInterval
     }
     private var cameraAnimation: CameraAnimation?
+    /// Whether a camera move is in flight (the app tests wait for it to land).
+    var isAnimatingCamera: Bool { cameraAnimation != nil }
+    /// Frames whose pick buffer has landed -- the app tests wait on this so a
+    /// tap reads a buffer drawn after the change they made.
+    private(set) var pickFramesCompleted = 0
 
     /// Moves the camera to `destination` over `duration` seconds, eased --
     /// view controls and "look at this face" shouldn't jump-cut.
@@ -1070,6 +1088,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         idTexturePool = []
         idTexturesInFlight = []
         idTexture = nil
+        view.setNeedsDisplay()
     }
 
     /// Decodes the ID-buffer texel at `point` (view-coordinate space, same
@@ -1156,12 +1175,22 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
+        // The view draws on demand (HANDOFF 6.2.5): a frame that can't be
+        // drawn now -- every pick buffer still on the GPU -- has to ask again,
+        // or the change it was for never shows.
         guard
             let drawable = view.currentDrawable,
             let descriptor = view.currentRenderPassDescriptor,
             let idTarget = freeIDTexture(),
             let commandBuffer = commandQueue.makeCommandBuffer()
-        else { return }
+        else {
+            DispatchQueue.main.async { [weak view] in view?.setNeedsDisplay() }
+            return
+        }
+        defer {
+            // A camera move in flight is the one thing that changes by itself.
+            if cameraAnimation != nil { DispatchQueue.main.async { [weak view] in view?.setNeedsDisplay() } }
+        }
 
         descriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0.13, green: 0.14, blue: 0.16, alpha: 1.0)
         descriptor.colorAttachments[1].texture = idTarget
@@ -1255,6 +1284,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.drawIndexedPrimitives(
                 type: .triangle, indexCount: sketchIndexCount, indexType: .uint32,
                 indexBuffer: sketchIndexBuffer, indexBufferOffset: 0)
+        }
+
+        for layer in [sketchTextLines, sketchPreviewLines] {
+            guard let vertices = layer.vertices, let indexBuffer = layer.indices, layer.count > 0 else { continue }
+            uniforms.lineKind = 1
+            encoder.setRenderPipelineState(overlayPipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(vertices, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(type: .triangle, indexCount: layer.count, indexType: .uint32,
+                                          indexBuffer: indexBuffer, indexBufferOffset: 0)
         }
 
         if let dimensionVertexBuffer, let dimensionIndexBuffer, dimensionIndexCount > 0 {
@@ -1361,7 +1402,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 guard let self else { return }
                 self.idTexturesInFlight.remove(target)
                 // Only a buffer from the current pool (not one from before a resize).
-                if let done = self.idTexturePool.first(where: { ObjectIdentifier($0) == target }) { self.idTexture = done }
+                if let done = self.idTexturePool.first(where: { ObjectIdentifier($0) == target }) {
+                    self.idTexture = done
+                    self.pickFramesCompleted &+= 1
+                }
             }
         }
 
@@ -1517,5 +1561,39 @@ final class Renderer: NSObject, MTKViewDelegate {
                 onMoveHandlesProjected?(projected)
             }
         }
+    }
+}
+
+/// Polylines drawn as wide lines (quads), uploaded only when they change.
+private struct WideLines {
+    var vertices: MTLBuffer?
+    var indices: MTLBuffer?
+    var count = 0
+    private var last: [[SIMD3<Float>]]?
+
+    mutating func update(_ polylines: [[SIMD3<Float>]], device: MTLDevice) {
+        guard polylines != last else { return }
+        last = polylines
+        var verts = [EdgeVertex]()
+        var idx = [UInt32]()
+        for (n, points) in polylines.enumerated() where points.count >= 2 {
+            for i in 0..<(points.count - 1) {
+                let p0 = points[i], p1 = points[i + 1], base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: UInt32(n)))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: UInt32(n)))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: UInt32(n)))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: UInt32(n)))
+                idx.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        guard !verts.isEmpty else {
+            vertices = nil
+            indices = nil
+            count = 0
+            return
+        }
+        vertices = device.makeBuffer(bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        indices = device.makeBuffer(bytes: idx, length: idx.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        count = idx.count
     }
 }

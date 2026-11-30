@@ -19,9 +19,19 @@ struct CadAppApp: App {
         }
     }
 
+    static let hostingAppTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        && !ProcessInfo.processInfo.arguments.contains("-freshDocument")
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            // Hosting the app tests (CadAppTests): they build their own
+            // windows and models, so the app's own stays empty and never
+            // touches the real projects.
+            if Self.hostingAppTests {
+                Color.clear
+            } else {
+                ContentView()
+            }
         }
     }
 }

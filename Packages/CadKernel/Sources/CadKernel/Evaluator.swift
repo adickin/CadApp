@@ -1,3 +1,4 @@
+import Foundation
 public enum EvaluationError: Error, CustomStringConvertible, Sendable {
     case missingNode(NodeID)
     case missingDatum(DatumID)
@@ -78,6 +79,36 @@ public actor Evaluator {
         var diagnostics: [NodeID: String] = [:]
         var inProgress: Set<NodeID> = []
         var hashing: Set<NodeID> = []
+        var solvedSketches: [SketchID: SolvedSketch?] = [:]
+
+        /// What an extrude's or revolve's face is made of -- the one region's
+        /// loop, or the one text block (HANDOFF 6.2.9). Hashing the whole
+        /// sketch instead meant any edit to a reopened sketch rebuilt every
+        /// solid made from it: "The quick brown fox", 87 ms a keystroke, for
+        /// the text alone, and every other region's solid on top.
+        func profileSignature(of operation: Operation, sketch: Sketch, id: SketchID) -> Int? {
+            let region: SketchRegionRef?
+            switch operation {
+            case .extrude(_, let r, _, _), .revolve(_, let r, _, _): region = r
+            default: return nil
+            }
+            if solvedSketches[id] == nil { solvedSketches[id] = .some(try? SketchSolver.solve(sketch)) }
+            guard let solved = solvedSketches[id] ?? nil else { return nil }
+            var hasher = Hasher()
+            hasher.combine(sketch.plane)
+            if let textID = region?.text {
+                guard let text = sketch.texts[textID] else { return nil }
+                hasher.combine(text.string)
+                hasher.combine(text.fontName)
+                hasher.combine(text.height)
+                hasher.combine(TextOutline.frame(for: text, in: sketch, solved: solved))
+            } else {
+                guard let profile = try? (region.map { try SketchProfileBuilder.buildProfile(sketch: sketch, solved: solved, region: $0) }
+                    ?? SketchProfileBuilder.buildProfile(sketch: sketch, solved: solved)) else { return nil }
+                hasher.combine(profile)
+            }
+            return hasher.finalize()
+        }
 
         func hash(of id: NodeID) throws -> Int {
             if let cached = contentHashes[id] { return cached }
@@ -97,7 +128,11 @@ public actor Evaluator {
             // and hashing only the operation's own references would serve a
             // stale cached extrude after the base body was resized.
             if let sketchID = node.operation.referencedSketchID, let sketch = document.sketches[sketchID] {
-                hasher.combine(sketch)
+                if let profile = profileSignature(of: node.operation, sketch: sketch, id: sketchID) {
+                    hasher.combine(profile)
+                } else {
+                    hasher.combine(sketch) // nothing narrower to go on: all of it
+                }
             }
             for dependency in document.dependencies(of: node) {
                 hasher.combine(try hash(of: dependency))
@@ -309,11 +344,13 @@ private func evaluateOperation(
 
     case .fillet(let junction, let radius):
         let (baseShape, edgeIndices) = try JunctionResolver.resolve(junction, shapeFor: shape(for:))
-        return (try baseShape.filleted(edges: edgeIndices, radius: radius), nil)
+        return (try baseShape.filleted(edges: edgeIndices, radius: radius),
+                try strayEdgeDiagnostic(junction, shapeFor: shape(for:)))
 
     case .chamfer(let junction, let distance, let angle):
         let (baseShape, edgeIndices) = try JunctionResolver.resolve(junction, shapeFor: shape(for:))
-        return (try baseShape.chamfered(edges: edgeIndices, distance: distance, angle: angle), nil)
+        return (try baseShape.chamfered(edges: edgeIndices, distance: distance, angle: angle),
+                try strayEdgeDiagnostic(junction, shapeFor: shape(for:)))
 
     case .transform(let node, let matrix):
         let inputShape = try shape(for: node)
@@ -401,6 +438,18 @@ private func evaluateOperation(
     }
 }
 
+/// A fillet or chamfer whose remembered edge has gone says so (HANDOFF
+/// 6.1.6): it still rounds the nearest edge, which is right when an edit only
+/// moved it, but it isn't silent about it.
+private func strayEdgeDiagnostic(_ junction: JunctionRef, shapeFor: (NodeID) throws -> Shape) throws -> String? {
+    let strays = try JunctionResolver.strays(of: junction, shapeFor: shapeFor)
+    guard let farthest = strays.map(\.distance).max() else { return nil }
+    // Worded for both causes: an edit that moved the edge (a taller box) --
+    // the nearest is then the right one -- and one that removed it.
+    let which = strays.count == 1 ? "an edge it was given isn't where it was" : "\(strays.count) edges it was given aren't where they were"
+    return "\(which) -- it rounds the nearest one now, \(String(format: "%.1f", farthest)) mm away; check it's the edge you meant"
+}
+
 /// The profile loop an extrude/revolve should build its face from: the
 /// region its `SketchRegionRef` resolves to against the *current* solved
 /// geometry, or -- for an operation carrying no reference, i.e. one authored
@@ -414,10 +463,43 @@ private func profileFace(sketch: Sketch, region: SketchRegionRef?) throws -> Sha
             throw KernelError(message: "the text this was made from is gone from its sketch")
         }
         let solved = try SketchSolver.solve(sketch)
-        let faces = TextOutline.faces(of: text, frame: TextOutline.frame(for: text, in: sketch, solved: solved))
-        return try Shape.faces(from: faces)
+        let frame = TextOutline.frame(for: text, in: sketch, solved: solved)
+        let key = TextFaceCache.Key(string: text.string, fontName: text.fontName, height: text.height, frame: frame)
+        if let cached = TextFaceCache.shared.shape(for: key) { return cached }
+        let shape = try Shape.faces(from: TextOutline.faces(of: text, frame: frame))
+        TextFaceCache.shared.store(shape, for: key)
+        return shape
     }
+
     return try Shape.face(fromProfile: profileSegments(sketch: sketch, region: region))
+}
+
+/// Text faces by what they're made from (HANDOFF 6.2.9: ~10 ms for "The quick
+/// brown fox"): a text re-evaluated because something under it changed -- its
+/// body, a dependency -- doesn't re-outline its letters. Small; it's emptied
+/// when full.
+final class TextFaceCache: @unchecked Sendable {
+    static let shared = TextFaceCache()
+    struct Key: Hashable {
+        let string: String
+        let fontName: String
+        let height: Double
+        let frame: TextOutline.Frame?
+    }
+    private var shapes: [Key: Shape] = [:]
+    private let lock = NSLock()
+    private static let capacity = 32
+
+    func shape(for key: Key) -> Shape? {
+        lock.lock(); defer { lock.unlock() }
+        return shapes[key]
+    }
+
+    func store(_ shape: Shape, for key: Key) {
+        lock.lock(); defer { lock.unlock() }
+        if shapes.count >= Self.capacity { shapes.removeAll() }
+        shapes[key] = shape
+    }
 }
 
 private func profileSegments(sketch: Sketch, region: SketchRegionRef?) throws -> [ProfileSegment] {

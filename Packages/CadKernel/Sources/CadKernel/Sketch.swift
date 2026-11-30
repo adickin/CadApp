@@ -497,7 +497,7 @@ extension Sketch {
             default: break
             }
         }
-        return points.keys.filter { !used.contains($0) }.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+        return points.keys.filter { !used.contains($0) }.sorted { $0.uuid.isOrdered(before: $1.uuid) }
     }
 
     /// The constraints the solver uses: all but the suppressed ones.

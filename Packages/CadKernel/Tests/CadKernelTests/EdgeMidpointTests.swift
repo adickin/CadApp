@@ -32,4 +32,52 @@ final class EdgeMidpointTests: XCTestCase {
             } }
         }
     }
+
+    /// HANDOFF 6.1.2: a curved edge's name is the same at any mesh density.
+    /// The polyline's middle wasn't -- an r=200 circle's moved 0.025 mm
+    /// between deflections 0.1 and 0.05, and the selection matches at 1e-4.
+    func testAnEdgesExactMiddleDoesNotDependOnTheMesh() throws {
+        let cylinder = try Shape.cylinder(base: .zero, axis: Vector3(x: 0, y: 0, z: 1), radius: 200, height: 20)
+        var names: [Int: Point3] = [:]
+        for deflection in [0.1, 0.05, 0.02] {
+            let mesh = try cylinder.copied()
+            for polyline in try mesh.edgePolylines(deflection: deflection).polylines {
+                let exact = try mesh.edgeMidpoint(at: polyline.edgeIndex)
+                if let earlier = names[polyline.edgeIndex] {
+                    XCTAssertTrue(exact.isClose(to: earlier, tolerance: 1e-7), "edge \(polyline.edgeIndex) at \(deflection)")
+                }
+                names[polyline.edgeIndex] = exact
+                XCTAssertEqual(try cylinder.nearestEdge(to: exact), polyline.edgeIndex, "its middle finds it")
+            }
+        }
+        // The polyline's own middle does move: what the bug was.
+        let coarse = try cylinder.copied().edgePolylines(deflection: 0.1).polylines[0].midpoint
+        let fine = try cylinder.copied().edgePolylines(deflection: 0.02).polylines[0].midpoint
+        XCTAssertFalse(coarse.isClose(to: fine, tolerance: 1e-4), "the mesh middle depends on the mesh")
+    }
+
+    /// A straight edge's middle is halfway between its corners.
+    func testAStraightEdgesExactMiddle() throws {
+        let box = Shape.box(dx: 40, dy: 30, dz: 20)
+        for index in 0..<box.edgeCount {
+            let p = try box.edgeMidpoint(at: index)
+            let onX = abs(p.x - 20) < 1e-9, onY = abs(p.y - 15) < 1e-9, onZ = abs(p.z - 10) < 1e-9
+            XCTAssertEqual([onX, onY, onZ].filter { $0 }.count, 1, "edge \(index) at \(p): halfway along one axis")
+        }
+    }
+
+    /// HANDOFF 6.1.6: a fillet whose edge has gone says so (it still rounds
+    /// the nearest one); a picked edge found where it was doesn't.
+    func testAFilletWhoseEdgeHasGoneWarns() async throws {
+        var doc = Document()
+        let box = doc.addBody(.box(origin: .zero, size: Vector3(x: 40, y: 30, z: 20), datum: BuiltInDatum.worldXY))
+        let topFront = Point3(x: 20, y: 0, z: 20)
+        let fillet = try XCTUnwrap(doc.appendStep(.fillet(junction: .selection(node: box, filter: .nearPoint(topFront, tolerance: 1)), radius: 2)))
+        var result = await Evaluator().evaluate(doc)
+        XCTAssertNil(result.diagnostics[fillet], "the edge is where it was")
+        doc.replaceOperation(of: box, with: .box(origin: .zero, size: Vector3(x: 40, y: 30, z: 35), datum: BuiltInDatum.worldXY))
+        result = await Evaluator().evaluate(doc)
+        XCTAssertNoThrow(try result.shapes[fillet]?.get(), "it still rounds the nearest edge")
+        XCTAssertNotNil(result.diagnostics[fillet], "and says the edge it was given has moved")
+    }
 }

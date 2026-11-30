@@ -258,3 +258,41 @@ final class EvaluatorTests: XCTestCase {
         XCTAssertNotNil(try? second.shapes[box]?.get(), "and the box joined to it")
     }
 }
+
+/// HANDOFF 6.2.9: an extrude's cache key is its own profile, not its whole
+/// sketch -- editing one shape of a reopened sketch rebuilt every solid made
+/// from it.
+final class ProfileHashTests: XCTestCase {
+    func testEditingOneShapeKeepsAnotherShapesSolid() async throws {
+        var sketch = Sketch(plane: .datum(BuiltInDatum.worldXY))
+        let own = SketchConstructionHelpers.rectangle(in: &sketch, corner: Point2(x: 0, y: 0), width: 10, height: 10)
+        let other = SketchConstructionHelpers.rectangle(in: &sketch, corner: Point2(x: 30, y: 0), width: 10, height: 10)
+        let textPoint = sketch.addPoint(Point2(x: 0, y: 30))
+        sketch.texts[SketchTextID()] = SketchText(string: "Hi", height: 5, placement: .atPoint(textPoint, angle: 0))
+        let sid = SketchID()
+        var doc = Document()
+        doc.sketches[sid] = sketch
+        let a = doc.addBody(.extrude(sketch: sid, region: SketchRegionRef(seedPoint: Point2(x: 5, y: 5)), distance: 4, direction: .positive))
+        let evaluator = Evaluator()
+        let before = try await evaluator.evaluate(doc, node: a)
+
+        // The other rectangle moves, and the text changes: not this solid's profile.
+        func corners(_ lines: [SketchEntityID]) -> Set<SketchPointID> {
+            Set(lines.flatMap { line -> [SketchPointID] in
+                guard case .line(let p, let q)? = sketch.entities[line] else { return [] }
+                return [p, q]
+            })
+        }
+        for id in corners(other) { sketch.points[id]?.x += 20 }
+        for id in sketch.texts.keys { sketch.texts[id]?.string = "Hello" }
+        doc.setSketch(sketch, id: sid)
+        let after = try await evaluator.evaluate(doc, node: a)
+        XCTAssertTrue(after === before, "the same shape, from the cache")
+
+        // Its own rectangle changing does rebuild it.
+        for id in corners(own) { sketch.points[id]?.y += 3 }
+        doc.setSketch(sketch, id: sid)
+        let rebuilt = try await evaluator.evaluate(doc, node: a)
+        XCTAssertFalse(rebuilt === before)
+    }
+}

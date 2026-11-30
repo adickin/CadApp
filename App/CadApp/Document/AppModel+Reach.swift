@@ -118,21 +118,24 @@ extension AppModel {
                 byFace[mesh.faceIds[v], default: []].append(
                     SIMD3<Float>(mesh.vertices[v * 3], mesh.vertices[v * 3 + 1], mesh.vertices[v * 3 + 2]))
             }
+            // Every vertex (HANDOFF 6.1.3): ~24 samples let a big face
+            // partly outside the box count as inside. The box is convex, so
+            // a face is inside exactly when all its vertices are.
             for (id, points) in byFace {
                 guard let item = selectionItem(for: .face(Int(id))) else { continue }
-                let step = max(1, points.count / 24)
-                result.append((item, stride(from: 0, to: points.count, by: step).map { points[$0] }))
+                result.append((item, points))
             }
         }
         guard selectionFilter.edges, let edges else { return result }
         return result + edges.polylines.compactMap { polyline in
-            guard polyline.pointCount > 0, let range = bodyRanges.first(where: { $0.edges.contains(polyline.edgeIndex) }),
-                  let body = bodies.first(where: { $0.head == range.nodeID }) else { return nil }
-            let step = max(1, polyline.pointCount / 8)
-            let points = stride(from: 0, to: polyline.pointCount, by: step).map {
+            guard polyline.pointCount > 0, bodyRanges.contains(where: { $0.edges.contains(polyline.edgeIndex) }),
+                  let item = selectionItem(for: .edge(polyline.edgeIndex)) else { return nil }
+            // Every point: striding dropped the last, so an arc whose end
+            // poked out of the box still counted as inside (HANDOFF 6.1.3).
+            let points = (0..<polyline.pointCount).map {
                 SIMD3<Float>(polyline.points[$0 * 3], polyline.points[$0 * 3 + 1], polyline.points[$0 * 3 + 2])
             }
-            return (.edge(body: body.base, point: Self.midpoint(of: polyline)), points)
+            return (item, points)
         }
     }
 

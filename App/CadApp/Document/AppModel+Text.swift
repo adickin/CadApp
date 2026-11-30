@@ -13,9 +13,12 @@ extension AppModel {
 
     /// `text`'s closed outlines, sketch coordinates, as solved now (cached:
     /// CoreText layout on every render would be wasted work).
-    func textContours(_ id: SketchTextID) -> [[Point2]] {
+    func textContours(_ id: SketchTextID) -> [[Point2]] { textContours(id, solved: solvedSketch) }
+
+    /// The same against `solved` -- a drag's live solve (HANDOFF 6.3).
+    func textContours(_ id: SketchTextID, solved: SolvedSketch?) -> [[Point2]] {
         guard let sketch = activeSketch, let text = sketch.texts[id] else { return [] }
-        let frame = solvedSketch.flatMap { TextOutline.frame(for: text, in: sketch, solved: $0) }
+        let frame = solved.flatMap { TextOutline.frame(for: text, in: sketch, solved: $0) }
             ?? textFrameUnsolved(text, in: sketch)
         let key = TextContourKey(text: text, frame: frame)
         if let cached = textContourCache[key] { return cached }

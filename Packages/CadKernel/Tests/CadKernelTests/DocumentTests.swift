@@ -132,3 +132,12 @@ final class DocumentTests: XCTestCase {
         }
     }
 }
+
+final class UUIDOrderTests: XCTestCase {
+    /// Byte order is string order: sorted ids (sketch order in files, glyph
+    /// layout) come out exactly as they did when sorted by `uuidString`.
+    func testByteOrderIsStringOrder() {
+        let ids = (0..<500).map { _ in UUID() }
+        XCTAssertEqual(ids.sorted { $0.isOrdered(before: $1) }, ids.sorted { $0.uuidString < $1.uuidString })
+    }
+}

@@ -319,7 +319,7 @@ extension AppModel {
         let boxOwn = sketch.textBoxConstraints // the text's, not the user's
         return sketch.constraints
             .filter { !boxOwn.contains($0.key) }
-            .sorted { $0.key.uuid.uuidString < $1.key.uuid.uuidString }
+            .sorted { $0.key.uuid.isOrdered(before: $1.key.uuid) }
             .map { id, c in
                 ConstraintRow(id: id, symbol: ConstraintGlyphs.symbol(for: c, in: sketch)?.rawValue ?? Self.dimensionSymbol(c),
                               title: Self.title(of: c), suppressed: sketch.suppressed.contains(id))

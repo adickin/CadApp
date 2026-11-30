@@ -43,6 +43,25 @@ targets:
         # Projects/ and Exports/ (see ProjectStore).
         INFOPLIST_FILE: App/CadApp/Info.plist # UIFileSharingEnabled
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+  # The app tests (AppTests/): the real app in-process -- AppModel, the
+  # real views and the Metal pick buffer -- with no XCUITest. Fast; most
+  # behaviour is tested here. See AppTests/Support/AppHarness.swift.
+  CadAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: AppTests
+    dependencies:
+      - target: CadApp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.adamdickin.cadapp.apptests
+        SWIFT_VERSION: "6.0"
+        DEVELOPMENT_TEAM: S2S63V4EZ9
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CadApp.app/CadApp"
+        BUNDLE_LOADER: "$(TEST_HOST)"
   CadAppUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -57,3 +76,17 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.adamdickin.cadapp.uitests
         SWIFT_VERSION: "6.0"
         DEVELOPMENT_TEAM: S2S63V4EZ9
+schemes:
+  CadApp:
+    build:
+      targets:
+        CadApp: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - CadAppTests
+        - CadAppUITests
+    archive:
+      config: Release

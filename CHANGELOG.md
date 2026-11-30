@@ -5,6 +5,85 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Tests that run in seconds; selection identity; sketch speed
+
+### Tests
+- Adam: the UI tests "take a really long time, they seem very fragile, and
+  you're constantly fixing them." A third tier, **app tests** (`AppTests/`,
+  target `CadAppTests`): the real `ContentView` around a fresh `AppModel`,
+  in-process, drawing with the real renderer -- taps read the real pick
+  buffer and go through the same `MetalView.Coordinator` code a finger's do
+  (edge reach, double-tap spread, the raw-stream-or-recognizer routing), with
+  places on the model found by projecting world points through the real
+  camera. No XCUITest, no `sleep`s, no hunting for buttons: 83 tests in about
+  80 seconds, where the 85 UI tests took 32-38 minutes. See `TESTING.md`.
+- The UI suite is down to 19 tests of what only the real screen can show
+  (layout, real gestures and recognizers, labels and arrows over the canvas,
+  the numpad, the text field, search, hotkeys, the project list, units).
+  The other 66 became app tests; none was dropped without its check moving.
+- `scripts/test.sh` runs a tier (`kernel`, `app`, `ui`) or an area
+  (`selection`, `sketch`, `tools`).
+- The full UI run on `dee741c` (its first since the sweep): 3 of 85 failed.
+  One was a real bug (below); one assumed which of two things the solver
+  would move (it isn't deterministic -- HANDOFF 6.4.4), now measured
+  instead; one tapped a face a third time after a double-tap, which since
+  taps toggle took it back out.
+
+### Fixed
+- Mirror (or a circular Pattern) then a tap on a flat face crashed:
+  `referenceNode(of:)` called itself (from the sweep's own fix).
+- After Line Up or Centre with a text, a tap on the letters selected "1
+  point" -- the text's middle point, made by Line Up, sits in the middle of
+  the letters. On the letters, the text wins now.
+- **Fillet's preview no longer traps the edge** (HANDOFF 6.1.1): with the
+  preview drawn, the first edge picked is rounded away, and tapping the
+  highlighted edge named a new one -- "2 edges", both the same, no way to
+  deselect. While Fillet is open its edges are named on the step's input.
+- **A curved edge is one edge at any zoom** (6.1.2): edges are named by
+  their exact middle on the curve (`k_edge_midpoint`, by arc length), not the
+  mesh's -- a big hole's edge, selected then zoomed, was added twice.
+- **Curved faces and edges are re-found after an edit or undo** (6.1.4), as
+  flat faces were: they kept stale points, and a re-tap duplicated them.
+- **Box select tests every point** (6.1.3): a big face partly outside the
+  box (24 of its vertices sampled) or an arc whose last point poked out
+  counted as inside.
+- A Mirror plane picked on the preview's reflected half no longer follows a
+  face of the input it isn't (6.1.5); it stays where it was tapped.
+- A fillet or chamfer whose edge isn't where it was says so (6.1.6): it
+  still rounds the nearest edge (right when an edit only moved it -- a
+  taller box), with a warning on the step.
+
+### Faster (HANDOFF 6.2)
+- A stroke redraws only itself: the sketch is drawn in three layers --
+  committed lines, letters, and the stroke being drawn -- and a sample
+  rebuilds only the last (about 0.75 ms a sample at 54 entities, and ~0.9 MB
+  of text re-uploaded, before). Published values change only when they
+  change.
+- The canvas draws when something changes, not 60 times a second.
+- Ids sort by their bytes (the same order as before), not by making strings.
+- Auto-centre's candidates are found once per sketch change, not per sample.
+- The region arrow sizes itself from the outline's convex hull, not every
+  point of a text.
+- A reopened sketch rebuilds only the solids whose own profile changed; text
+  faces are cached; bounding boxes are off the main thread.
+- A slow pinch lays the sketch out again once it adds up (each step was
+  compared with the last, never 10% at once).
+- **The kernel indexes a shape's topology once** (HANDOFF 6.4.1): every
+  query re-ran `TopExp::MapShapes` and the ancestor maps. Nearest-edge skips
+  edges whose bounding box can't beat the best so far and measures the rest
+  with a point-curve extremum (was one `BRepExtrema_DistShapeShape` per edge:
+  2.4 ms on a 376-face body); convexity comes from the two faces' local
+  geometry (`ChFi3d::DefineConnectType`; a solid-classifier probe per edge
+  took 578 ms), the probe kept for edges that can't decide it; tangent
+  chains look edges up by index instead of scanning them all.
+- An angle chamfer measures from the same face every rebuild (the lowest
+  index of the edge's faces; the ancestor list's first isn't canonical).
+
+### Sketch
+- **Dragging a point solves as it goes** (6.3): a rectangle's corner keeps
+  its sides square and joined mid-drag, instead of coming apart until the
+  finger lifts (planegcs's lower-priority drag constraints).
+
 ## [Unreleased] — Sweep: faces, a crash, compact panels, picking, bridge
 
 ### Fixed

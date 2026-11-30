@@ -206,7 +206,7 @@ public enum ConstraintGlyphs {
         let own = sketch.textBoxConstraints
         let ordered = sketch.constraints
             .filter { !own.contains($0.key) }
-            .sorted { $0.key.uuid.uuidString < $1.key.uuid.uuidString }
+            .sorted { $0.key.uuid.isOrdered(before: $1.key.uuid) }
             .map { (id: Optional($0.key), constraint: $0.value) }
         return glyphs(for: ordered, in: sketch, solved: solved, offset: offset, screen: screen)
     }

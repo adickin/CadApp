@@ -97,7 +97,7 @@ extension Document {
     public var historySteps: [NodeID] {
         let ordered = stepOrder.filter { nodes[$0] != nil }
         let listed = Set(ordered)
-        let missing = nodes.keys.filter { !listed.contains($0) }.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+        let missing = nodes.keys.filter { !listed.contains($0) }.sorted { $0.uuid.isOrdered(before: $1.uuid) }
         return ordered + missing
     }
 
@@ -111,7 +111,7 @@ extension Document {
     public var orderedSketchIDs: [SketchID] {
         let ordered = sketchOrder.filter { sketches[$0] != nil }
         let listed = Set(ordered)
-        let missing = sketches.keys.filter { !listed.contains($0) }.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+        let missing = sketches.keys.filter { !listed.contains($0) }.sorted { $0.uuid.isOrdered(before: $1.uuid) }
         return ordered + missing
     }
 
@@ -244,7 +244,7 @@ extension Document {
             let freed = doomed.compactMap { id -> NodeID? in
                 guard case .boolean(_, _, let tool)? = nodes[id]?.operation, !doomed.contains(tool) else { return nil }
                 return tool
-            }.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+            }.sorted { $0.uuid.isOrdered(before: $1.uuid) }
             roots.removeAll { doomed.contains($0) }
             roots.insert(contentsOf: freed.filter { !roots.contains($0) }, at: min(rootIndex, roots.count))
             for id in doomed { nodes[id] = nil }
@@ -336,7 +336,7 @@ extension Document {
         let tip = roots.first.flatMap { nodes[$0] != nil && !referenced.contains($0) ? $0 : nil }
         let staged = nodes.keys
             .filter { !referenced.contains($0) && $0 != tip }
-            .sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+            .sorted { $0.uuid.isOrdered(before: $1.uuid) }
         roots = (tip.map { [$0] } ?? []) + staged
 
         var order: [NodeID] = []
@@ -347,10 +347,10 @@ extension Document {
             order.append(id)
         }
         for root in roots { visit(root) }
-        for id in nodes.keys.sorted(by: { $0.uuid.uuidString < $1.uuid.uuidString }) { visit(id) }
+        for id in nodes.keys.sorted(by: { $0.uuid.isOrdered(before: $1.uuid) }) { visit(id) }
         stepOrder = order
 
-        sketchOrder = sketches.keys.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+        sketchOrder = sketches.keys.sorted { $0.uuid.isOrdered(before: $1.uuid) }
         bodyInfo = [:]
         for (i, root) in roots.enumerated() {
             bodyInfo[chain(endingAt: root).first ?? root] = BodyInfo(name: "Body \(i + 1)")

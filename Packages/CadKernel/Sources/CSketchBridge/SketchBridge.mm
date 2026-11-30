@@ -417,6 +417,17 @@ KSketchResult k_sketch_add_constraint_fixed(KSketchSystem* sys, KPointRef pRef, 
     return okResult();
 }
 
+KSketchResult k_sketch_add_drag_target(KSketchSystem* sys, KPointRef pRef, double x, double y) {
+    GCS::Point p;
+    if (!resolvePoint(sys, pRef, p)) {
+        return errorResult("k_sketch_add_drag_target: invalid point reference");
+    }
+    // Negative tags go to the auxiliary subsystem (GCS.cpp, initSolution).
+    sys->sys.addConstraintCoordinateX(p, newConstant(sys, x), -1);
+    sys->sys.addConstraintCoordinateY(p, newConstant(sys, y), -1);
+    return okResult();
+}
+
 KSketchResult k_sketch_add_constraint_point_on(KSketchSystem* sys, KPointRef pRef, KOnEntityKind kind, uint32_t index) {
     GCS::Point p;
     if (!resolvePoint(sys, pRef, p)) {

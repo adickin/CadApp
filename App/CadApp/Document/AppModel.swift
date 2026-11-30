@@ -162,7 +162,7 @@ struct DimensionPlacement: Equatable {
 /// through `MetalView`/`Renderer` unchanged, projected to screen space every
 /// frame in `Renderer.draw(in:)` alongside the existing `onDistanceChanged`
 /// hook.
-struct SketchDimensionLabel {
+struct SketchDimensionLabel: Equatable {
     let id: SketchEntityID
     let text: String
     let worldPosition: SIMD3<Float>
@@ -176,7 +176,7 @@ struct SketchDimensionLabel {
 
 /// A constraint's glyph beside the geometry (ROADMAP.md Phase U4), world
 /// space. `faint` while it's only inferred, mid-stroke; then `constraint` is nil.
-struct SketchGlyph: Identifiable {
+struct SketchGlyph: Identifiable, Equatable {
     let id: String
     let constraint: SketchConstraintID?
     let symbol: String
@@ -205,7 +205,10 @@ final class AppModel: ObservableObject {
     /// The working document. Every structural edit mutates this and then
     /// calls `reevaluate()`, which commits it as one undo step; a drag
     /// mutates it repeatedly inside one coalescing run.
-    @Published var doc: Document
+    @Published var doc: Document { didSet { docRevision &+= 1 } }
+    /// Bumped on every change to `doc` (what per-document caches key on).
+    private(set) var docRevision = 0
+    private var regionBuiltCache: (key: RegionBuiltKey, built: Bool)?
 
     /// Every live body, in display order.
     var bodies: [BodySummary] { doc.bodies }
@@ -502,6 +505,12 @@ final class AppModel: ObservableObject {
     }
     @Published var sketchErrorMessage: String?
     @Published var sketchPolylines: [[SIMD3<Float>]] = []
+    /// The open sketch's letters (U13), apart from its lines: a stroke or a
+    /// point drag that doesn't move them doesn't re-send them (HANDOFF 6.2.4).
+    @Published var sketchTextPolylines: [[SIMD3<Float>]] = []
+    /// The stroke being drawn (its shape, the auto-centre cross) -- the only
+    /// sketch geometry that changes on each sample (HANDOFF 6.2.1).
+    @Published var sketchPreviewPolylines: [[SIMD3<Float>]] = []
     @Published var sketchDimensionLabels: [SketchDimensionLabel] = []
     /// ROADMAP.md Phase 5d: real dimension lines -- outward arrowheads
     /// inline with each entity itself, alongside the plain strokes in
@@ -615,8 +624,26 @@ final class AppModel: ObservableObject {
     private let evaluator = Evaluator()
     private(set) var history: DocumentHistory
 
-    var activeSketch: Sketch? { didSet { recordSketchCheckpointIfIdle() } }
-    private(set) var solvedSketch: SolvedSketch?
+    var activeSketch: Sketch? { didSet { sketchRevision &+= 1; recordSketchCheckpointIfIdle() } }
+    private(set) var solvedSketch: SolvedSketch? { didSet { sketchRevision &+= 1 } }
+    /// Bumped whenever the open sketch or its solve changes: the committed
+    /// sketch layout is rebuilt only then (or when the view's scale moves it).
+    private var sketchRevision = 0
+    /// What the committed sketch layout was last built from.
+    private struct CommittedSketchLayout: Equatable {
+        let revision: Int
+        let unitsPerPoint: Double
+        let viewMetric: SketchScreenMetric
+        let datum: Datum
+    }
+    private var committedLayout: CommittedSketchLayout?
+    /// The last solve of a point drag in progress (HANDOFF 6.3).
+    private var dragLiveSolve: SolvedSketch?
+    private var centreSnapCache: (revision: Int, candidates: [AppModel.CentreSnapCandidate])?
+    /// More of the stroke's preview, drawn apart from its shape (the auto-centre cross).
+    private var sketchPreviewExtra: [[Point2]] = []
+    /// The committed glyphs (the preview's faint ones go after them).
+    private var committedGlyphs: [SketchGlyph] = []
     /// The open sketch's own undo history (U13): Undo mid-sketch steps back
     /// through what was drawn, never past the sketch as it opened. Every
     /// change outside a touch gesture is a step; a gesture (a stroke, a drag)
@@ -645,8 +672,12 @@ final class AppModel: ObservableObject {
     /// also reports it from the camera gestures while sketching.
     var sketchPlaneUnitsPerPoint: Double = 0.3 {
         didSet {
-            guard activeSketch != nil, oldValue > 0,
-                  abs(sketchPlaneUnitsPerPoint - oldValue) / oldValue > 0.1 else { return }
+            // Against the scale the layout was built at, not the last value
+            // reported (HANDOFF 6.2.10): a slow pinch moves it a little at a
+            // time, never 10% at once, and the labels kept their old size.
+            let laidOut = committedLayout?.unitsPerPoint ?? oldValue
+            guard activeSketch != nil, laidOut > 0,
+                  abs(sketchPlaneUnitsPerPoint - laidOut) / laidOut > 0.1 else { return }
             updateSketchRenderGeometry()
         }
     }
@@ -672,7 +703,8 @@ final class AppModel: ObservableObject {
     var sketchViewMetric: SketchScreenMetric? {
         didSet {
             guard activeSketch != nil, let new = sketchViewMetric else { return }
-            guard let old = oldValue else { return updateSketchRenderGeometry() }
+            // Against the metric the layout was built with (HANDOFF 6.2.10).
+            guard let old = committedLayout?.viewMetric ?? oldValue else { return updateSketchRenderGeometry() }
             // How far a screen point's worth of plane moved, relative to it.
             func drift(_ a: Point2, _ b: Point2) -> Double {
                 hypot(a.x - b.x, a.y - b.y) / max(hypot(b.x, b.y), 1e-12)
@@ -896,8 +928,8 @@ final class AppModel: ObservableObject {
     @Published var projectError: String?
     private static let currentProjectKey = "currentProject"
 
-    init() {
-        let store = ProjectStore.standard()
+    /// `store`: where projects live -- the app tests pass an empty one of their own.
+    init(store: ProjectStore = .standard()) {
         store.prepare()
         // The project open last time, else the newest, else a new one.
         let remembered = UserDefaults.standard.string(forKey: Self.currentProjectKey)
@@ -1116,6 +1148,8 @@ final class AppModel: ObservableObject {
     /// queue drained, seconds after the finger stopped.
     private var evaluationRunning = false
     private var pendingEvaluation: (doc: Document, displaying: [NodeID])?
+    /// Nothing evaluating or meshing (the app tests wait for this).
+    var isIdle: Bool { !evaluationRunning && pendingEvaluation == nil && !isRetessellating }
 
     func evaluateAndAutosave() {
         // An uncommitted Box/Cylinder preview isn't part of the document yet.
@@ -1160,6 +1194,14 @@ final class AppModel: ObservableObject {
         let generation = displayGeneration
         Task {
             let result = await evaluator.evaluate(doc)
+            // Bounding boxes off the main thread too (HANDOFF 6.2.9: ~450 µs
+            // for a text body, on every keystroke).
+            let shapes = result.shapes.compactMapValues { try? $0.get() }
+            let bounds = await Task.detached(priority: .userInitiated) {
+                Dictionary(uniqueKeysWithValues: displayNodeIDs.compactMap { id in
+                    (try? shapes[id]?.boundingBox()).flatMap { $0 }.map { (id, SceneBounds(min: $0.min, max: $0.max)) }
+                })
+            }.value
             self.evaluationRunning = false
             if let next = self.pendingEvaluation {
                 self.pendingEvaluation = nil
@@ -1179,10 +1221,8 @@ final class AppModel: ObservableObject {
             // picked face index to ask it for a plane, and re-opening a
             // face-seated sketch needs the shape its plane refers to. Both,
             // and export, read this.
-            self.evaluatedShapes = result.shapes.compactMapValues { try? $0.get() }
-            self.evaluatedBounds = Dictionary(uniqueKeysWithValues: displayNodeIDs.compactMap { id in
-                (try? self.evaluatedShapes[id]?.boundingBox()).flatMap { $0 }.map { (id, SceneBounds(min: $0.min, max: $0.max)) }
-            })
+            self.evaluatedShapes = shapes
+            self.evaluatedBounds = bounds
             self.refreshModelSelection()
             self.frameFirstModelIfNeeded()
 
@@ -1643,6 +1683,11 @@ final class AppModel: ObservableObject {
             interaction.send(.closeSketch)
         }
         sketchPolylines = []
+        sketchTextPolylines = []
+        sketchPreviewPolylines = []
+        sketchPreviewExtra = []
+        committedLayout = nil
+        committedGlyphs = []
         sketchDimensionLabels = []
         sketchDimensionLines = []
         sketchGlyphs = []
@@ -1884,7 +1929,20 @@ final class AppModel: ObservableObject {
     /// button changes that rather than making another.
     var selectedRegionIsBuilt: Bool {
         guard let sketchID = editingSketchID, let region = selectedRegion else { return false }
-        return existingSolid(for: .extrude(sketch: sketchID, region: region, distance: 1, direction: .positive)) != nil
+        // Asked twice per tool-panel update, and each answer scanned the
+        // history and built the sketch's regions (HANDOFF 6.2.8).
+        let key = RegionBuiltKey(sketch: sketchID, region: region, sketchRevision: sketchRevision, docRevision: docRevision)
+        if let cached = regionBuiltCache, cached.key == key { return cached.built }
+        let built = existingSolid(for: .extrude(sketch: sketchID, region: region, distance: 1, direction: .positive)) != nil
+        regionBuiltCache = (key, built)
+        return built
+    }
+
+    private struct RegionBuiltKey: Equatable {
+        let sketch: SketchID
+        let region: SketchRegionRef
+        let sketchRevision: Int
+        let docRevision: Int
     }
 
     /// Leaves sketch mode once every closed region of the sketch has been
@@ -1954,7 +2012,7 @@ final class AppModel: ObservableObject {
     private var resolvedMeasurements: [(id: MeasurementID, measurement: ModelMeasurement, resolved: ResolvedMeasurement)] {
         let doc = doc
         return measurements.values
-            .sorted { $0.id.uuid.uuidString < $1.id.uuid.uuidString }
+            .sorted { $0.id.uuid.isOrdered(before: $1.id.uuid) }
             .compactMap { m in
                 guard doc.nodes[m.a.node] != nil, doc.nodes[m.b.node] != nil,
                       let r = MeasurementResolver.resolve(m, in: doc) else { return nil }
@@ -2166,12 +2224,19 @@ final class AppModel: ObservableObject {
 
     private var regionHandle: DragHandleGeometry? {
         guard canExtrudeSelectedRegion, resolvedSelectedRegions.count == 1, let datum = sketchDatum else { return nil }
-        let outline = resolvedSelectedRegions[0].loops.flatMap { $0 }.map { p -> SIMD3<Float> in
+        let points = resolvedSelectedRegions[0].loops.flatMap { $0 }
+        guard !points.isEmpty else { return nil }
+        func world(_ p: Point2) -> SIMD3<Float> {
             let w = datum.worldPoint(from: p)
             return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
         }
-        guard !outline.isEmpty else { return nil }
-        let centre = outline.reduce(SIMD3<Float>.zero, +) / Float(outline.count)
+        let sum = points.reduce(Point2.zero) { Point2(x: $0.x + $1.x, y: $0.y + $1.y) }
+        let centre = world(Point2(x: sum.x / Double(points.count), y: sum.y / Double(points.count)))
+        // Only its convex hull (HANDOFF 6.2.7): the outline is only there to
+        // size the arrow's clearance -- the farthest point on screen -- and
+        // that's always a hull corner. A text's ~5k points were converted
+        // here on every update, then all projected on every frame.
+        let outline = SketchGeometry.convexHull(points).map(world)
         let n = datum.normal
         let live: Double
         if let tool = regionDragTool, case .extrude(_, _, let d, let dir)? = doc.nodes[tool]?.operation {
@@ -2551,6 +2616,7 @@ final class AppModel: ObservableObject {
         switch grabbedTarget {
         case .point(let pointID):
             draggedPointID = pointID
+            dragLiveSolve = nil
             dragStartPosition = activeSketchPointPositions[pointID]
             dragTouchStart = point
             didUnsnapCurrentDrag = false
@@ -2671,9 +2737,10 @@ final class AppModel: ObservableObject {
             if moved || didUnsnapCurrentDrag {
                 commitPointDrag(draggedPointID: draggedPointID, finalPosition: point)
             } else if let start = dragTouchStart, tappablePoint(near: start)?.0 != draggedPointID,
-                      case .entity? = sketchTapTarget(at: start) {
+                      let target = sketchTapTarget(at: start), target.isEntityOrText {
                 // Grabbed from a little way along a side: a tap there is a
-                // tap on the side, not its corner.
+                // tap on the side, not its corner -- and one on a text's
+                // letters, grabbing its middle point, is a tap on the text.
                 sketchTapped(start)
                 updateSketchRenderGeometry()
             } else {
@@ -2857,7 +2924,46 @@ final class AppModel: ObservableObject {
     /// with just the dragged point's position overridden, and feeds that
     /// straight through the existing `committedPolylines`.
     private func updateDragPreviewGeometry(draggedPointID: SketchPointID, previewPosition: Point2) {
+        // HANDOFF 6.3: solved as it's dragged -- the point pulled toward the
+        // finger as far as the sketch allows, everything joined to it
+        // following. Only the dragged point used to move until release, so a
+        // rectangle's corner came away from its sides mid-drag. From the last
+        // solve each time; ~0.05-0.6 ms at 0-100 entities on a Mac.
+        if var sketch = activeSketch, let solvedSketch {
+            for (id, p) in solvedSketch.points { sketch.points[id] = p }
+            if let live = try? SketchSolver.solve(sketch, dragging: [draggedPointID: previewPosition]) {
+                dragLiveSolve = live
+                updatePreviewGeometry(solved: live)
+                return
+            }
+        }
+        dragLiveSolve = nil
         updatePreviewGeometry(overrides: [draggedPointID: previewPosition])
+    }
+
+    /// The open sketch drawn as `solved` has it, mid-drag: lines, letters
+    /// (only those whose frame moved are re-made) and dimensions.
+    private func updatePreviewGeometry(solved live: SolvedSketch) {
+        guard let sketch = activeSketch, let datum = sketchDatum else { return }
+        func world(_ local: Point2) -> SIMD3<Float> {
+            let w = datum.worldPoint(from: local)
+            return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
+        }
+        let lines = Self.committedPolylines(sketch: sketch, solved: live, markSize: 5 * sketchPlaneUnitsPerPoint)
+        assignIfChanged(\.sketchPolylines, lines.map { $0.map(world) })
+        let moved = sketch.texts.contains { _, text in
+            TextOutline.frame(for: text, in: sketch, solved: live) != solvedSketch.flatMap { TextOutline.frame(for: text, in: sketch, solved: $0) }
+        }
+        if moved {
+            assignIfChanged(\.sketchTextPolylines, sketch.texts.keys.flatMap { id in
+                textContours(id, solved: live).map { ($0 + [$0[0]]).map(world) }
+            })
+        }
+        let (labels, dimensionLines) = dimensionAnnotations(
+            sketch: sketch, solved: live, datum: datum,
+            suppressing: Self.suppressedParallelDuplicateLines(sketch: sketch, solved: live))
+        assignIfChanged(\.sketchDimensionLabels, labels)
+        assignIfChanged(\.sketchDimensionLines, dimensionLines)
     }
 
     /// Cheap preview of the sketch with some points temporarily elsewhere --
@@ -2865,24 +2971,31 @@ final class AppModel: ObservableObject {
     private func updatePreviewGeometry(overrides: [SketchPointID: Point2]) {
         guard let sketch = activeSketch, let datum = sketchDatum, var previewSolved = solvedSketch else { return }
         for (id, position) in overrides { previewSolved.points[id] = position }
-        var localPolylines = Self.committedPolylines(sketch: sketch, solved: previewSolved, markSize: 5 * sketchPlaneUnitsPerPoint)
+        func world(_ local: Point2) -> SIMD3<Float> {
+            let w = datum.worldPoint(from: local)
+            return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
+        }
+        let lines = Self.committedPolylines(sketch: sketch, solved: previewSolved, markSize: 5 * sketchPlaneUnitsPerPoint)
+        assignIfChanged(\.sketchPolylines, lines.map { $0.map(world) })
         // The letters too (they vanished while a point or the selection was
-        // dragged) -- carried along when it's their point that's moving.
+        // dragged) -- carried along when it's their point that's moving, and
+        // left as they are (not re-sent) when it isn't.
+        let movingText = sketch.texts.contains { _, text in
+            if case .atPoint(let p, _) = text.placement { return overrides[p] != nil }
+            return false
+        }
+        guard movingText else { return }
+        var letters: [[SIMD3<Float>]] = []
         for (id, text) in sketch.texts {
             var shift = Point2.zero
             if case .atPoint(let p, _) = text.placement, let to = overrides[p], let from = solvedSketch?.points[p] {
                 shift = Point2(x: to.x - from.x, y: to.y - from.y)
             }
-            localPolylines += textContours(id).map { contour in
-                (contour + [contour[0]]).map { Point2(x: $0.x + shift.x, y: $0.y + shift.y) }
+            letters += textContours(id).map { contour in
+                (contour + [contour[0]]).map { world(Point2(x: $0.x + shift.x, y: $0.y + shift.y)) }
             }
         }
-        sketchPolylines = localPolylines.map { polyline in
-            polyline.map { local in
-                let world = datum.worldPoint(from: local)
-                return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
-            }
-        }
+        assignIfChanged(\.sketchTextPolylines, letters)
     }
 
     /// Commits a point drag on release: writes the final position, snaps
@@ -2894,12 +3007,26 @@ final class AppModel: ObservableObject {
     /// whatever's still geometrically valid.
     private func commitPointDrag(draggedPointID: SketchPointID, finalPosition: Point2) {
         guard var sketch = activeSketch else { return }
-        sketch.points[draggedPointID] = finalPosition
+        // Where the live solve had everything (HANDOFF 6.3): the release
+        // doesn't jump from the preview.
+        if let live = dragLiveSolve {
+            for (id, p) in live.points { sketch.points[id] = p }
+            dragLiveSolve = nil
+        }
+        sketch.points[draggedPointID] = live(finalPosition, for: draggedPointID, in: sketch)
         if let targetID = nearestOtherSolvedPoint(to: finalPosition, excluding: draggedPointID, within: snapRadius) {
             sketch.addConstraint(.coincident(.point(draggedPointID), .point(targetID)))
         }
         activeSketch = sketch
         resolveActiveSketch()
+    }
+
+    /// Where a dragged point lands: the finger's position, or -- when the
+    /// sketch holds it back (on a line, a fixed distance) -- as near as the
+    /// last live solve got it.
+    private func live(_ finger: Point2, for point: SketchPointID, in sketch: Sketch) -> Point2 {
+        guard let solved = try? SketchSolver.solve(sketch, dragging: [point: finger]) else { return finger }
+        return solved.points[point] ?? finger
     }
 
     /// `point`, pulled onto the nearest existing sketch point if one is within
@@ -3061,7 +3188,7 @@ final class AppModel: ObservableObject {
                   !lineEnds.contains([a, b]) else { return nil }
             return PointDimension(id: id, a: a, b: b, value: value)
         }
-        .sorted { $0.id.uuid.uuidString < $1.id.uuid.uuidString }
+        .sorted { $0.id.uuid.isOrdered(before: $1.id.uuid) }
     }
 
     /// What the dimension field edits, read straight off the selection --
@@ -3560,7 +3687,10 @@ final class AppModel: ObservableObject {
         case .circle:
             preview = Self.circlePolyline(center: strokeStart, radius: strokeStart.distance(to: current))
         }
-        updateSketchRenderGeometry(previewPolyline: preview + centreOutline,
+        // The cross is its own polyline (it was appended to the rectangle's,
+        // joined to its last corner by a stray line).
+        if !centreOutline.isEmpty { sketchPreviewExtra = [centreOutline] } else { sketchPreviewExtra = [] }
+        updateSketchRenderGeometry(previewPolyline: preview,
                                    previewGlyphs: inferredGlyphs(start: strokeStart, end: current) + centreGlyph)
     }
 
@@ -3585,16 +3715,28 @@ final class AppModel: ObservableObject {
               abs(end.x - start.x) > snapRadius, abs(end.y - start.y) > snapRadius else { return nil }
         let middle = Point2(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
         var best: (middle: Point2, point: SketchPointID?, shape: Set<SketchEntityID>, distance: Double)?
-        func consider(_ m: Point2, point: SketchPointID?, shape: Set<SketchEntityID> = []) {
-            let d = m.distance(to: middle)
-            if d <= snapRadius, best == nil || d < best!.distance { best = (m, point, shape, d) }
+        for candidate in centreSnapCandidates(sketch: sketch, solved: solved) {
+            let d = candidate.middle.distance(to: middle)
+            if d <= snapRadius, best == nil || d < best!.distance { best = (candidate.middle, candidate.point, candidate.shape, d) }
         }
+        guard let best else { return nil }
+        return RectangleCentreSnap(end: Point2(x: 2 * best.middle.x - start.x, y: 2 * best.middle.y - start.y),
+                                   middle: best.middle, point: best.point, shape: best.shape)
+    }
+
+    /// What a rectangle can centre on: circle and arc centres, placed
+    /// points, straight-sided shapes' middles. None of it depends on the
+    /// stroke, so it's found once per sketch revision, not on every sample
+    /// (HANDOFF 6.2.3: 31/183/350 µs a sample at 18/54/100 entities).
+    private func centreSnapCandidates(sketch: Sketch, solved: SolvedSketch) -> [CentreSnapCandidate] {
+        if let cached = centreSnapCache, cached.revision == sketchRevision { return cached.candidates }
+        var candidates: [CentreSnapCandidate] = []
         var centres = Set(sketch.standalonePoints)
         for entity in sketch.entities.values {
             if case .circle(let c, _) = entity { centres.insert(c) }
             if case .arc(let c, _, _, _) = entity { centres.insert(c) }
         }
-        for id in centres { if let p = solved.points[id] { consider(p, point: id) } }
+        for id in centres { if let p = solved.points[id] { candidates.append(CentreSnapCandidate(middle: p, point: id, shape: [])) } }
         // Other shapes' middles: what Centre would centre on.
         for region in (try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)) ?? [] {
             let outline = SketchProfileBuilder.flattened(region)
@@ -3604,11 +3746,16 @@ final class AppModel: ObservableObject {
             // Only shapes whose middle Centre can hold: all straight sides.
             guard !edges.isEmpty, edges.allSatisfy({ if case .line? = sketch.entities[$0] { return true } else { return false } })
             else { continue }
-            consider(Point2(x: (minX + maxX) / 2, y: (minY + maxY) / 2), point: nil, shape: edges)
+            candidates.append(CentreSnapCandidate(middle: Point2(x: (minX + maxX) / 2, y: (minY + maxY) / 2), point: nil, shape: edges))
         }
-        guard let best else { return nil }
-        return RectangleCentreSnap(end: Point2(x: 2 * best.middle.x - start.x, y: 2 * best.middle.y - start.y),
-                                   middle: best.middle, point: best.point, shape: best.shape)
+        centreSnapCache = (sketchRevision, candidates)
+        return candidates
+    }
+
+    struct CentreSnapCandidate {
+        let middle: Point2
+        let point: SketchPointID?
+        let shape: Set<SketchEntityID>
     }
 
     /// A small "+" at `p`, `size` across.
@@ -3641,61 +3788,84 @@ final class AppModel: ObservableObject {
                                        in: sketch, solved: solved, offset: 14, screen: viewMetric)
     }
 
+    /// Lays the open sketch out for drawing, in two layers (HANDOFF 6.2.1):
+    /// what's committed -- lines, letters, labels, glyphs -- rebuilt only when
+    /// the sketch, its solve or the view's scale changed, and the stroke in
+    /// progress (`previewPolyline`, `previewGlyphs`), the only part that
+    /// changes on each sample. A layout used to cost ~0.75 ms at 54 entities
+    /// on a Mac, every sample, mostly for geometry that hadn't moved.
     func updateSketchRenderGeometry(previewPolyline: [Point2]? = nil, previewGlyphs: [ConstraintGlyphs.Glyph] = []) {
         guard let sketch = activeSketch, let datum = sketchDatum else {
-            sketchGlyphs = []
-            sketchPolylines = []
-            sketchDimensionLabels = []
-            sketchDimensionLines = []
-            sketchSelectionOutlines = []
+            committedLayout = nil
+            committedGlyphs = []
+            assignIfChanged(\.sketchGlyphs, [])
+            assignIfChanged(\.sketchPolylines, [])
+            assignIfChanged(\.sketchTextPolylines, [])
+            assignIfChanged(\.sketchPreviewPolylines, [])
+            assignIfChanged(\.sketchDimensionLabels, [])
+            assignIfChanged(\.sketchDimensionLines, [])
+            assignIfChanged(\.sketchSelectionOutlines, [])
             resolvedSelectedRegions = []
-            regionCount = 0
+            assignIfChanged(\.regionCount, 0)
             return
         }
-        var localPolylines: [[Point2]] = []
-        if let solvedSketch {
-            localPolylines += Self.committedPolylines(sketch: sketch, solved: solvedSketch, markSize: 5 * sketchPlaneUnitsPerPoint)
-        }
-        // Text (U13): every letter's outline, closed.
-        for id in sketch.texts.keys {
-            localPolylines += textContours(id).map { $0 + [$0[0]] }
-        }
-        if let previewPolyline {
-            localPolylines.append(previewPolyline)
-        } else if let pendingArc {
-            // An arc's first stroke, waiting for its third point (U9).
-            localPolylines.append([pendingArc.first, pendingArc.second])
-        }
-        sketchPolylines = localPolylines.map { polyline in
-            polyline.map { local in
-                let world = datum.worldPoint(from: local)
-                return SIMD3<Float>(Float(world.x), Float(world.y), Float(world.z))
-            }
-        }
-
         func world(_ p: Point2) -> SIMD3<Float> {
             let w = datum.worldPoint(from: p)
             return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
         }
-        var glyphs: [SketchGlyph] = []
-        if let solvedSketch {
-            let suppressed = Self.suppressedParallelDuplicateLines(sketch: sketch, solved: solvedSketch)
-            (sketchDimensionLabels, sketchDimensionLines) = dimensionAnnotations(
-                sketch: sketch, solved: solvedSketch, datum: datum, suppressing: suppressed)
-            for (i, g) in ConstraintGlyphs.glyphs(in: sketch, solved: solvedSketch, offset: 14, screen: viewMetric).enumerated() {
-                glyphs.append(SketchGlyph(id: "c\(i)-\(g.constraint?.uuid.uuidString ?? "")", constraint: g.constraint,
-                                          symbol: g.symbol.rawValue, worldPosition: world(g.location), faint: false))
+        let key = CommittedSketchLayout(revision: sketchRevision, unitsPerPoint: sketchPlaneUnitsPerPoint,
+                                        viewMetric: viewMetric, datum: datum)
+        // A stroke's sample with nothing else changed lays out only the stroke.
+        let previewOnly = (previewPolyline != nil || !previewGlyphs.isEmpty) && key == committedLayout
+        if !previewOnly {
+            committedLayout = key
+            var lines: [[Point2]] = []
+            if let solvedSketch {
+                lines = Self.committedPolylines(sketch: sketch, solved: solvedSketch, markSize: 5 * sketchPlaneUnitsPerPoint)
             }
-        } else {
-            sketchDimensionLabels = []
-            sketchDimensionLines = []
+            assignIfChanged(\.sketchPolylines, lines.map { $0.map(world) })
+            // Text (U13): every letter's outline, closed.
+            assignIfChanged(\.sketchTextPolylines, sketch.texts.keys.flatMap { id in
+                textContours(id).map { ($0 + [$0[0]]).map(world) }
+            })
+            var glyphs: [SketchGlyph] = []
+            if let solvedSketch {
+                let suppressed = Self.suppressedParallelDuplicateLines(sketch: sketch, solved: solvedSketch)
+                let (labels, dimensionLines) = dimensionAnnotations(sketch: sketch, solved: solvedSketch, datum: datum,
+                                                                    suppressing: suppressed)
+                assignIfChanged(\.sketchDimensionLabels, labels)
+                assignIfChanged(\.sketchDimensionLines, dimensionLines)
+                for (i, g) in ConstraintGlyphs.glyphs(in: sketch, solved: solvedSketch, offset: 14, screen: viewMetric).enumerated() {
+                    glyphs.append(SketchGlyph(id: "c\(i)-\(g.constraint?.uuid.uuidString ?? "")", constraint: g.constraint,
+                                              symbol: g.symbol.rawValue, worldPosition: world(g.location), faint: false))
+                }
+            } else {
+                assignIfChanged(\.sketchDimensionLabels, [])
+                assignIfChanged(\.sketchDimensionLines, [])
+            }
+            committedGlyphs = glyphs
         }
-        for (i, g) in previewGlyphs.enumerated() {
-            glyphs.append(SketchGlyph(id: "p\(i)", constraint: nil, symbol: g.symbol.rawValue,
-                                      worldPosition: world(g.location), faint: true))
+
+        var preview: [[Point2]] = []
+        if let previewPolyline {
+            preview.append(previewPolyline)
+            preview += sketchPreviewExtra
+        } else if let pendingArc {
+            // An arc's first stroke, waiting for its third point (U9).
+            preview.append([pendingArc.first, pendingArc.second])
         }
-        sketchGlyphs = glyphs
-        refreshSketchSelectionOutlines()
+        assignIfChanged(\.sketchPreviewPolylines, preview.map { $0.map(world) })
+        assignIfChanged(\.sketchGlyphs, committedGlyphs + previewGlyphs.enumerated().map { i, g in
+            SketchGlyph(id: "p\(i)", constraint: nil, symbol: g.symbol.rawValue, worldPosition: world(g.location), faint: true)
+        })
+        if !previewOnly { refreshSketchSelectionOutlines() }
+    }
+
+    /// Publishes `value` only if it differs (HANDOFF 6.2.6): every assignment
+    /// to a published property re-runs SwiftUI for ContentView, the tool
+    /// panel and MetalView, changed or not.
+    func assignIfChanged<T: Equatable>(_ path: ReferenceWritableKeyPath<AppModel, T>, _ value: T) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
     }
 
     /// Re-resolves the sketch selection against the current solve and draws
@@ -3707,13 +3877,13 @@ final class AppModel: ObservableObject {
     /// re-ghosts the tools that needed it.
     func refreshSketchSelectionOutlines() {
         guard let sketch = activeSketch, let datum = sketchDatum, let solved = solvedSketch else {
-            sketchSelectionOutlines = []
+            assignIfChanged(\.sketchSelectionOutlines, [])
             resolvedSelectedRegions = []
-            regionCount = 0
+            assignIfChanged(\.regionCount, 0)
             return
         }
         let regions = (try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)) ?? []
-        regionCount = regions.count
+        assignIfChanged(\.regionCount, regions.count)
         func region(containing point: Point2) -> [ProfileSegment]? {
             SketchProfileBuilder.region(containing: point, in: regions)
         }
@@ -3761,7 +3931,7 @@ final class AppModel: ObservableObject {
                 outlines.append(world(Self.circlePolyline(center: p, radius: 5 * sketchPlaneUnitsPerPoint, steps: 16)))
             }
         }
-        sketchSelectionOutlines = outlines
+        assignIfChanged(\.sketchSelectionOutlines, outlines)
     }
 
     /// The entities whose geometry makes up `region`'s boundary. A region is
@@ -3976,6 +4146,11 @@ final class AppModel: ObservableObject {
         case entity(SketchEntityID)
         case text(SketchTextID)
         case region([ProfileSegment], all: [[ProfileSegment]])
+
+        var isEntityOrText: Bool {
+            if case .region = self { return false }
+            return true
+        }
     }
 
     func sketchTapTarget(at point: Point2) -> SketchTapTarget? {
@@ -4067,11 +4242,31 @@ final class AppModel: ObservableObject {
     /// side (Adam: "some edges, when selected, select a different thing").
     func tappablePoint(near point: Point2) -> (SketchPointID, Point2)? {
         let reach = Self.pointTapPoints, metric = screenMetric
+        // On a text's letters, its own middle point (Line Up or Centre made
+        // it) is the text: the point sits in the middle of the letters, just
+        // where a finger picks the text, and took every such tap (found by
+        // the app tests: after Line Up a tap on the letters selected "1 point").
+        let onLetters = text(at: point) != nil
+        let middles = onLetters ? textMiddlePoints : []
         return activeSketchPointPositions
+            .filter { !middles.contains($0.key) }
             .map { ($0.key, $0.value, metric.length(Point2(x: $0.value.x - point.x, y: $0.value.y - point.y))) }
             .filter { $0.2 <= reach }
             .min { $0.2 < $1.2 }
             .map { ($0.0, $0.1) }
+    }
+
+    /// The points standing for a text's middle: each held midway between two
+    /// corners of a text's box (`SketchAlignment.middle`).
+    var textMiddlePoints: Set<SketchPointID> {
+        guard let sketch = activeSketch else { return [] }
+        let corners = sketch.textBoxCorners
+        guard !corners.isEmpty else { return [] }
+        return Set(sketch.constraints.values.compactMap { constraint -> SketchPointID? in
+            guard case .symmetric(.point(let a), .point(let b), about: .point(let mid)) = constraint,
+                  corners.contains(a), corners.contains(b) else { return nil }
+            return mid
+        })
     }
 
     static let pointTapPoints = 6.0
@@ -4125,7 +4320,7 @@ final class AppModel: ObservableObject {
         }
         var suppressed: Set<SketchEntityID> = []
         for (_, ids) in groups where ids.count > 1 {
-            let sorted = ids.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
+            let sorted = ids.sorted { $0.uuid.isOrdered(before: $1.uuid) }
             suppressed.formUnion(sorted.dropFirst())
         }
         return suppressed
@@ -4215,7 +4410,7 @@ final class AppModel: ObservableObject {
                 unitsPerPoint: scale, awayFrom: centroid))
         }
         // ROADMAP.md Phase U4: line-to-line distances and angles.
-        for (cid, constraint) in sketch.constraints.sorted(by: { $0.key.uuid.uuidString < $1.key.uuid.uuidString })
+        for (cid, constraint) in sketch.constraints.sorted(by: { $0.key.uuid.isOrdered(before: $1.key.uuid) })
             where !boxOwn.contains(cid) {
             func ends(_ line: SketchEntityID) -> (Point2, Point2)? {
                 guard case .line(let p1, let p2)? = sketch.entities[line],

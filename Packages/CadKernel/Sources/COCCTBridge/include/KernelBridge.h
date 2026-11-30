@@ -143,6 +143,16 @@ KResult k_edges_parallel_to(const KShape* shape, double dx, double dy, double dz
 KResult k_nearest_edge_to_point(const KShape* shape, double px, double py, double pz,
                                  uint32_t* outIndex);
 
+/// The same, with how far (mm) the point is from that edge -- what lets a
+/// fillet tell "the edge I picked, moved a little" from "it's gone".
+KResult k_nearest_edge_to_point_distance(const KShape* shape, double px, double py, double pz,
+                                          uint32_t* outIndex, double* outDistance);
+
+/// The point halfway along edge `edgeIndex` by arc length, on the true curve
+/// (not its tessellation) -- an edge's name in a selection, the same at any
+/// mesh density.
+KResult k_edge_midpoint(const KShape* shape, uint32_t edgeIndex, double outPoint[3]);
+
 /// Walks outward from edge `seedIndex`, following tangent-continuous (G1,
 /// within angleToleranceDegrees at the shared vertex) neighboring edges.
 /// Includes the seed itself. Release with k_free_index_list.
