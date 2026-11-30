@@ -135,6 +135,7 @@ static const double kAngularDeflection = 0.08;
 #include <STEPCAFControl_Writer.hxx>
 #include <Interface_Static.hxx>
 #include <DESTEP_Parameters.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
@@ -490,6 +491,21 @@ KShape* k_make_cylinder(double baseX, double baseY, double baseZ,
         return new KShape{mkCyl.Shape()};
     } catch (const Standard_Failure&) {
         return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+KShape* k_make_cone(double baseX, double baseY, double baseZ, double axisX, double axisY, double axisZ,
+                     double baseRadius, double topRadius, double height) {
+    try {
+        gp_Vec axisVec(axisX, axisY, axisZ);
+        if (axisVec.Magnitude() < 1e-12 || height <= 0) return nullptr;
+        gp_Ax2 axis(gp_Pnt(baseX, baseY, baseZ), gp_Dir(axisVec));
+        BRepPrimAPI_MakeCone mkCone(axis, baseRadius, topRadius, height);
+        mkCone.Build();
+        if (!mkCone.IsDone()) return nullptr;
+        return new KShape{mkCone.Shape()};
     } catch (...) {
         return nullptr;
     }

@@ -78,6 +78,10 @@ public enum Operation: Codable, Hashable, Sendable {
     /// bodies, one with each side (`Document.splitBody`).
     case split(node: NodeID, origin: Point3, normal: Vector3)
 
+    /// HANDOFF 6.6.7: a hole into `node` at `point`, down against `normal`
+    /// (the face's outward normal) -- plain, counterbored or countersunk.
+    case hole(node: NodeID, point: Point3, normal: Vector3, spec: HoleSpec)
+
     /// Every upstream `NodeID` this operation's evaluation depends on.
     /// `Node.inputs` is derived from this -- see the comment there for why
     /// it isn't a second stored field.
@@ -89,7 +93,7 @@ public enum Operation: Codable, Hashable, Sendable {
     /// never need it.
     var canInflateTolerance: Bool {
         switch self {
-        case .boolean, .fillet, .chamfer, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace, .split:
+        case .boolean, .fillet, .chamfer, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace, .split, .hole:
             return true
         case .box, .cylinder, .extrude, .revolve, .transform:
             return false
@@ -105,7 +109,7 @@ public enum Operation: Codable, Hashable, Sendable {
         case .extrude(let sketch, _, _, _), .revolve(let sketch, _, _, _):
             return sketch
         case .box, .cylinder, .boolean, .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace,
-             .replaceFace, .split:
+             .replaceFace, .split, .hole:
             return nil
         }
     }
@@ -124,7 +128,8 @@ public enum Operation: Codable, Hashable, Sendable {
                 return [node]
             }
         case .transform(let node, _), .pushPull(let node, _, _, _), .mirror(let node, _, _, _, _), .pattern(let node, _),
-             .shell(let node, _, _), .offsetFace(let node, _, _, _), .replaceFace(let node, _, _, _), .split(let node, _, _):
+             .shell(let node, _, _), .offsetFace(let node, _, _, _), .replaceFace(let node, _, _, _), .split(let node, _, _),
+             .hole(let node, _, _, _):
             return [node]
         }
     }
@@ -209,3 +214,46 @@ public struct FacePoint: Codable, Hashable, Sendable {
         self.normal = normal
     }
 }
+
+/// A hole's shape (HANDOFF 6.6.7). Sizes in mm; `depth` 0 means through.
+public struct HoleSpec: Codable, Hashable, Sendable {
+    public enum Head: String, Codable, Hashable, Sendable, CaseIterable {
+        case plain, counterbore, countersink
+    }
+    public var diameter: Double
+    public var depth: Double
+    public var head: Head
+    /// The counterbore's or countersink's diameter at the face.
+    public var headDiameter: Double
+    /// The counterbore's depth.
+    public var headDepth: Double
+    /// The countersink's included angle, degrees (90 for metric flat heads).
+    public var sinkAngle: Double
+
+    public init(diameter: Double, depth: Double = 0, head: Head = .plain, headDiameter: Double = 0,
+                headDepth: Double = 0, sinkAngle: Double = 90) {
+        self.diameter = diameter
+        self.depth = depth
+        self.head = head
+        self.headDiameter = headDiameter
+        self.headDepth = headDepth
+        self.sinkAngle = sinkAngle
+    }
+
+    /// Clearance holes for metric screws, with a socket-head counterbore or
+    /// a flat-head countersink (ISO 4762 / 10642 heads, printable clearances).
+    public static func metric(_ size: String, head: Head) -> HoleSpec? {
+        let table: [String: (clear: Double, boreD: Double, boreH: Double, sinkD: Double)] = [
+            "M2.5": (2.9, 5.0, 2.7, 5.5), "M3": (3.4, 6.0, 3.3, 6.3), "M4": (4.5, 8.0, 4.4, 8.4),
+            "M5": (5.5, 9.5, 5.4, 10.4), "M6": (6.6, 11.0, 6.5, 12.6),
+        ]
+        guard let t = table[size] else { return nil }
+        switch head {
+        case .plain: return HoleSpec(diameter: t.clear)
+        case .counterbore: return HoleSpec(diameter: t.clear, head: .counterbore, headDiameter: t.boreD, headDepth: t.boreH)
+        case .countersink: return HoleSpec(diameter: t.clear, head: .countersink, headDiameter: t.sinkD, sinkAngle: 90)
+        }
+    }
+    public static let metricSizes = ["M2.5", "M3", "M4", "M5", "M6"]
+}
+

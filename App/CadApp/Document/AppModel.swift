@@ -293,6 +293,15 @@ final class AppModel: ObservableObject {
     @Published var splitAxis = 2
     @Published var splitOffset: Double = 0
     @Published var splitPickedPlane: SplitPlane?
+    /// Hole (HANDOFF 6.6.7): the hole the tool makes, and the screw size
+    /// it was picked from ("Custom" once a size is typed).
+    @Published var holeSpec = HoleSpec.metric("M3", head: .plain)! { didSet { if holeSpec != oldValue { refreshHoleSession() } } }
+    @Published var holeSize = "M3"
+    /// The Hole tool's live step.
+    var holeSessionNode: NodeID?
+    /// Where the last tap met the flat face it picked, world mm -- a hole
+    /// goes where the face was tapped, not at the point naming the face.
+    var lastFaceTapPoint: Point3?
     var offsetFaceNode: NodeID?
     /// The section view's cut, nil when off (U11; view state, not the document).
     @Published var section: SectionPlane? {

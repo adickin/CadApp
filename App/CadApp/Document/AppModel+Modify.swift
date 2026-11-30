@@ -435,6 +435,7 @@ extension AppModel {
         if activeTool != .mirror { mirrorSessionNode = nil }
         if activeTool != .combine { combineSessionNodes = [] }
         if activeTool != .split { splitPickedPlane = nil }
+        if activeTool != .hole { holeSessionNode = nil }
         if activeTool != .pushPull { offsetFaceNode = nil }
         if let node = offsetFaceNode, doc.nodes[node] == nil || offsetFaceTarget == nil { offsetFaceNode = nil }
     }
@@ -718,6 +719,75 @@ extension AppModel {
         splitOffset = 0
         reevaluate()
         return true
+    }
+}
+
+// MARK: - Hole (HANDOFF 6.6.7)
+
+extension AppModel {
+    /// Where a tap's ray meets the plane of the flat face it picked.
+    static func facePoint(of tap: CanvasTap, item: SelectionItem?) -> Point3? {
+        guard case .face(_, let p, let n?)? = item, let ray = tap.ray else { return nil }
+        let o = Point3(x: Double(ray.origin.x), y: Double(ray.origin.y), z: Double(ray.origin.z))
+        let d = Vector3(x: Double(ray.direction.x), y: Double(ray.direction.y), z: Double(ray.direction.z))
+        let denom = d.x * n.x + d.y * n.y + d.z * n.z
+        guard abs(denom) > 1e-9 else { return nil }
+        let t = ((p.x - o.x) * n.x + (p.y - o.y) * n.y + (p.z - o.z) * n.z) / denom
+        return Point3(x: o.x + d.x * t, y: o.y + d.y * t, z: o.z + d.z * t)
+    }
+
+    /// The Hole tool opened on a selected flat face: the hole is made at
+    /// once, where the face was tapped.
+    func startHoleSession() {
+        guard activeTool == .hole, holeSessionNode == nil, case .face(let base, let point, let normal?)? = selection.items.first,
+              let body = bodies.first(where: { $0.base == base }) else { return }
+        holeSessionNode = doc.appendStep(.hole(node: body.head, point: lastFaceTapPoint ?? point, normal: normal, spec: holeSpec))
+        reevaluate()
+    }
+
+    /// A tap while Hole is open: on a flat face of the body, the hole moves there.
+    func holeTap(_ item: SelectionItem) {
+        guard case .face(let base, let point, let normal?) = item else { return }
+        guard let node = holeSessionNode, case .hole(let input, _, _, let spec)? = doc.nodes[node]?.operation,
+              doc.body(containing: node)?.base == base else {
+            selection.set([item])
+            holeSessionNode = nil
+            startHoleSession()
+            return
+        }
+        doc.replaceOperation(of: node, with: .hole(node: input, point: lastFaceTapPoint ?? point, normal: normal, spec: spec))
+        reevaluate()
+    }
+
+    func refreshHoleSession() {
+        guard activeTool == .hole, let node = holeSessionNode,
+              case .hole(let input, let point, let normal, _)? = doc.nodes[node]?.operation else { return }
+        doc.replaceOperation(of: node, with: .hole(node: input, point: point, normal: normal, spec: holeSpec))
+        reevaluate()
+    }
+
+    /// A screw size picked: its clearance hole, with the head as it is.
+    func pickHoleSize(_ size: String) {
+        holeSize = size
+        if let spec = HoleSpec.metric(size, head: holeSpec.head) {
+            var s = spec
+            s.depth = holeSpec.depth
+            holeSpec = s
+        }
+    }
+
+    func pickHoleHead(_ head: HoleSpec.Head) {
+        if let spec = HoleSpec.metric(holeSize, head: head) {
+            var s = spec
+            s.depth = holeSpec.depth
+            holeSpec = s
+        } else {
+            holeSpec.head = head
+            if head != .plain, holeSpec.headDiameter <= holeSpec.diameter {
+                holeSpec.headDiameter = holeSpec.diameter * 1.8
+                holeSpec.headDepth = holeSpec.diameter
+            }
+        }
     }
 }
 

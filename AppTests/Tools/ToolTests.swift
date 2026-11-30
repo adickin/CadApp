@@ -366,6 +366,38 @@ final class ToolTests: XCTestCase {
         XCTAssertNotNil(app.model.section, "the view brings its section back")
     }
 
+    // MARK: Hole (HANDOFF 6.6.7)
+
+    /// A tap on the box's top, Hole: an M3 clearance hole right where it was
+    /// tapped; a counterbore; a second tap moves it -- one step throughout.
+    func testAHoleWhereTheFaceWasTapped() async throws {
+        let app = try await launchApp()
+        try await app.addBox()
+        try await app.clear()
+        try await app.tap(app.screen(10, 10, 20))
+        try await app.use(.hole)
+        XCTAssertEqual(app.history.last, "Hole ⌀3.4 through")
+        func holeAt() -> Point3? {
+            guard case .hole(_, let p, _, _)? = app.model.holeSessionNode.flatMap({ app.model.doc.nodes[$0]?.operation }) else { return nil }
+            return p
+        }
+        let first = try XCTUnwrap(holeAt())
+        XCTAssertEqual(first.x, 10, accuracy: 0.5, "where it was tapped")
+        XCTAssertEqual(first.y, 10, accuracy: 0.5)
+        app.model.pickHoleHead(.counterbore)
+        try await app.settle()
+        XCTAssertEqual(app.history.last, "Counterbored hole ⌀3.4 through")
+        try await app.pause()
+        try await app.tap(app.screen(30, 20, 20))
+        let moved = try XCTUnwrap(holeAt())
+        XCTAssertEqual(moved.x, 30, accuracy: 0.5, "moved")
+        try await app.done()
+        XCTAssertEqual(app.history.count, 2, "the box and one hole")
+        XCTAssertEqual(app.failures, [])
+        let volume = try XCTUnwrap(app.model.evaluatedShapes[app.model.bodies[0].head]).volume
+        XCTAssertEqual(volume, 24000 - Double.pi * 1.7 * 1.7 * 20 - Double.pi * (9 - 1.7 * 1.7) * 3.3, accuracy: 1e-2)
+    }
+
     // MARK: Split (HANDOFF 6.6.5)
 
     /// A box split across Z through its middle: two bodies, ten high each.

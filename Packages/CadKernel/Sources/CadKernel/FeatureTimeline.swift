@@ -65,7 +65,8 @@ public enum FeatureTimeline {
             case .selection(let node, _): return node
             }
         case .transform(let node, _), .pushPull(let node, _, _, _), .mirror(let node, _, _, _, _), .pattern(let node, _),
-             .shell(let node, _, _), .offsetFace(let node, _, _, _), .replaceFace(let node, _, _, _), .split(let node, _, _):
+             .shell(let node, _, _), .offsetFace(let node, _, _, _), .replaceFace(let node, _, _, _), .split(let node, _, _),
+             .hole(let node, _, _, _):
             return node
         }
     }

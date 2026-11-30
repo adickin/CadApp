@@ -36,6 +36,11 @@ have releases yet.
   millimetres, vertices welded so the solid is watertight -- 3MF is what
   slicers prefer. Written by the app (OCCT has no 3MF writer): a stored zip
   of the package's three parts.
+- **Hole** (Smart menu, with a flat face selected): a screw hole right
+  where the face was tapped -- M2.5 to M6 clearance sizes or typed ones,
+  plain, counterbored (socket heads) or countersunk (90°, flat heads),
+  through or to a depth. A tap on the face moves it; it's one step.
+  Threads aren't in yet (they need helix sweeps).
 - **Slot** (sketch strip): drag from one end's centre to the other's for a
   slot with round ends, its width in the panel -- one shape (two sides, two
   half-circle ends) that stays a slot when resized.

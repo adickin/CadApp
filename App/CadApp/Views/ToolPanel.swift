@@ -50,6 +50,7 @@ struct ToolPanelContent: View {
                 case .shell?: shellInspector
                 case .replaceFace?: replaceFaceInspector
                 case .split?: splitInspector
+                case .hole?: holeInspector
                 default:
                     if model.selectedExtrude != nil { extrudeEditor } else if let step = model.editingStep { stepInspector(step) }
                 }
@@ -163,7 +164,7 @@ struct ToolPanelContent: View {
             stepField("Thickness", t) { model.updateStep(.shell(node: node, openFaces: faces, thickness: $0)) }
         case .offsetFace(let node, let point, let normal, let d):
             stepField("Distance", d) { model.updateStep(.offsetFace(node: node, point: point, normal: normal, distance: $0)) }
-        case .replaceFace, .extrude, .split:
+        case .replaceFace, .extrude, .split, .hole:
             EmptyView()
         }
     }
@@ -278,6 +279,38 @@ struct ToolPanelContent: View {
                     NumericField(title: "Angle", value: $model.patternAngle, unit: "°")
                 }
             }
+        }
+    }
+
+    /// Hole (HANDOFF 6.6.7): `[M3 ▾] [Counterbore ▾] [⌀] [Depth]`, the head's sizes after.
+    @ViewBuilder
+    private var holeInspector: some View {
+        panelHeader("Hole")
+        if model.holeSessionNode == nil {
+            waiting("Tap a flat face where the hole goes.")
+        } else {
+            HStack(spacing: 6) {
+                Dropdown(label: "Screw", selection: Binding(get: { model.holeSize }, set: { model.pickHoleSize($0) }),
+                         items: (HoleSpec.metricSizes + ["Custom"]).map { .init(value: $0, title: $0) }, identifier: "hole.size")
+                Dropdown(label: "Head", selection: Binding(get: { model.holeSpec.head }, set: { model.pickHoleHead($0) }),
+                         items: [.init(value: .plain, title: "Plain"), .init(value: .counterbore, title: "Counterbore"),
+                                 .init(value: .countersink, title: "Countersink")], identifier: "hole.head")
+                NumericField(title: "Diameter", value: Binding(get: { model.holeSpec.diameter }, set: {
+                    model.holeSize = "Custom"; model.holeSpec.diameter = $0 }))
+                NumericField(title: "Depth", value: $model.holeSpec.depth)
+            }
+            if model.holeSpec.head != .plain {
+                HStack(spacing: 6) {
+                    NumericField(title: "Head ⌀", value: Binding(get: { model.holeSpec.headDiameter }, set: {
+                        model.holeSize = "Custom"; model.holeSpec.headDiameter = $0 }))
+                    if model.holeSpec.head == .counterbore {
+                        NumericField(title: "Head depth", value: $model.holeSpec.headDepth)
+                    } else {
+                        NumericField(title: "Angle", value: $model.holeSpec.sinkAngle, unit: "°")
+                    }
+                }
+            }
+            waiting("Depth 0 goes through. Tap the face again to move it.")
         }
     }
 

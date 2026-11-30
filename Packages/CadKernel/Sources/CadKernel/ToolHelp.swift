@@ -49,6 +49,9 @@ public enum ToolHelp {
                          steps: ["Tap the faces to leave open.", "Set the wall thickness."])
         case .group:
             return Entry(summary: "Put the selected bodies in a folder.", steps: ["Select the bodies, then Group."])
+        case .hole:
+            return Entry(summary: "A screw hole in a flat face -- plain, counterbored or countersunk.",
+                         steps: ["Tap a flat face where the hole goes (tap again to move it).", "Pick a screw size and head, or set the sizes.", "✓ keeps it."])
         case .split:
             return Entry(summary: "Cut a body in two along a plane -- to print it in halves.",
                          steps: ["Select a body.", "Pick X, Y or Z and slide the plane, or tap a flat face to split along it.", "✓ makes two bodies."])

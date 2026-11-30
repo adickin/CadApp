@@ -40,6 +40,14 @@ public final class Shape {
         return Shape(handle: raw)
     }
 
+    /// A cone from `baseRadius` to `topRadius`, `height` along `axis` from `base`.
+    public static func cone(base: Point3, axis: Vector3, baseRadius: Double, topRadius: Double, height: Double) throws -> Shape {
+        guard let raw = k_make_cone(base.x, base.y, base.z, axis.x, axis.y, axis.z, baseRadius, topRadius, height) else {
+            throw KernelError(message: "the cone couldn't be made")
+        }
+        return Shape(handle: raw)
+    }
+
     /// A cylinder with its base centered at `base` and its axis along
     /// `axis` (need not be unit length). Fails only for a degenerate
     /// (zero-length) axis.

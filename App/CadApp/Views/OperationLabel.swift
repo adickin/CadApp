@@ -50,6 +50,9 @@ enum OperationLabel {
             return "Replace face"
         case .split:
             return "Split"
+        case .hole(_, _, _, let spec):
+            let kind = spec.head == .plain ? "Hole" : spec.head == .counterbore ? "Counterbored hole" : "Countersunk hole"
+            return "\(kind) ⌀\(len(spec.diameter))" + (spec.depth > 0 ? " × \(len(spec.depth))" : " through")
         }
     }
 

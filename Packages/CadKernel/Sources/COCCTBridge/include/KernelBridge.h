@@ -87,6 +87,11 @@ KShape* k_make_box(double dx, double dy, double dz);
 /// Creates a cylinder with its base centered at (baseX,baseY,baseZ) and its
 /// axis along (axisX,axisY,axisZ) (need not be unit length). Never fails for
 /// a nonzero axis and positive radius/height.
+/// A cone (or truncated cone) from `baseRadius` at the base to `topRadius`
+/// `height` along the axis (HANDOFF 6.6.7: countersinks). Null on failure.
+KShape* k_make_cone(double baseX, double baseY, double baseZ, double axisX, double axisY, double axisZ,
+                     double baseRadius, double topRadius, double height);
+
 KShape* k_make_cylinder(double baseX, double baseY, double baseZ,
                          double axisX, double axisY, double axisZ,
                          double radius, double height);

@@ -215,7 +215,7 @@ extension Document {
     public mutating func removeStep(_ node: NodeID) {
         guard let operation = nodes[node]?.operation else { return }
         switch operation {
-        case .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace, .split:
+        case .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace, .split, .hole:
             guard let input = FeatureTimeline.primaryInput(of: operation) else { return }
             splice(node, onto: input)
         case .boolean(_, let target, let tool):
@@ -395,6 +395,8 @@ extension Operation {
             return .replaceFace(node: r(node), point: point, normal: normal, target: target)
         case .split(let node, let origin, let normal):
             return .split(node: r(node), origin: origin, normal: normal)
+        case .hole(let node, let point, let normal, let spec):
+            return .hole(node: r(node), point: point, normal: normal, spec: spec)
         }
     }
 }

@@ -246,3 +246,49 @@ final class SplitBodyTests: XCTestCase {
         XCTAssertEqual(decoded.bodies.count, 2)
     }
 }
+
+/// HANDOFF 6.6.7: holes -- through, blind, counterbored, countersunk.
+final class HoleTests: XCTestCase {
+    private let top = Point3(x: 20, y: 15, z: 20), up = Vector3(x: 0, y: 0, z: 1)
+
+    private func drilledBox(_ spec: HoleSpec) async throws -> Shape {
+        var doc = Document()
+        let box = doc.addBody(.box(origin: .zero, size: Vector3(x: 40, y: 30, z: 20), datum: BuiltInDatum.worldXY))
+        let hole = try XCTUnwrap(doc.appendStep(.hole(node: box, point: top, normal: up, spec: spec)))
+        return try await Evaluator().evaluate(doc, node: hole)
+    }
+
+    func testAThroughHole() async throws {
+        let shape = try await drilledBox(HoleSpec(diameter: 4))
+        XCTAssertEqual(shape.volume, 24000 - Double.pi * 4 * 20, accuracy: 1e-3)
+    }
+
+    func testABlindHole() async throws {
+        let shape = try await drilledBox(HoleSpec(diameter: 4, depth: 5))
+        XCTAssertEqual(shape.volume, 24000 - Double.pi * 4 * 5, accuracy: 1e-3)
+    }
+
+    func testAnM3Counterbore() async throws {
+        let spec = try XCTUnwrap(HoleSpec.metric("M3", head: .counterbore))
+        let shape = try await drilledBox(spec)
+        let hole = Double.pi * 1.7 * 1.7 * 20, bore = Double.pi * (9 - 1.7 * 1.7) * 3.3
+        XCTAssertEqual(shape.volume, 24000 - hole - bore, accuracy: 1e-3)
+    }
+
+    func testAnM3Countersink() async throws {
+        let spec = try XCTUnwrap(HoleSpec.metric("M3", head: .countersink))
+        let shape = try await drilledBox(spec)
+        // A 90 degree sink from 6.3 to 3.4 across: (6.3 - 3.4) / 2 deep.
+        let h = (6.3 - 3.4) / 2, R = 3.15, r = 1.7
+        let cone = Double.pi * h / 3 * (R * R + R * r + r * r)
+        let expected = 24000 - Double.pi * r * r * (20 - h) - cone
+        XCTAssertEqual(shape.volume, expected, accuracy: 1e-2)
+    }
+
+    func testAHeadNarrowerThanTheHoleIsAnError() async throws {
+        do {
+            _ = try await drilledBox(HoleSpec(diameter: 6, head: .counterbore, headDiameter: 4, headDepth: 2))
+            XCTFail("should fail")
+        } catch {}
+    }
+}

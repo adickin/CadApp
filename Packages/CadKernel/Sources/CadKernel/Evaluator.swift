@@ -412,6 +412,10 @@ private func evaluateOperation(
         let (result, _, fuzzy) = try Shape.boolean(distance > 0 ? .union : .subtract, target: base, tool: slab)
         return (result, fuzzy > 0 ? "offset succeeded only after loosening tolerance to \(fuzzy)mm" : nil)
 
+    case .hole(let node, let point, let normal, let spec):
+        let base = try shape(for: node)
+        return (try drilled(base, at: point, normal: normal, spec: spec), nil)
+
     case .split(let node, let origin, let normal):
         let base = try shape(for: node)
         // A box on the kept side, well past the body, intersected with it.
@@ -478,6 +482,38 @@ private func strayEdgeDiagnostic(_ junction: JunctionRef, shapeFor: (NodeID) thr
 /// sketch's single region (ROADMAP.md Phase 6a).
 /// The face an extrude or revolve builds from: one region's loop, or (U13)
 /// every letter of a text block, holes and all.
+/// `base` with a hole cut in at `point`, against `normal` (HANDOFF 6.6.7).
+/// The cutter starts a little above the face, so no face of it lies exactly
+/// on the body's.
+func drilled(_ base: Shape, at point: Point3, normal: Vector3, spec: HoleSpec) throws -> Shape {
+    let length = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).squareRoot()
+    guard length > 1e-12, spec.diameter > 0 else { throw KernelError(message: "the hole has no size") }
+    let n = Vector3(x: normal.x / length, y: normal.y / length, z: normal.z / length)
+    let down = Vector3(x: -n.x, y: -n.y, z: -n.z)
+    func along(_ d: Double) -> Point3 { Point3(x: point.x + down.x * d, y: point.y + down.y * d, z: point.z + down.z * d) }
+    let lift = 0.05
+    let box = try base.boundingBox()
+    let through = (box.max.x - box.min.x) + (box.max.y - box.min.y) + (box.max.z - box.min.z) + 1
+    let depth = spec.depth > 0 ? spec.depth : through
+    var cutters = [try Shape.cylinder(base: along(-lift), axis: down, radius: spec.diameter / 2, height: depth + lift)]
+    switch spec.head {
+    case .plain:
+        break
+    case .counterbore where spec.headDiameter > spec.diameter && spec.headDepth > 0:
+        cutters.append(try Shape.cylinder(base: along(-lift), axis: down, radius: spec.headDiameter / 2, height: spec.headDepth + lift))
+    case .countersink where spec.headDiameter > spec.diameter && spec.sinkAngle > 0 && spec.sinkAngle < 180:
+        // From the head's diameter at the face to the hole's, at the angle.
+        let half = spec.sinkAngle / 2 * .pi / 180
+        let sinkDepth = (spec.headDiameter - spec.diameter) / 2 / tan(half)
+        let top = spec.headDiameter / 2 + lift * tan(half)
+        cutters.append(try Shape.cone(base: along(-lift), axis: down, baseRadius: top, topRadius: spec.diameter / 2,
+                                      height: sinkDepth + lift))
+    default:
+        throw KernelError(message: "the hole's head must be wider than the hole")
+    }
+    return try Shape.boolean(.subtract, target: base, tools: cutters).shape
+}
+
 private func profileFace(sketch: Sketch, region: SketchRegionRef?) throws -> Shape {
     if let id = region?.text {
         guard let text = sketch.texts[id] else {

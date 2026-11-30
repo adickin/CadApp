@@ -133,6 +133,9 @@ extension AppModel {
             // Faces already picked hollow the body at once (U13: live).
             interaction.send(.invoke(.shell))
             refreshShellSession()
+        case .hole:
+            interaction.send(.invoke(.hole))
+            startHoleSession()
         case .pattern:
             // Live from the start (U13): the copies show as soon as there's a body.
             interaction.send(.invoke(.pattern))
@@ -168,6 +171,7 @@ extension AppModel {
             case .pattern where !hasPatternSession: applyPattern()
             case .mirror where mirrorSessionNode == nil: refreshMirrorSession()
             case .replaceFace where replaceFacePlan != nil: applyReplaceFace()
+            case .hole: break // the session's step is the hole
             case .split:
                 // Refused (the plane misses the body): the tool stays open to pick another.
                 guard applySplit() else { return }
@@ -254,6 +258,7 @@ extension AppModel {
     /// A tap on the canvas (or a tap passed through a handle, Phase 6l).
     func handleTap(_ tap: CanvasTap) {
         smartMenuAnchor = nil // a plain tap: the menu goes back to its edge
+        lastFaceTapPoint = Self.facePoint(of: tap, item: tap.pick.flatMap(selectionItem(for:)))
         if activeSketchIsPresent {
             if tap.intent == .select, let point = tap.sketchPoint { sketchTapped(point) }
             return
@@ -346,6 +351,8 @@ extension AppModel {
             mirrorTap(item)
         case .split?:
             splitTap(item)
+        case .hole?:
+            holeTap(item)
         case .pattern?:
             patternTap(item)
         case .fillet?:
