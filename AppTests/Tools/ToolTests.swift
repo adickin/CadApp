@@ -366,6 +366,42 @@ final class ToolTests: XCTestCase {
         XCTAssertNotNil(app.model.section, "the view brings its section back")
     }
 
+    // MARK: Split (HANDOFF 6.6.5)
+
+    /// A box split across Z through its middle: two bodies, ten high each.
+    func testSplitABoxInHalf() async throws {
+        let app = try await launchApp()
+        try await app.addBox()
+        try await app.use(.split)
+        XCTAssertEqual(app.model.splitPlane?.origin.z, 10)
+        try await app.done()
+        XCTAssertEqual(app.bodyNames, ["Body 1", "Body 1 (other half)"])
+        XCTAssertEqual(app.history.filter { $0 == "Split" }.count, 2)
+        for body in app.model.bodies {
+            XCTAssertEqual(try XCTUnwrap(app.model.evaluatedShapes[body.head]).volume, 40 * 30 * 10, accuracy: 1e-6)
+        }
+        XCTAssertEqual(app.selected, "2 bodies")
+        XCTAssertEqual(app.failures, [])
+    }
+
+    /// A flat face tapped while Split is open is the plane it cuts along --
+    /// one that doesn't cross the body (an outside face) isn't split along.
+    func testSplitAlongATappedFace() async throws {
+        let app = try await launchApp()
+        try await app.addBox()
+        try await app.use(.pattern) // a 3-long bar to split along a face of
+        try await app.done()
+        app.model.selection.set([.body(app.model.bodies[0].base)])
+        try await app.use(.split)
+        try await app.tap(app.screen(20, 15, 20)) // the top: no body above it
+        XCTAssertNotNil(app.model.splitPickedPlane)
+        try await app.done()
+        XCTAssertEqual(app.bodyNames, ["Body 1"], "nothing above the top face: not split")
+        XCTAssertEqual(app.model.notice, "That plane doesn't cut through the body -- pick one across it.")
+        XCTAssertEqual(app.model.activeTool, .split, "still open, to pick another")
+        XCTAssertEqual(app.failures, [])
+    }
+
     // MARK: Measure: body properties (HANDOFF 6.6.4)
 
     func testMeasureReportsABodysVolumeAndMass() async throws {

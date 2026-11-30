@@ -36,6 +36,11 @@ have releases yet.
   millimetres, vertices welded so the solid is watertight -- 3MF is what
   slicers prefer. Written by the app (OCCT has no 3MF writer): a stored zip
   of the package's three parts.
+- **Split** (Smart menu, with a body selected): a body in two along a plane
+  -- to print it in halves. Across X, Y or Z through its middle, slid by an
+  offset, or along a flat face tapped while it's open; the plane shows on
+  the model. ✓ makes "Body 1" and "Body 1 (other half)", both selected. A
+  plane that doesn't cross the body is turned down, and the tool stays open.
 - **Body properties in Measure**: with one body touched, its volume,
   surface area and mass in a chosen material (PLA, PETG, ABS, aluminium,
   steel); with two, the gap between them, or how much they overlap.

@@ -73,6 +73,11 @@ public enum Operation: Codable, Hashable, Sendable {
     /// other geometry, tilted or curved, and follows that geometry.
     case replaceFace(node: NodeID, point: Point3, normal: Vector3, target: GeometryRef)
 
+    /// HANDOFF 6.6.5 (printing in halves): the part of `node` on the side of
+    /// the plane through `origin` that `normal` points to. Split makes two
+    /// bodies, one with each side (`Document.splitBody`).
+    case split(node: NodeID, origin: Point3, normal: Vector3)
+
     /// Every upstream `NodeID` this operation's evaluation depends on.
     /// `Node.inputs` is derived from this -- see the comment there for why
     /// it isn't a second stored field.
@@ -84,7 +89,7 @@ public enum Operation: Codable, Hashable, Sendable {
     /// never need it.
     var canInflateTolerance: Bool {
         switch self {
-        case .boolean, .fillet, .chamfer, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace:
+        case .boolean, .fillet, .chamfer, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace, .split:
             return true
         case .box, .cylinder, .extrude, .revolve, .transform:
             return false
@@ -100,7 +105,7 @@ public enum Operation: Codable, Hashable, Sendable {
         case .extrude(let sketch, _, _, _), .revolve(let sketch, _, _, _):
             return sketch
         case .box, .cylinder, .boolean, .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace,
-             .replaceFace:
+             .replaceFace, .split:
             return nil
         }
     }
@@ -119,7 +124,7 @@ public enum Operation: Codable, Hashable, Sendable {
                 return [node]
             }
         case .transform(let node, _), .pushPull(let node, _, _, _), .mirror(let node, _, _, _, _), .pattern(let node, _),
-             .shell(let node, _, _), .offsetFace(let node, _, _, _), .replaceFace(let node, _, _, _):
+             .shell(let node, _, _), .offsetFace(let node, _, _, _), .replaceFace(let node, _, _, _), .split(let node, _, _):
             return [node]
         }
     }

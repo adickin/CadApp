@@ -49,6 +49,7 @@ struct ToolPanelContent: View {
                 case .pattern?: patternInspector
                 case .shell?: shellInspector
                 case .replaceFace?: replaceFaceInspector
+                case .split?: splitInspector
                 default:
                     if model.selectedExtrude != nil { extrudeEditor } else if let step = model.editingStep { stepInspector(step) }
                 }
@@ -162,7 +163,7 @@ struct ToolPanelContent: View {
             stepField("Thickness", t) { model.updateStep(.shell(node: node, openFaces: faces, thickness: $0)) }
         case .offsetFace(let node, let point, let normal, let d):
             stepField("Distance", d) { model.updateStep(.offsetFace(node: node, point: point, normal: normal, distance: $0)) }
-        case .replaceFace, .extrude:
+        case .replaceFace, .extrude, .split:
             EmptyView()
         }
     }
@@ -277,6 +278,29 @@ struct ToolPanelContent: View {
                     NumericField(title: "Angle", value: $model.patternAngle, unit: "°")
                 }
             }
+        }
+    }
+
+    /// Split (HANDOFF 6.6.5): `[Z ▾] [Offset]`, or a tapped face.
+    @ViewBuilder
+    private var splitInspector: some View {
+        panelHeader("Split")
+        if model.modifyBody == nil {
+            waiting("Tap a body.")
+        } else {
+            HStack(spacing: 6) {
+                Dropdown(label: "Across", selection: Binding(get: { model.splitPickedPlane == nil ? model.splitAxis : -1 }, set: {
+                    guard $0 >= 0 else { return }
+                    model.splitAxis = $0
+                    model.splitPickedPlane = nil
+                }), items: [.init(value: 0, title: "X"), .init(value: 1, title: "Y"), .init(value: 2, title: "Z")]
+                    + (model.splitPickedPlane != nil ? [.init(value: -1, title: "Face")] : []),
+                         identifier: "split.axis")
+                if model.splitPickedPlane == nil {
+                    NumericField(title: "Offset", value: $model.splitOffset)
+                }
+            }
+            waiting("Or tap a flat face to split along it.")
         }
     }
 

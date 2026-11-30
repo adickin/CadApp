@@ -48,6 +48,8 @@ enum OperationLabel {
             return "Offset face \(len(d))"
         case .replaceFace:
             return "Replace face"
+        case .split:
+            return "Split"
         }
     }
 

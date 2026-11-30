@@ -434,6 +434,7 @@ extension AppModel {
         if activeTool != .shell { shellSessionNode = nil }
         if activeTool != .mirror { mirrorSessionNode = nil }
         if activeTool != .combine { combineSessionNodes = [] }
+        if activeTool != .split { splitPickedPlane = nil }
         if activeTool != .pushPull { offsetFaceNode = nil }
         if let node = offsetFaceNode, doc.nodes[node] == nil || offsetFaceTarget == nil { offsetFaceNode = nil }
     }
@@ -647,3 +648,76 @@ extension AppModel {
         selection.set(copies.compactMap { id in sketch.entities[id].map { .sketchEntity(id, $0.selectionShape) } })
     }
 }
+
+// MARK: - Split (HANDOFF 6.6.5)
+
+/// Where Split cuts: across an axis through the body's middle (moved along
+/// it by an offset), or along a flat face tapped while it's open.
+struct SplitPlane: Hashable {
+    var origin: Point3
+    var normal: Vector3
+}
+
+extension AppModel {
+    /// The plane Split would cut along, for the body it acts on.
+    var splitPlane: SplitPlane? {
+        if let picked = splitPickedPlane { return picked }
+        guard let body = modifyBody, let b = bounds(of: body) else { return nil }
+        var normal = [0.0, 0.0, 0.0]
+        normal[splitAxis] = 1
+        var centre = [(b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, (b.min.z + b.max.z) / 2]
+        centre[splitAxis] += splitOffset
+        return SplitPlane(origin: Point3(x: centre[0], y: centre[1], z: centre[2]),
+                          normal: Vector3(x: normal[0], y: normal[1], z: normal[2]))
+    }
+
+    /// The plane drawn while Split is open.
+    var splitPlaneOutline: [SIMD3<Float>]? {
+        guard activeTool == .split, let plane = splitPlane else { return nil }
+        let datum = Datum(origin: plane.origin, normal: plane.normal)
+        let h = modifyBody.flatMap { bounds(of: $0) }.map { b in
+            max(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z) * 0.75
+        } ?? Self.planeDisplayHalfSize
+        return [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].map { f(datum.worldPoint(from: Point2(x: $0.0, y: $0.1))) }
+    }
+
+    /// A tap while Split is open: a flat face is the plane to cut along;
+    /// anything else picks its body.
+    func splitTap(_ item: SelectionItem) {
+        if case .face(let base, let point, let normal?) = item, base == modifyBody?.base {
+            splitPickedPlane = SplitPlane(origin: point, normal: normal)
+            return
+        }
+        if let body = item.body {
+            selection.set([.body(body)])
+            splitPickedPlane = nil
+        }
+    }
+
+    /// ✓: the body in two -- it keeps the side the plane faces, a copy named
+    /// "<name> (other half)" the rest. Both are selected.
+    @discardableResult
+    func applySplit() -> Bool {
+        guard let body = modifyBody, let plane = splitPlane else { return false }
+        // A plane that misses the body (an outside face) would leave one half
+        // empty -- a failed step. Said instead, and nothing is split.
+        if let b = bounds(of: body) {
+            let sides = [b.min.x, b.max.x].flatMap { x in [b.min.y, b.max.y].flatMap { y in [b.min.z, b.max.z].map { z in
+                (x - plane.origin.x) * plane.normal.x + (y - plane.origin.y) * plane.normal.y + (z - plane.origin.z) * plane.normal.z
+            } } }
+            guard sides.contains(where: { $0 > 1e-6 }), sides.contains(where: { $0 < -1e-6 }) else {
+                notice = "That plane doesn't cut through the body -- pick one across it."
+                return false
+            }
+        }
+        guard let other = doc.splitBody(head: body.head, origin: plane.origin, normal: plane.normal,
+                                        otherName: "\(body.name) (other half)") else { return false }
+        let otherBase = doc.chain(endingAt: other).first ?? other
+        selection.set([.body(body.base), .body(otherBase)])
+        splitPickedPlane = nil
+        splitOffset = 0
+        reevaluate()
+        return true
+    }
+}
+

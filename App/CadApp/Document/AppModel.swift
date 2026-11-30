@@ -285,6 +285,11 @@ final class AppModel: ObservableObject {
     var patternSessionNode: NodeID?
     var shellSessionNode: NodeID?
     @Published var shellThickness: Double = 1
+    /// Split (HANDOFF 6.6.5): which axis it cuts across, how far from the
+    /// body's middle, or the face tapped for it.
+    @Published var splitAxis = 2
+    @Published var splitOffset: Double = 0
+    @Published var splitPickedPlane: SplitPlane?
     var offsetFaceNode: NodeID?
     /// The section view's cut, nil when off (U11; view state, not the document).
     @Published var section: SectionPlane? {

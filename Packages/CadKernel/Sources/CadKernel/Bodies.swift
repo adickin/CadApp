@@ -215,7 +215,7 @@ extension Document {
     public mutating func removeStep(_ node: NodeID) {
         guard let operation = nodes[node]?.operation else { return }
         switch operation {
-        case .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace:
+        case .fillet, .chamfer, .transform, .pushPull, .mirror, .pattern, .shell, .offsetFace, .replaceFace, .split:
             guard let input = FeatureTimeline.primaryInput(of: operation) else { return }
             splice(node, onto: input)
         case .boolean(_, let target, let tool):
@@ -393,6 +393,8 @@ extension Operation {
             return .offsetFace(node: r(node), point: point, normal: normal, distance: d)
         case .replaceFace(let node, let point, let normal, let target):
             return .replaceFace(node: r(node), point: point, normal: normal, target: target)
+        case .split(let node, let origin, let normal):
+            return .split(node: r(node), origin: origin, normal: normal)
         }
     }
 }
@@ -403,3 +405,16 @@ private extension Array where Element: Hashable {
         return filter { seen.insert($0).inserted }
     }
 }
+
+extension Document {
+    /// Split (HANDOFF 6.6.5): the body becomes the part on the side `normal`
+    /// points to, and a copy of it -- a body of its own -- the other side.
+    /// Returns the copy's head, or nil if `head` isn't a body.
+    @discardableResult
+    public mutating func splitBody(head: NodeID, origin: Point3, normal: Vector3, otherName: String? = nil) -> NodeID? {
+        guard let copy = duplicateBody(head: head, name: otherName) else { return nil }
+        guard appendStep(.split(node: head, origin: origin, normal: normal)) != nil else { return nil }
+        return appendStep(.split(node: copy, origin: origin, normal: Vector3(x: -normal.x, y: -normal.y, z: -normal.z)))
+    }
+}
+

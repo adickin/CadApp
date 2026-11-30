@@ -18,6 +18,8 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     case pushPull, fillet, combine
     // Modify (U11)
     case mirror, pattern, shell, group
+    // HANDOFF 6.6.5: a body in two, for printing in halves
+    case split
     // Modify (U12)
     case replaceFace
     // Arrange
@@ -187,6 +189,9 @@ public enum ToolRegistry {
 
         ToolSpec(id: .mirror, title: "Mirror", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right", context: .model,
                  group: nil, accepts: [p([.body: .exactly(1)])], priority: 55, isDefault: false, isModal: true),
+        ToolSpec(id: .split, title: "Split", icon: "square.split.2x1", context: .model, group: nil,
+                 accepts: [p([.body: .exactly(1)])], priority: 40, isDefault: false, isModal: true,
+                 aliases: ["cut in half", "halve", "slice"]),
         ToolSpec(id: .pattern, title: "Pattern", icon: "square.grid.3x1.below.line.grid.1x2", context: .model, group: nil,
                  accepts: [p([.body: .exactly(1)])], priority: 50, isDefault: false, isModal: true),
         ToolSpec(id: .shell, title: "Shell", icon: "shippingbox", context: .model, group: nil,

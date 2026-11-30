@@ -146,7 +146,7 @@ extension AppModel {
     /// Each user plane as a closed world-space square, for the renderer.
     var constructionPlaneOutlines: [(id: DatumID?, outline: [SIMD3<Float>], selected: Bool)] {
         // The Plane tool's plane-to-be (U8), drawn as selected.
-        let preview = [planePreviewOutline, mirrorPlaneOutline].compactMap { $0 }.map { (id: DatumID?.none, outline: $0, selected: true) }
+        let preview = [planePreviewOutline, mirrorPlaneOutline, splitPlaneOutline].compactMap { $0 }.map { (id: DatumID?.none, outline: $0, selected: true) }
         return preview + doc.userPlanes.compactMap { id in
             // A plane in a hidden folder (U12) isn't drawn.
             guard let datum = doc.datums[id], !doc.isPlaneHiddenByFolder(id) else { return nil }

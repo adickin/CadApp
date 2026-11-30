@@ -49,6 +49,9 @@ public enum ToolHelp {
                          steps: ["Tap the faces to leave open.", "Set the wall thickness."])
         case .group:
             return Entry(summary: "Put the selected bodies in a folder.", steps: ["Select the bodies, then Group."])
+        case .split:
+            return Entry(summary: "Cut a body in two along a plane -- to print it in halves.",
+                         steps: ["Select a body.", "Pick X, Y or Z and slide the plane, or tap a flat face to split along it.", "✓ makes two bodies."])
         case .replaceFace:
             return Entry(summary: "Move one face onto another face or a plane.",
                          steps: ["Select the flat face to move, then the face or plane to move it onto.", "Swap if it's the wrong way round; ✓ applies."])

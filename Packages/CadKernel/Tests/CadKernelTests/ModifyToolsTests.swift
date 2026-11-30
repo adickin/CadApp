@@ -215,3 +215,34 @@ final class KernelFailureReportTests: XCTestCase {
         }
     }
 }
+
+/// HANDOFF 6.6.5: Split -- a body in two along a plane.
+final class SplitBodyTests: XCTestCase {
+    func testABoxSplitsIntoTwoBodies() async throws {
+        var doc = Document()
+        let box = doc.addBody(.box(origin: .zero, size: Vector3(x: 40, y: 30, z: 20), datum: BuiltInDatum.worldXY))
+        let other = try XCTUnwrap(doc.splitBody(head: box, origin: Point3(x: 10, y: 0, z: 0), normal: Vector3(x: 1, y: 0, z: 0)))
+        XCTAssertEqual(doc.bodies.count, 2)
+        let result = await Evaluator().evaluate(doc)
+        let volumes = try doc.bodies.map { try XCTUnwrap(result.shapes[$0.head]).get().volume }.sorted()
+        XCTAssertEqual(volumes[0], 10 * 30 * 20, accuracy: 1e-6)
+        XCTAssertEqual(volumes[1], 30 * 30 * 20, accuracy: 1e-6)
+        XCTAssertNotNil(doc.nodes[other])
+    }
+
+    func testAPlaneMissingTheBodyIsAnError() async throws {
+        var doc = Document()
+        let box = doc.addBody(.box(origin: .zero, size: Vector3(x: 10, y: 10, z: 10), datum: BuiltInDatum.worldXY))
+        let split = try XCTUnwrap(doc.appendStep(.split(node: box, origin: Point3(x: 50, y: 0, z: 0), normal: Vector3(x: 1, y: 0, z: 0))))
+        let result = await Evaluator().evaluate(doc)
+        XCTAssertThrowsError(try result.shapes[split]?.get())
+    }
+
+    func testSplitSurvivesTheDocumentRoundTrip() throws {
+        var doc = Document()
+        let box = doc.addBody(.box(origin: .zero, size: Vector3(x: 10, y: 10, z: 10), datum: BuiltInDatum.worldXY))
+        doc.splitBody(head: box, origin: Point3(x: 5, y: 0, z: 0), normal: Vector3(x: 1, y: 0, z: 0))
+        let decoded = try JSONDecoder().decode(Document.self, from: try JSONEncoder().encode(doc))
+        XCTAssertEqual(decoded.bodies.count, 2)
+    }
+}

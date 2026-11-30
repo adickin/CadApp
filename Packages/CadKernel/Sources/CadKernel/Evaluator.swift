@@ -412,6 +412,24 @@ private func evaluateOperation(
         let (result, _, fuzzy) = try Shape.boolean(distance > 0 ? .union : .subtract, target: base, tool: slab)
         return (result, fuzzy > 0 ? "offset succeeded only after loosening tolerance to \(fuzzy)mm" : nil)
 
+    case .split(let node, let origin, let normal):
+        let base = try shape(for: node)
+        // A box on the kept side, well past the body, intersected with it.
+        let bounds = try base.boundingBox()
+        let size = max(bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y, bounds.max.z - bounds.min.z)
+        let reach = 4 * size + 10
+        let datum = Datum(origin: origin, normal: normal)
+        let corner = Point3(x: origin.x - (datum.xAxis.x + datum.yAxis.x) * reach,
+                            y: origin.y - (datum.xAxis.y + datum.yAxis.y) * reach,
+                            z: origin.z - (datum.xAxis.z + datum.yAxis.z) * reach)
+        let side = try Shape.makeBox(dx: 2 * reach, dy: 2 * reach, dz: reach)
+            .transformed(by: .placement(origin: corner, datum: datum))
+        let (kept, _, fuzzy) = try Shape.boolean(.intersect, target: base, tool: side)
+        guard kept.volume > 1e-9 else {
+            throw KernelError(message: "nothing of the body is on this side of the plane")
+        }
+        return (kept, fuzzy > 0 ? "split only after loosening tolerance to \(fuzzy)mm" : nil)
+
     case .replaceFace(let node, let point, let normal, let target):
         let base = try shape(for: node)
         let index = try base.planarFace(nearestTo: point, facing: normal).faceIndex

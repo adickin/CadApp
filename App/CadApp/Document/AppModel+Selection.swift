@@ -168,6 +168,9 @@ extension AppModel {
             case .pattern where !hasPatternSession: applyPattern()
             case .mirror where mirrorSessionNode == nil: refreshMirrorSession()
             case .replaceFace where replaceFacePlan != nil: applyReplaceFace()
+            case .split:
+                // Refused (the plane misses the body): the tool stays open to pick another.
+                guard applySplit() else { return }
             case .sketch: cancelChoosingSurface()
             default: break
             }
@@ -341,6 +344,8 @@ extension AppModel {
             measureTap(item)
         case .mirror?:
             mirrorTap(item)
+        case .split?:
+            splitTap(item)
         case .pattern?:
             patternTap(item)
         case .fillet?:
