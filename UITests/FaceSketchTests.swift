@@ -25,9 +25,8 @@ final class FaceSketchTests: XCTestCase {
         app.useTool("circle", in: "sketch")
         app.centre.press(forDuration: 0.3, thenDragTo: app.at(c.x + 45, c.y)); sleep(1)
         app.at(c.x - 15, c.y + 10).tap(); sleep(1) // inside the circle: select its region
-        app.buttons["More"].tap(); sleep(1) // a popover on iPhone
-        app.buttons["New Body"].tap(); sleep(1) // Auto would join it to the box (U5)
-        app.at(600, 60).tap(); sleep(1) // close the popover
+        app.buttons["extrude.result"].tap(); sleep(1) // the result drop-down
+        app.buttons["extrude.result.New Body"].tap(); sleep(1) // Auto would join it to the box (U5)
         app.buttons["extrude.apply"].tap(); sleep(2)
         app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["Body 2"].exists, "the extrusion should be a body of its own")
@@ -81,12 +80,11 @@ final class FaceSketchTests: XCTestCase {
         // Inside the circle, clear of its centre point (12pt grab radius) and
         // its outline (10pt hit radius).
         app.at(top.x - 20, top.y).tap(); sleep(1)
-        // "More: new body" -- the last extrude's choice carries over, and the
-        // button says so.
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'More'")).firstMatch.tap(); sleep(1)
-        app.buttons["Join"].tap(); sleep(1)
-        app.at(600, 60).tap(); sleep(1) // close the popover
-        app.buttons["Extrude and Join"].tap(); sleep(2)
+        // The last extrude's choice carries over: the drop-down says New Body.
+        XCTAssertEqual(app.buttons["extrude.result"].value as? String, "New Body")
+        app.buttons["extrude.result"].tap(); sleep(1)
+        app.buttons["extrude.result.Join"].tap(); sleep(1)
+        app.buttons["extrude.apply"].tap(); sleep(2)
         app.showSidebar("Outliner")
         XCTAssertTrue(app.buttons["Body 1"].exists)
         XCTAssertTrue(app.buttons["Body 2"].exists)

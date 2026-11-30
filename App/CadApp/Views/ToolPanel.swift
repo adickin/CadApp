@@ -58,6 +58,14 @@ struct ToolPanelContent: View {
     /// (choosing where to sketch).
     @ViewBuilder
     private func panelHeader(_ title: String, confirms: Bool = true) -> some View {
+        panelHeader(confirms: confirms) { Text(title).font(.headline).lineLimit(1) }
+    }
+
+    /// One row: `leading` -- a title, or the panel's own controls (Fillet ▾
+    /// and its radius) -- then ✕ and ✓ (in the iPhone row they used to stack
+    /// under the title, 54 pt tall).
+    @ViewBuilder
+    private func panelHeader<Leading: View>(confirms: Bool = true, @ViewBuilder leading: () -> Leading) -> some View {
         let buttons = HStack(spacing: 6) {
             Button { model.cancelPanel() } label: {
                 Image(systemName: "xmark")
@@ -81,17 +89,10 @@ struct ToolPanelContent: View {
                 .accessibilityIdentifier("panel.done")
             }
         }
-        if isSheet {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline).lineLimit(1)
-                buttons
-            }
-        } else {
-            HStack {
-                Text(title).font(.headline).lineLimit(1)
-                Spacer()
-                buttons
-            }
+        HStack(spacing: 8) {
+            leading()
+            if !isSheet { Spacer(minLength: 4) }
+            buttons
         }
     }
 
@@ -361,19 +362,19 @@ struct ToolPanelContent: View {
     @ViewBuilder
     private var extrudeEditor: some View {
         if let step = model.selectedExtrude, case .extrude(_, _, _, let direction) = step.operation {
-            panelHeader("Extrusion")
-            if direction != .through {
-                NumericField(title: "Distance", value: $model.extrudeEditDistance) {
-                    model.applyExtrudeDistance(model.extrudeEditDistance)
+            // One row (was three): which way, how far, ✕ ✓ -- the selection
+            // already says it's an extrusion.
+            panelHeader {
+                Dropdown(label: "Direction",
+                         selection: Binding(get: { direction }, set: { model.setSelectedExtrudeDirection($0) }),
+                         items: Self.directionItems(onFace: model.selectedExtrudeIsOnFace),
+                         iconOnly: true, identifier: "extrude.direction")
+                if direction != .through {
+                    NumericField(title: "Distance", value: $model.extrudeEditDistance) {
+                        model.applyExtrudeDistance(model.extrudeEditDistance)
+                    }
                 }
             }
-            SegmentedButtons(
-                selection: Binding(get: { direction }, set: { model.setSelectedExtrudeDirection($0) }),
-                options: [
-                    .init(value: .positive, title: model.selectedExtrudeIsOnFace ? "Out" : "Up"),
-                    .init(value: .negative, title: model.selectedExtrudeIsOnFace ? "Into" : "Down"),
-                    .init(value: .symmetric, title: "Both"),
-                ] + (model.selectedExtrudeIsOnFace ? [.init(value: .through, title: "Through")] : []))
         }
     }
 
@@ -456,16 +457,8 @@ struct ToolPanelContent: View {
             SketchTextEditor(model: model, text: text)
         }
 
-        if let selection = model.sketchSelectionDescription {
-            HStack {
-                Text(selection).font(.caption.weight(.semibold))
-                Spacer()
-                Button(role: .destructive) { model.deleteSketchSelection() } label: {
-                    Label("Delete", systemImage: "minus.circle").font(.caption)
-                }
-                .buttonStyle(.bordered)
-            }
-        }
+        // (What's selected, and Delete, are on the Smart menu just above --
+        // the panel repeated both, a row of its own.)
 
         // ROADMAP.md Phase U1: the dimension follows the selection -- one
         // line, one circle, two points, or a tapped dimension label.
@@ -535,32 +528,36 @@ struct ToolPanelContent: View {
                 waiting("Tap inside a shape to extrude it.")
             }
         } else if !model.isEditingExistingSketch {
-            Divider()
-            SegmentedButtons(selection: $model.sketchOpMode,
-                             options: [.init(value: .extrude, title: "Extrude"), .init(value: .revolve, title: "Revolve")])
-            if model.sketchOpMode == .extrude {
-                if model.extrudeDirection != .through {
-                    NumericField(title: "Distance", value: $model.extrudeDistance)
+            // Two short rows (one on iPhone), was up to eight: what it makes
+            // and which way as drop-downs, then how far and the button.
+            HStack(spacing: 6) {
+                Dropdown(label: "Result", selection: extrudeChoice, items: extrudeChoiceItems,
+                         actions: model.isSketchingOnAFace && model.sketchOpMode == .extrude
+                            ? [.init(title: "Cut Through", icon: "scissors", identifier: "extrude.cutThrough") {
+                                model.cutThroughSelectedRegion() }] : [],
+                         identifier: "extrude.result")
+                if model.sketchOpMode == .extrude {
+                    Dropdown(label: "Direction", selection: $model.extrudeDirection,
+                             items: Self.directionItems(onFace: model.isSketchingOnAFace),
+                             iconOnly: true, identifier: "extrude.direction")
                 }
-                // Before More, not after: opened, More's two rows pushed the
-                // button off the end of the iPhone's one-row panel (found by
-                // the U13 UI tests).
-                Button(model.selectedRegionIsBuilt ? "Update" : Self.extrudeButtonTitle(for: model.extrudeResult)) { model.extrudeSelectedRegion() }
+            }
+            HStack(spacing: 6) {
+                if model.sketchOpMode == .extrude {
+                    if model.extrudeDirection != .through {
+                        NumericField(title: "Distance", value: $model.extrudeDistance)
+                    }
+                    Button(model.selectedRegionIsBuilt ? "Update" : Self.extrudeButtonTitle(for: model.extrudeResult)) {
+                        model.extrudeSelectedRegion()
+                    }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("extrude.apply")
-                // Round 5 (Adam: "a cut that makes a hole through the object
-                // it's on -- how?"): the hole, in one tap, on a face.
-                if model.isSketchingOnAFace, model.extrudeDirection != .through {
-                    Button("Cut Through") { model.cutThroughSelectedRegion() }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("extrude.cutThrough")
+                } else {
+                    NumericField(title: "Angle", value: $model.revolveAngle, unit: "°")
+                    Button(model.selectedRegionIsBuilt ? "Update" : "Revolve") { model.revolveSelectedRegion() }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("revolve.apply")
                 }
-                ExtrudeMoreOptions(model: model)
-            } else {
-                NumericField(title: "Angle", value: $model.revolveAngle, unit: "°")
-                Button(model.selectedRegionIsBuilt ? "Update" : "Revolve") { model.revolveSelectedRegion() }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("revolve.apply")
             }
             if model.sketchOpMode == .extrude, model.extrudeResult == .cut, model.extrudeDirection == .positive {
                 // Easy to do by accident after overriding the direction, and
@@ -571,10 +568,53 @@ struct ToolPanelContent: View {
         }
     }
 
+    /// Extrude's result and Revolve, one choice: what a region becomes.
+    private enum ExtrudeChoice: Hashable { case auto, newBody, join, cut, revolve }
+
+    private var extrudeChoice: Binding<ExtrudeChoice> {
+        Binding(get: {
+            if model.sketchOpMode == .revolve { return .revolve }
+            switch model.extrudeResult {
+            case .auto: return .auto
+            case .newBody: return .newBody
+            case .join: return .join
+            case .cut: return .cut
+            }
+        }, set: { choice in
+            if choice == .revolve { model.sketchOpMode = .revolve; return }
+            model.sketchOpMode = .extrude
+            switch choice {
+            case .auto: model.extrudeResult = .auto
+            case .newBody: model.extrudeResult = .newBody
+            case .join: model.extrudeResult = .join
+            case .cut:
+                model.extrudeResult = .cut
+                // A cut out of the face removes nothing: picking Cut means into it.
+                if model.isSketchingOnAFace, model.extrudeDirection == .positive { model.extrudeDirection = .negative }
+            case .revolve: break
+            }
+        })
+    }
+
+    private var extrudeChoiceItems: [Dropdown<ExtrudeChoice>.Item] {
+        [.init(value: .auto, title: "Extrude", icon: "square.stack.3d.up"),
+         .init(value: .newBody, title: "New Body", icon: "plus.square.on.square"),
+         .init(value: .join, title: "Join", icon: "square.on.square.squareshape.controlhandles"),
+         .init(value: .cut, title: "Cut", icon: "minus.square"),
+         .init(value: .revolve, title: "Revolve", icon: "arrow.triangle.2.circlepath")]
+    }
+
+    static func directionItems(onFace: Bool) -> [Dropdown<ExtrudeDirection>.Item] {
+        [.init(value: .positive, title: onFace ? "Out" : "Up", icon: "arrow.up"),
+         .init(value: .negative, title: onFace ? "Into" : "Down", icon: "arrow.down"),
+         .init(value: .symmetric, title: "Both", icon: "arrow.up.and.down")]
+            + (onFace ? [.init(value: .through, title: "Through", icon: "arrow.down.to.line")] : [])
+    }
+
     private static func extrudeButtonTitle(for result: ExtrudeResult) -> String {
         switch result {
         case .auto, .newBody: return "Extrude"
-        case .join: return "Extrude and Join"
+        case .join: return "Extrude"
         case .cut: return "Cut"
         }
     }
@@ -583,86 +623,28 @@ struct ToolPanelContent: View {
 
     @ViewBuilder
     private var filletInspector: some View {
-        panelHeader(model.filletChamferKind == .fillet ? "Fillet" : "Chamfer")
-        SegmentedButtons(selection: $model.filletChamferKind,
-                         options: [.init(value: .fillet, title: "Fillet"), .init(value: .chamfer, title: "Chamfer")])
-        if let body = model.filletTarget {
+        // One row (was four): Fillet ▾ / Chamfer ▾ in place of a title and a
+        // segmented control saying the same, its size, ✕ ✓.
+        panelHeader {
+            Dropdown(label: "Kind", selection: $model.filletChamferKind,
+                     items: [.init(value: .fillet, title: "Fillet", icon: "rectangle.roundedtop"),
+                             .init(value: .chamfer, title: "Chamfer", icon: "skew")],
+                     identifier: "fillet.kind")
+            if model.filletTarget != nil {
+                NumericField(title: model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue) {
+                    // With a step already made, a typed value changes it (U8).
+                    if model.hasFilletSession { model.applyFilletOrChamfer() }
+                }
+            }
+        }
+        if model.filletTarget != nil {
             // No edges tapped rounds every edge (U13: no All / Tap switch).
             let edges = model.pickedEdgePoints.count
-            Text(edges == 0 ? "\(body.name): every edge -- or tap edges to pick them."
-                 : "\(body.name): \(edges) edge\(edges == 1 ? "" : "s")")
-                .font(.caption).foregroundStyle(.muted).panelText()
-            NumericField(title: model.filletChamferKind == .fillet ? "Radius" : "Distance", value: $model.filletChamferValue) {
-                // With a step already made, a typed value changes it (U8).
-                if model.hasFilletSession { model.applyFilletOrChamfer() }
-            }
+            Text(edges == 0 ? "Every edge -- or tap edges to pick them." : "\(edges) edge\(edges == 1 ? "" : "s")")
+                .font(.caption2).foregroundStyle(.muted).panelText()
         } else {
             waiting("Tap a body or its edges.")
         }
-    }
-}
-
-/// Extrude's direction and what it makes, folded away (U13). In the
-/// iPhone's one-row panel they open in a popover: unfolded inline they ran
-/// off the end of the row, out of reach (found by the U13 UI tests).
-private struct ExtrudeMoreOptions: View {
-    @ObservedObject var model: AppModel
-    @State private var open = false
-    @Environment(\.toolPanelIsSheet) private var isSheet
-
-    var body: some View {
-        if isSheet {
-            Button(summary) { open = true }
-                .font(.caption)
-                .buttonStyle(.bordered)
-                .popover(isPresented: $open) {
-                    options
-                        .padding(12)
-                        .environment(\.toolPanelIsSheet, false)
-                        .presentationCompactAdaptation(.popover)
-                }
-        } else {
-            DisclosureGroup(isExpanded: $open) {
-                options.padding(.top, 4)
-            } label: {
-                Text(summary).font(.caption)
-            }
-        }
-    }
-
-    private var options: some View {
-            VStack(alignment: .leading, spacing: 8) {
-                SegmentedButtons(
-                    selection: $model.extrudeDirection,
-                    options: [
-                        .init(value: .positive, title: model.isSketchingOnAFace ? "Out" : "Up"),
-                        .init(value: .negative, title: model.isSketchingOnAFace ? "Into" : "Down"),
-                        .init(value: .symmetric, title: "Both"),
-                    ] + (model.isSketchingOnAFace ? [.init(value: .through, title: "Through")] : []))
-                SegmentedButtons(
-                    selection: $model.extrudeResult,
-                    options: [
-                        .init(value: .auto, title: "Auto"),
-                        .init(value: .newBody, title: "New Body"),
-                        .init(value: .join, title: "Join"),
-                        .init(value: .cut, title: "Cut"),
-                    ])
-            }
-    }
-
-    /// What's chosen, so a non-default choice isn't hidden behind the fold.
-    private var summary: String {
-        var parts: [String] = []
-        if model.extrudeDirection == .symmetric { parts.append("both ways") }
-        else if model.extrudeDirection == .through { parts.append("through") }
-        else if model.extrudeDirection == .negative, model.extrudeResult != .cut { parts.append(model.isSketchingOnAFace ? "into" : "down") }
-        switch model.extrudeResult {
-        case .auto: break
-        case .newBody: parts.append("new body")
-        case .join: parts.append("join")
-        case .cut: parts.append("cut")
-        }
-        return parts.isEmpty ? "More" : "More: " + parts.joined(separator: ", ")
     }
 }
 

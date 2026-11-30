@@ -51,6 +51,13 @@ public struct SketchText: Codable, Hashable, Sendable {
     /// The height of a capital letter, mm.
     public var height: Double
     public var placement: Placement
+    /// The box round its letters (Adam: "drawing a box around it, then I
+    /// can select which line I want to set a constraint on -- the left
+    /// letter 3 mm from the left side of a box"): four construction lines
+    /// held to the text, so they dimension, line up and centre like any
+    /// other. Straight text only; absent in older files until it's fitted
+    /// (`Sketch.fitTextBox`).
+    public var box: SketchTextBox?
 
     public init(string: String, fontName: String = TextOutline.defaultFontName, height: Double = 5, placement: Placement) {
         self.string = string
@@ -456,6 +463,7 @@ extension Sketch {
             l.entities.removeAll { ids.contains($0) }
             return l.entities.isEmpty ? nil : l
         }
+        dropBrokenTextBoxes()
     }
 
     /// Removes standalone points (no entity uses them) and what constrains them.

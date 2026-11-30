@@ -54,7 +54,7 @@ final class SketchCentreUITests: XCTestCase {
         // The text first: with more tools used the rail scrolls Text away.
         app.useTool("text", in: "sketch")
         app.at(c.x + 45, c.y - 60).tap(); sleep(1)
-        app.at(600, 60).tap(); sleep(1)              // the keyboard away
+        app.tapClear()              // the keyboard away
         app.useTool("circle", in: "sketch")
         app.centre.press(forDuration: 0.3, thenDragTo: app.at(c.x + 110, c.y)); sleep(1)
         app.useTool("rectangle", in: "sketch")
@@ -63,14 +63,14 @@ final class SketchCentreUITests: XCTestCase {
         app.at(c.x, c.y - 110).tap(); sleep(1)
         app.buttons["smart.centre"].tap(); sleep(2)
         app.at(700, 330).tap(); sleep(1)
-        app.at(c.x + 45, c.y - 60).tap(); sleep(1)   // the text
+        app.at(c.x + 45, c.y - 70).tap(); sleep(1)   // the letters, above the baseline
         app.at(c.x - 20, c.y + 15).tap(); sleep(1)   // then the rectangle
         let lineUp = app.buttons["smart.lineUpVertical"]
         XCTAssertTrue(lineUp.exists, "text and a shape offer Line Up Vertically")
         lineUp.tap(); sleep(2)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'conflicts' OR label CONTAINS 'no middle'")).firstMatch.exists)
         app.at(700, 330).tap(); sleep(1)
-        app.at(c.x, c.y - 60).tap(); sleep(1)        // where the text is now: straight above the centre
+        app.at(c.x, c.y - 70).tap(); sleep(1)        // where the text is now: straight above the centre
         XCTAssertTrue(app.textFields["text.string"].exists, "the text moved over, still above")
         app.showSidebar("Constraints")
         XCTAssertTrue(app.buttons["constraint.Lined up vertically"].exists)

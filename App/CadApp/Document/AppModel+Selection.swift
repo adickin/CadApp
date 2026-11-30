@@ -258,9 +258,15 @@ extension AppModel {
         // away -- it used to stay up until "Done", sitting on the face you'd
         // want to tap next.
         if selectedExtrudeID != nil { selectExtrude(nil) }
-        // U13: a tap on a face right beside an edge picks the edge.
+        // U13: a tap on a face right beside an edge picks the edge -- and so
+        // does one just off the model beside it: a box's back edges are its
+        // outline, with nothing behind them, and a tap a hair outside one was
+        // a tap on empty space, which cleared every edge picked so far
+        // (Adam: "say I wanted to pick all top 4 edges -- I cannot").
         var tap = tap
-        if case .face? = tap.pick, selectionFilter.edges, let edge = tap.touchedEdge, selectionItem(for: edge) != nil {
+        let offModel = tap.pick == nil
+        if offModel || { if case .face? = tap.pick { return true } else { return false } }(),
+           selectionFilter.edges, let edge = tap.touchedEdge, selectionItem(for: edge) != nil {
             tap = CanvasTap(pick: edge, sketchPoint: tap.sketchPoint, intent: tap.intent, ray: tap.ray,
                             nearbyEdge: tap.nearbyEdge, touchedEdge: nil)
         }
@@ -290,7 +296,7 @@ extension AppModel {
                 }
                 return
             }
-            if tap.intent == .select, !multiSelect { selection.clear() }
+            if tap.intent == .select { selection.clear() }
             // Double-tapping the ground grid looks straight down on it.
             if tap.intent == .lookAt, let ray = tap.ray, groundGridHit(ray) {
                 camera.perform?(.standard(.top, bounds: sceneBounds))
@@ -352,17 +358,28 @@ extension AppModel {
         }
     }
 
-    /// A plain tap (U13): it replaces the selection, as everywhere else -- a
-    /// tap on what's already the whole selection leaves it, so a double-tap's
-    /// two taps don't select and then deselect. With Select Multiple on, a tap
-    /// adds the item or takes it away (what every tap did before U13).
+    /// A plain tap adds what it's on to the selection, or takes it out if
+    /// it's in (Adam: "right now I can only select one edge at a time -- I'd
+    /// like to select multiple edges and then fillet them"). A tap on empty
+    /// space clears. U13 had a tap replace the selection, with Select
+    /// Multiple to add; that was for a face starting Push/Pull by itself,
+    /// which it no longer does -- and the sketch's taps always added.
+    ///
+    /// A double-tap delivers two single taps first (`MetalView`): the
+    /// second, on what the first just added, leaves it in, so a double-tap
+    /// to look at a face doesn't deselect it.
     func tapSelect(_ item: SelectionItem) {
-        if multiSelect {
-            selection.tap(item)
-        } else if !(selection.count == 1 && selection.items[0].matches(item)) {
-            selection.set([item])
+        let now = Date()
+        defer { lastTapAdded = (item, now) }
+        if selection.items.contains(where: { $0.matches(item) }), let last = lastTapAdded,
+           last.item.matches(item), now.timeIntervalSince(last.time) < Self.doubleTapInterval {
+            return
         }
+        selection.tap(item)
     }
+
+    /// Longer than UIKit's double-tap window, shorter than a deliberate second tap.
+    static let doubleTapInterval: TimeInterval = 0.4
 
     /// The selection item a pick names: a face by its centroid (and normal,
     /// when flat), an edge by its midpoint, both on the body that owns them.
@@ -372,11 +389,14 @@ extension AppModel {
             guard let range = bodyRanges.first(where: { $0.faces.contains(index) }),
                   let body = bodies.first(where: { $0.head == range.nodeID }) else { return nil }
             let local = index - range.faces.lowerBound
+            // Named by a point *on* the face (its centre of mass can be in a
+            // hole through it -- then a pocket's floor was the face nearer to
+            // that point, and the floor got highlighted, pushed, sketched on).
+            guard let point = try? range.shape.pointInFace(at: local) else { return nil }
             if let plane = try? range.shape.planarFace(at: local) {
-                return .face(body: body.base, point: plane.origin, normal: plane.normal)
+                return .face(body: body.base, point: point, normal: plane.normal)
             }
-            guard let centroid = try? range.shape.faceCentroid(at: local) else { return nil }
-            return .face(body: body.base, point: centroid, normal: nil)
+            return .face(body: body.base, point: point, normal: nil)
         case .edge(let index):
             guard let range = bodyRanges.first(where: { $0.edges.contains(index) }),
                   let body = bodies.first(where: { $0.head == range.nodeID }),
@@ -473,7 +493,14 @@ extension AppModel {
                     updated.remove { $0.matches(item) }
                     continue
                 }
-                updated.replace(item, with: .face(body: base, point: plane.origin, normal: plane.normal))
+                let onFace = (try? shape.pointInFace(at: plane.faceIndex)) ?? plane.origin
+                let refreshed = SelectionItem.face(body: base, point: onFace, normal: plane.normal)
+                // Two picks that now name one face (an edit merged them) stay one.
+                if updated.items.contains(where: { $0 != item && $0.matches(refreshed) }) {
+                    updated.remove { $0 == item }
+                } else {
+                    updated.replace(item, with: refreshed)
+                }
             }
         }
         if updated != selection { selection = updated }
@@ -509,14 +536,7 @@ extension AppModel {
     /// Which face of `shape` a face item names: a flat one by plane, a curved
     /// one by nearest centroid.
     private static func faceIndex(in shape: Shape, point: Point3, normal: Vector3?) -> Int? {
-        if let normal { return try? shape.planarFace(nearestTo: point, facing: normal).faceIndex }
-        var best: (index: Int, distance: Double)?
-        for i in 0..<shape.faceCount {
-            guard (try? shape.planarFace(at: i)) == nil, let c = try? shape.faceCentroid(at: i) else { continue }
-            let d = (c.x - point.x) * (c.x - point.x) + (c.y - point.y) * (c.y - point.y) + (c.z - point.z) * (c.z - point.z)
-            if best == nil || d < best!.distance { best = (i, d) }
-        }
-        return best?.index
+        try? shape.faceIndex(nearestTo: point, normal: normal)
     }
 
     /// Called by `selection`'s didSet.

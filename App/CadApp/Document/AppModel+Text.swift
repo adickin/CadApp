@@ -40,6 +40,44 @@ extension AppModel {
         return nil
     }
 
+    /// A text box's side a tap at `point` picks: within a fingertip of it
+    /// outside the box, or -- inside -- close by it, the closer the smaller
+    /// the box, so the letters' middle stays the text (Adam: "I can select
+    /// the top line but not the bottom or sides": the text's own tap area,
+    /// padded past its letters, covered them).
+    func textBoxLine(at point: Point2) -> SketchEntityID? {
+        guard let sketch = activeSketch else { return nil }
+        func position(_ id: SketchPointID) -> Point2? { solvedSketch?.points[id] ?? sketch.points[id] }
+        var best: (id: SketchEntityID, distance: Double)?
+        for text in sketch.texts.values {
+            guard let box = text.box else { continue }
+            let corners = box.corners.compactMap(position)
+            guard corners.count == 4 else { continue }
+            // On screen, in points (`SketchScreenMetric`).
+            let metric = screenMetric
+            func side(_ a: Point2, _ b: Point2) -> Double { metric.length(Point2(x: b.x - a.x, y: b.y - a.y)) }
+            let short = min(side(corners[0], corners[1]), side(corners[0], corners[3]))
+            let reach = Self.isInside(point, quad: corners) ? min(Self.selectionRadiusPoints, short / 4) : Self.selectionRadiusPoints
+            for (i, line) in box.lines.enumerated() {
+                let d = metric.distance(from: point, toSegment: corners[i], corners[(i + 1) % 4])
+                if d <= reach, best == nil || d < best!.distance { best = (line, d) }
+            }
+        }
+        return best?.id
+    }
+
+    private static func isInside(_ p: Point2, quad: [Point2]) -> Bool {
+        var sign = 0.0
+        for i in 0..<4 {
+            let a = quad[i], b = quad[(i + 1) % 4]
+            let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+            if cross != 0 {
+                if sign == 0 { sign = cross } else if (cross > 0) != (sign > 0) { return false }
+            }
+        }
+        return true
+    }
+
     // MARK: - Placing
 
     /// The Text tool: along the one selected circle or arc, else armed to
@@ -98,6 +136,7 @@ extension AppModel {
         text.fontName = lastTextFont
         let id = SketchTextID()
         sketch.texts[id] = text
+        sketch.fitTextBox(id, solved: solvedSketch)
         activeSketch = sketch
         resolveActiveSketch()
         selection.set([.sketchRegion(SketchRegionRef(seedPoint: .zero, text: id))])
@@ -127,8 +166,9 @@ extension AppModel {
         guard text != sketch.texts[id] else { return }
         if !text.fontName.isEmpty { lastTextFont = text.fontName }
         sketch.texts[id] = text
+        sketch.fitTextBox(id, solved: solvedSketch) // new words, size or turn: the box follows
         activeSketch = sketch
-        updateSketchRenderGeometry()
+        resolveActiveSketch()
     }
 
     /// Whether `id` is text along a circle (its panel shows Outside / Inside

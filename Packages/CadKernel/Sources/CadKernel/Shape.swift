@@ -22,7 +22,10 @@ public final class Shape {
     /// per edge. Never fails (matches k_make_box's contract). Datum/origin
     /// placement is applied separately via `transformed(by:)`.
     public static func box(dx: Double, dy: Double, dz: Double) -> Shape {
-        guard let raw = k_make_box(dx, dy, dz) else {
+        // A size of 0 (or less) has no box: a sliver stands in rather than
+        // stopping the app (it was a fatalError -- a typed 0 crashed it).
+        let floor = 1e-6
+        guard let raw = k_make_box(max(dx, floor), max(dy, floor), max(dz, floor)) else {
             fatalError("k_make_box failed for dx=\(dx) dy=\(dy) dz=\(dz)")
         }
         return Shape(handle: raw)
@@ -295,14 +298,23 @@ public final class Shape {
     /// is nearest (ROADMAP.md Phase U11: offsetting a curved face).
     public func faceIndex(nearestTo point: Point3, normal: Vector3?) throws -> Int {
         if let normal { return try planarFace(nearestTo: point, facing: normal).faceIndex }
-        var best: (index: Int, distance: Double)?
-        for i in 0..<faceCount where (try? planarFace(at: i)) == nil {
-            let c = try faceCentroid(at: i)
-            let d = (c.x - point.x) * (c.x - point.x) + (c.y - point.y) * (c.y - point.y) + (c.z - point.z) * (c.z - point.z)
-            if best == nil || d < best!.distance { best = (i, d) }
+        // By distance to each curved face itself (a pipe's inner and outer
+        // walls have the same centre of mass).
+        var index: UInt32 = 0
+        try check(k_curved_face_at_point(handle, point.x, point.y, point.z, &index))
+        return Int(index)
+    }
+
+    /// A point on face `index` -- inside it, never in a hole through it --
+    /// that names the face in a selection (`SelectionItem.face`). A flat
+    /// face's centre of mass, which named it before, sat in its hole for a
+    /// plate round a pocket, and the pocket's floor was nearer to it.
+    public func pointInFace(at index: Int) throws -> Point3 {
+        var p = [0.0, 0.0, 0.0]
+        try p.withUnsafeMutableBufferPointer { buffer in
+            try check(k_point_in_face(handle, UInt32(index), buffer.baseAddress))
         }
-        guard let best else { throw KernelError(message: "no curved face left near the one picked") }
-        return best.index
+        return Point3(x: p[0], y: p[1], z: p[2])
     }
 
     /// Face `index`'s outward normal at the point of it nearest `point`.

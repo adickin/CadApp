@@ -319,6 +319,15 @@ fragment EdgeFragmentOut fragment_edge(EdgeVertexOut in [[stage_in]],
     // Phase 6a) -- a saturated green that reads as "this face is armed",
     // clearly apart from the sketch-stroke blue it's drawn on top of and
     // from the snap-highlight cyan.
+    // What a Pencil tap would pick in the open sketch, as it hovers -- the
+    // model's hover orange.
+    if (uniforms.lineKind == 12) {
+        EdgeFragmentOut out;
+        out.color = float4(1.0, 0.65, 0.15, 1.0);
+        out.id = 0;
+        return out;
+    }
+
     if (uniforms.lineKind == 5) {
         EdgeFragmentOut out;
         out.color = float4(0.35, 0.95, 0.45, 1.0);

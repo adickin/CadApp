@@ -98,7 +98,7 @@ extension AppModel {
     /// A tap with Trim armed: cuts the piece of the line, circle or arc under it.
     func trim(at point: Point2) {
         guard var sketch = activeSketch, let solved = solvedSketch,
-              let id = nearestSketchEntity(to: point) else { return }
+              let id = nearestSketchEntity(to: point), !sketch.textBoxLines.contains(id) else { return } // not a text's box
         guard SketchTrim.trim(id, at: point, in: &sketch, solved: solved) else { return }
         selection.clear()
         activeSketch = sketch
@@ -113,7 +113,7 @@ extension AppModel {
     /// grows from its nearer end to the next curve it meets.
     func extend(at point: Point2) {
         guard var sketch = activeSketch, let solved = solvedSketch,
-              let id = nearestSketchEntity(to: point) else { return }
+              let id = nearestSketchEntity(to: point), !sketch.textBoxLines.contains(id) else { return } // not a text's box
         guard SketchTrim.extend(id, at: point, in: &sketch, solved: solved) else {
             sketchErrorMessage = "Nothing ahead to extend to -- or that end is joined to something else."
             return
@@ -271,7 +271,7 @@ extension AppModel {
     /// or back if they all are already.
     func toggleConstruction() {
         guard var sketch = activeSketch else { return }
-        let ids = Set(selection.entities)
+        let ids = Set(selection.entities).subtracting(sketch.textBoxLines) // a text box stays construction
         guard !ids.isEmpty else { return }
         if ids.isSubset(of: sketch.construction) { sketch.construction.subtract(ids) } else { sketch.construction.formUnion(ids) }
         applySketchEdit(sketch)
@@ -316,7 +316,9 @@ extension AppModel {
     /// Every constraint in the open sketch, for the sidebar's Constraints page.
     var constraintRows: [ConstraintRow] {
         guard let sketch = activeSketch else { return [] }
+        let boxOwn = sketch.textBoxConstraints // the text's, not the user's
         return sketch.constraints
+            .filter { !boxOwn.contains($0.key) }
             .sorted { $0.key.uuid.uuidString < $1.key.uuid.uuidString }
             .map { id, c in
                 ConstraintRow(id: id, symbol: ConstraintGlyphs.symbol(for: c, in: sketch)?.rawValue ?? Self.dimensionSymbol(c),

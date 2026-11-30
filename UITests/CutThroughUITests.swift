@@ -22,9 +22,10 @@ final class CutThroughUITests: XCTestCase {
         app.at(c.x - 70, c.y - 25).press(forDuration: 0.3, thenDragTo: app.at(c.x + 70, c.y + 25)); sleep(1)
         app.useTool("text", in: "sketch")
         app.at(c.x, c.y + 75).tap(); sleep(1)
-        app.at(600, 60).tap(); sleep(1)               // clear the selection
+        app.tapClear()               // clear the selection
         app.at(c.x + 35, c.y - 10).tap(); sleep(1) // inside the rectangle, clear of its glyphs
         XCTAssertTrue(app.staticTexts["1 shape"].exists)
+        app.buttons["extrude.result"].tap(); sleep(1) // the result drop-down
         let through = app.buttons["extrude.cutThrough"]
         XCTAssertTrue(through.exists, "a shape on a face offers Cut Through")
         through.tap(); sleep(3)

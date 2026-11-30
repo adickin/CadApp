@@ -57,18 +57,20 @@ final class LayoutUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Finish Sketch"].exists)
     }
 
-    /// A segment inside the panel takes a tap (Phase 6k): Fillet's
-    /// Fillet / Chamfer choice (U13: Chamfer is no longer a tool of its own).
+    /// Fillet's Fillet / Chamfer choice (U13: Chamfer is no longer a tool of
+    /// its own) -- a drop-down in the panel's one row since Adam asked for one.
     @MainActor
-    func testFilletChamferSegmentTakesATap() throws {
+    func testFilletChamferDropDownTakesATap() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         app.useTool("fillet", in: "modify")
         XCTAssertTrue(app.buttons["field.Radius"].exists)
-        let panel = app.descendants(matching: .any)["toolPanel"] // the Smart menu has a "Fillet" too
-        panel.buttons["Chamfer"].tap(); sleep(1)
-        XCTAssertTrue(app.buttons["field.Distance"].exists, "segment did not take the tap")
-        panel.buttons["Fillet"].tap(); sleep(1)
+        app.buttons["fillet.kind"].tap(); sleep(1)
+        app.buttons["fillet.kind.Chamfer"].tap(); sleep(1)
+        XCTAssertTrue(app.buttons["field.Distance"].exists, "the drop-down did not take the tap")
+        XCTAssertEqual(app.buttons["fillet.kind"].value as? String, "Chamfer")
+        app.buttons["fillet.kind"].tap(); sleep(1)
+        app.buttons["fillet.kind.Fillet"].tap(); sleep(1)
         XCTAssertTrue(app.buttons["field.Radius"].exists)
     }
 

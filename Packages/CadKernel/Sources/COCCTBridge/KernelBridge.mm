@@ -50,6 +50,8 @@
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BOPTools_AlgoTools3D.hxx>
+#include <IntTools_Context.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepBndLib.hxx>
@@ -514,6 +516,11 @@ KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, doubl
         // joined to a cylinder: 112 -> 90 ms on the Mac). Oriented boxes
         // were measured too and didn't help.
         operation->SetRunParallel(true);
+        // Leave the inputs alone: without this the operation may change the
+        // tolerances of the arguments' own sub-shapes in place -- and those
+        // are cached shapes the main thread is reading (picking,
+        // highlighting) while this runs.
+        operation->SetNonDestructive(true);
         operation->Build();
 
         if (!operation->IsDone()) {
@@ -1207,6 +1214,16 @@ KResult k_edge_polylines(const KShape* shape, double deflection, KEdgePolylinesO
             if (BRep_Tool::Degenerated(edge)) {
                 continue; // e.g. a cone apex -- zero-length, nothing to draw
             }
+            // A seam (where a cylinder's surface wraps round to meet itself)
+            // isn't an edge anyone drew: drawn, it could be picked, and a
+            // fillet on it fails.
+            if (edgeFaces.Contains(edge)) {
+                bool seam = false;
+                for (const TopoDS_Shape& f : edgeFaces.FindFromKey(edge)) {
+                    if (BRep_Tool::IsClosed(edge, TopoDS::Face(f))) { seam = true; break; }
+                }
+                if (seam) continue;
+            }
 
             std::vector<gp_Pnt> pts;
 
@@ -1868,6 +1885,79 @@ KResult k_thicken_face(const KShape* shape, uint32_t faceIndex, double distance,
     return result;
 }
 
+KResult k_point_in_face(const KShape* shape, uint32_t faceIndex, double outPoint[3]) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_point_in_face: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        if (faceIndex >= faces.size()) {
+            setError(result, "k_point_in_face: face index is out of range for this shape");
+            return result;
+        }
+        gp_Pnt p;
+        gp_Pnt2d uv;
+        occ::handle<IntTools_Context> context = new IntTools_Context();
+        if (BOPTools_AlgoTools3D::PointInFace(faces[faceIndex], p, uv, context) != 0) {
+            // No interior point found (shouldn't happen for a valid face):
+            // fall back on the centre of mass.
+            GProp_GProps props;
+            BRepGProp::SurfaceProperties(faces[faceIndex], props);
+            p = props.CentreOfMass();
+        }
+        outPoint[0] = p.X();
+        outPoint[1] = p.Y();
+        outPoint[2] = p.Z();
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    } catch (...) {
+        setError(result, "k_point_in_face: unexpected failure");
+    }
+    return result;
+}
+
+KResult k_curved_face_at_point(const KShape* shape, double px, double py, double pz, uint32_t* outIndex) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (shape == nullptr) {
+        setError(result, "k_curved_face_at_point: shape is null");
+        return result;
+    }
+    try {
+        std::vector<TopoDS_Face> faces = enumerateFaces(shape->shape);
+        TopoDS_Vertex target = BRepBuilderAPI_MakeVertex(gp_Pnt(px, py, pz)).Vertex();
+        double bestDist = -1;
+        uint32_t best = 0;
+        for (uint32_t i = 0; i < faces.size(); ++i) {
+            KFacePlane plane{};
+            if (fillFacePlane(faces[i], i, plane)) continue; // flat: not a candidate
+            BRepExtrema_DistShapeShape extrema(faces[i], target);
+            if (!extrema.IsDone() || extrema.NbSolution() == 0) continue;
+            if (bestDist < 0 || extrema.Value() < bestDist) {
+                bestDist = extrema.Value();
+                best = i;
+            }
+        }
+        if (bestDist < 0) {
+            setError(result, "no curved face left near the one picked");
+            return result;
+        }
+        *outIndex = best;
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    } catch (...) {
+        setError(result, "k_curved_face_at_point: unexpected failure");
+    }
+    return result;
+}
+
 KResult k_face_centroid(const KShape* shape, uint32_t faceIndex, double outPoint[3]) {
     KResult result{};
     result.ok = false;
@@ -2315,13 +2405,17 @@ KResult k_export_stl(const KShape* shape, double deflection, const char* path) {
     }
 
     try {
-        BRepMesh_IncrementalMesh mesher(shape->shape, deflection, false, kAngularDeflection, true);
+        // A copy: meshing writes into the shape, and the one passed in is
+        // shared with the evaluator's cache and the main thread.
+        TopoDS_Shape copy = BRepBuilderAPI_Copy(shape->shape, true, false).Shape();
+        BRepMesh_IncrementalMesh mesher(copy, deflection, false, kAngularDeflection, true);
         if (!mesher.IsDone()) {
             setError(result, "STL export: tessellation did not complete");
             return result;
         }
         StlAPI_Writer writer;
-        if (!writer.Write(shape->shape, path)) {
+        writer.ASCIIMode() = false; // binary: about a fifth the size (it was writing text)
+        if (!writer.Write(copy, path)) {
             setError(result, "StlAPI_Writer::Write failed");
             return result;
         }

@@ -60,7 +60,7 @@ extension AppModel {
     func mirrorTap(_ item: SelectionItem) {
         switch item {
         case .face(let base, let point, let normal?) where modifyBody != nil:
-            mirrorPlane = .picked(origin: point, normal: normal, reference: headRef(of: base).map {
+            mirrorPlane = .picked(origin: point, normal: normal, reference: referenceNode(of: base).map {
                 .face(node: $0, point: point, normal: normal) })
         case .plane(let id):
             if let datum = doc.datums[id] { mirrorPlane = .picked(origin: datum.origin, normal: datum.normal, reference: .datum(id)) }
@@ -75,6 +75,18 @@ extension AppModel {
     /// The node a reference picked on body `base` names: the body as it is now.
     func headRef(of base: NodeID) -> NodeID? {
         bodies.first { $0.base == base }?.head
+    }
+
+    /// The node a face or edge picked on `base` names for this tool: the
+    /// body's head -- unless that's this tool's own live step (Mirror and
+    /// Pattern make theirs as soon as there's a body), whose shape is only
+    /// the preview. Then it's the step's input: naming the step itself made
+    /// it depend on itself, which crashed every evaluation (found by sweep).
+    func referenceNode(of base: NodeID) -> NodeID? {
+        guard let head = referenceNode(of: base) else { return nil }
+        if head == mirrorSessionNode, case .mirror(let input, _, _, _, _)? = doc.nodes[head]?.operation { return input }
+        if head == patternSessionNode, case .pattern(let input, _)? = doc.nodes[head]?.operation { return input }
+        return head
     }
 
     /// Mirror previews live (U13): its step is made as soon as there's a body,
@@ -153,11 +165,11 @@ extension AppModel {
         let label: String
         switch item {
         case .edge(let base, let point):
-            guard let head = headRef(of: base) else { return nil }
+            guard let head = referenceNode(of: base) else { return nil }
             reference = .edge(node: head, point: point)
             label = "a picked edge"
         case .face(let base, let point, nil):
-            guard let head = headRef(of: base) else { return nil }
+            guard let head = referenceNode(of: base) else { return nil }
             reference = .face(node: head, point: point, normal: nil)
             label = "a round face's axis"
         case .plane(let id):

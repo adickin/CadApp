@@ -58,6 +58,22 @@ extension XCUIApplication {
         sleep(1)
     }
 
+    /// A tap on empty canvas that's never under the Smart menu (which runs
+    /// along the top, centred, and widened with its grip -- (600, 60) landed
+    /// on its Delete) nor the keyboard: puts the keyboard away and clears
+    /// the selection. Sidebar closed.
+    /// With the keyboard up, the view controls ride up above it -- onto
+    /// that spot -- so the keyboard goes first, by its Return key.
+    @MainActor
+    func tapClear() {
+        if keyboards.firstMatch.exists {
+            let key = keyboards.buttons.matching(NSPredicate(format: "label IN[c] {'return', 'done', 'go'}")).firstMatch
+            if key.exists { key.tap(); sleep(1) }
+        }
+        // Still up (no Return key): a spot right of the Smart menu, under the top bar.
+        at(keyboards.firstMatch.exists ? 650 : 820, keyboards.firstMatch.exists ? 105 : 130).tap(); sleep(1)
+    }
+
     /// The tool panel's ✓.
     @MainActor
     func done() {

@@ -163,7 +163,10 @@ struct ContentView: View {
             onSketchTouchMoved: { model.sketchTouchMoved($0) },
             onSketchTouchEnded: { model.sketchTouchEnded($0) },
             onSketchTouchCancelled: { model.sketchTouchCancelled() },
+            sketchHoverOutline: { model.sketchHoverOutline(at: $0) },
             onSketchScaleChanged: { model.sketchPlaneUnitsPerPoint = $0 },
+            onSketchMetricChanged: { model.sketchScreenMetric = $0 },
+            onSketchViewMetricChanged: { model.sketchViewMetric = $0 },
             selectionHitTest: { model.isPointOnSketchSelection($0, radius: $1) },
             onLabelsProjected: { labelOverlay.labels = $0 },
             dragHandles: model.dragHandles,
@@ -303,13 +306,14 @@ struct ContentView: View {
             .frame(width: size.width - sidebarSpace - m - (sidebarOpen ? 0 : cornerInset), height: size.height - m,
                    alignment: .bottomTrailing)
 
-            ToolPanelContainer(model: model, style: style, anchor: panelAnchor, free: panelArea)
+            let screen = CGRect(origin: .zero, size: size).insetBy(dx: m, dy: m)
+            ToolPanelContainer(model: model, style: style, anchor: panelAnchor, free: panelArea, bounds: screen)
 
             // ROADMAP.md Phase U3: the Smart menu, on an edge of the canvas
             // (see `SmartMenu.atTop`), clear of the view controls.
             SmartMenu(model: model,
                       free: CGRect(x: free.minX, y: free.minY, width: max(0, free.width - Self.viewControlsWidth - m), height: free.height),
-                      atTop: style == .bottomSheet)
+                      atTop: style == .bottomSheet, bounds: screen)
 
             // ROADMAP.md Phase U10: command search, over everything.
             if model.commandSearchOpen {
@@ -360,7 +364,12 @@ struct SketchLabelLayer: View {
             SketchDimensionLabelButton(label: label, model: model, unprojector: unprojector)
                 // ROADMAP.md Phase 6l: with a draw tool armed, a stroke that
                 // starts on a label must draw, not select the label's entity.
-                .allowsHitTesting(model.toolMode == .none)
+                .allowsHitTesting(model.toolMode == .none && label.emphasized)
+                // A faint label (a size nobody set, on something not
+                // selected) lets a tap through to the canvas, which picks the
+                // nearest line: a label covering the end of the next side
+                // over picked the wrong side (Adam: "some edges, when
+                // selected, select a different edge").
         }
     }
 }

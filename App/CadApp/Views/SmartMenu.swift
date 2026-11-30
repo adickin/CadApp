@@ -19,6 +19,9 @@ struct SmartMenu: View {
     /// edge belongs to the iPhone tool sheet. Stacked above that sheet the menu
     /// landed across the middle of a 393pt-tall landscape screen, on the model.
     var atTop = false
+    /// Where it may be dragged to (`movablePanel`).
+    var bounds: CGRect = .null
+    @State private var menuWidth: CGFloat = 300
 
     static let height: CGFloat = 40
 
@@ -28,6 +31,7 @@ struct SmartMenu: View {
         let more = suggested.more.filter { AppModel.implementedTools.contains($0.id) }
         if !model.selection.isEmpty, !model.interaction.isDraggingHandle, !(shown.isEmpty && more.isEmpty) {
             HStack(spacing: 2) {
+                PanelGrip(vertical: true, id: "smartMenu.grip")
                 if let label = model.selectionLabel {
                     Text(label)
                         .font(.caption2.weight(.semibold))
@@ -67,9 +71,12 @@ struct SmartMenu: View {
             .fixedSize()
             .chromeCapsule()
             .shadow(radius: 4)
+            .background(GeometryReader { g in Color.clear.onAppear { menuWidth = g.size.width }
+                .onChange(of: g.size.width) { _, w in menuWidth = w } })
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("smartMenu")
-            .position(position)
+            .movablePanel("smartMenu", at: position, size: CGSize(width: menuWidth, height: Self.height),
+                          in: bounds.isNull ? free : bounds)
             .animation(.easeOut(duration: 0.12), value: position)
         }
     }

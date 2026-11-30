@@ -77,10 +77,17 @@ public actor Evaluator {
         var shapes: [NodeID: Result<Shape, EvaluationError>] = [:]
         var diagnostics: [NodeID: String] = [:]
         var inProgress: Set<NodeID> = []
+        var hashing: Set<NodeID> = []
 
         func hash(of id: NodeID) throws -> Int {
             if let cached = contentHashes[id] { return cached }
             guard let node = document.node(id) else { throw EvaluationError.missingNode(id) }
+            // A step that (through a picked face or edge) depends on itself is
+            // an error on that step, not endless recursion: a Mirror about its
+            // own body's face made exactly that, and overflowed the stack --
+            // on every evaluation, so on every reopen too.
+            guard hashing.insert(id).inserted else { throw EvaluationError.cycleDetected(id) }
+            defer { hashing.remove(id) }
             var hasher = Hasher()
             hasher.combine(node.operation)
             hasher.combine(node.isSuppressed)

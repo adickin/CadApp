@@ -357,10 +357,9 @@ final class AppModel: ObservableObject {
     /// an extrusion's editor or a History step. The panel's ✕ goes back to it
     /// (U13: one way to finish, one way to back out, for every tool).
     var panelStartDoc: Document?
-    /// Taps add to the selection (and take away from it) instead of
-    /// replacing it (U13). Tools that collect several picks -- Shell's faces,
-    /// Fillet's edges, Measure's two ends -- always add.
-    @Published var multiSelect = false
+    /// The last model tap's item and when -- so a double-tap's second tap
+    /// doesn't take out what its first put in (`tapSelect`).
+    var lastTapAdded: (item: SelectionItem, time: Date)?
     /// The arc form the Arc tool arms (U13: Arc and Centre Arc are one tool).
     @Published var arcForm: ToolMode = .arc
     /// The grid's spacing for the camera as it is (U13), shown beside the
@@ -657,7 +656,31 @@ final class AppModel: ObservableObject {
     /// small feature, made a 4mm circle's inside all "centre point" so its
     /// region couldn't be picked, and zoomed in, made short strokes taps.)
     var snapRadius: Double { 14 * sketchPlaneUnitsPerPoint }
-    private var selectionRadius: Double { 10 * sketchPlaneUnitsPerPoint }
+    /// How far from a line or curve a tap still picks it (nearest wins).
+    /// Was 10 pt -- too fine for a finger (Adam: "maybe I need a larger
+    /// selection area?").
+    var selectionRadius: Double { Self.selectionRadiusPoints * sketchPlaneUnitsPerPoint }
+    static let selectionRadiusPoints = 14.0
+
+    /// How the sketch plane lies on screen where the last touch landed
+    /// (`MetalView`), for measuring picks in screen points.
+    var sketchScreenMetric: SketchScreenMetric?
+    var screenMetric: SketchScreenMetric { sketchScreenMetric ?? .isotropic(sketchPlaneUnitsPerPoint) }
+    /// The same, at the middle of the view, kept current as the camera
+    /// moves: glyphs are spaced on screen with it. A turn that changes it
+    /// noticeably lays them out again.
+    var sketchViewMetric: SketchScreenMetric? {
+        didSet {
+            guard activeSketch != nil, let new = sketchViewMetric else { return }
+            guard let old = oldValue else { return updateSketchRenderGeometry() }
+            // How far a screen point's worth of plane moved, relative to it.
+            func drift(_ a: Point2, _ b: Point2) -> Double {
+                hypot(a.x - b.x, a.y - b.y) / max(hypot(b.x, b.y), 1e-12)
+            }
+            if max(drift(new.ex, old.ex), drift(new.ey, old.ey)) > 0.1 { updateSketchRenderGeometry() }
+        }
+    }
+    var viewMetric: SketchScreenMetric { sketchViewMetric ?? .isotropic(sketchPlaneUnitsPerPoint) }
     /// Movement below which a touch is a tap, not a stroke: ~8pt on screen
     /// (ROADMAP.md Phase 6l: a fixed 1mm was a couple of points when zoomed
     /// out, so an unsteady tap with a draw tool armed drew a tiny entity).
@@ -827,8 +850,10 @@ final class AppModel: ObservableObject {
         let all = solvedSketch?.points ?? activeSketch?.points ?? [:]
         // A text's anchor sits among its letters: a tap there is a tap on the
         // text, and dragging the text moves it (round 3).
-        guard let anchors = activeSketch?.textAnchors, !anchors.isEmpty else { return all }
-        return all.filter { !anchors.contains($0.key) }
+        guard let sketch = activeSketch, !sketch.texts.isEmpty else { return all }
+        // Nor do its box's corners: the box's sides are what to pick.
+        let hidden = sketch.textAnchors.union(sketch.textBoxCorners)
+        return all.filter { !hidden.contains($0.key) }
     }
 
     /// Every line entity's *current* (possibly offset, ROADMAP.md Phase 5g)
@@ -1873,7 +1898,8 @@ final class AppModel: ObservableObject {
         // A sketch of only text has no regions to build (round 3: such a
         // sketch never closed, so its extrusion's editor never showed).
         let regions: [[ProfileSegment]]
-        if sketch.entities.isEmpty {
+        // Only construction lines (text's boxes) make no shapes, like none.
+        if sketch.entities.keys.allSatisfy({ sketch.construction.contains($0) }) {
             regions = []
         } else {
             guard let built = try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved) else { return }
@@ -2176,9 +2202,14 @@ final class AppModel: ObservableObject {
     private func pushPullHandle(_ face: (base: NodeID, point: Point3, normal: Vector3)) -> DragHandleGeometry? {
         let n = face.normal
         var outline: [SIMD3<Float>] = []
+        // The arrow sits at the face's middle; the selection names the face by
+        // a point on it, which can be anywhere on it.
+        var anchor = face.point
         if let body = bodies.first(where: { $0.base == face.base }),
            let range = bodyRanges.first(where: { $0.nodeID == body.head }), let mesh,
-           let local = try? range.shape.planarFace(nearestTo: face.point, facing: face.normal).faceIndex {
+           let plane = try? range.shape.planarFace(nearestTo: face.point, facing: face.normal) {
+            let local = plane.faceIndex
+            anchor = plane.origin
             let id = UInt32(range.faces.lowerBound + local)
             // U13: this ran a pass over every vertex of the whole model each
             // time the handles were read -- several times per SwiftUI update
@@ -2192,7 +2223,7 @@ final class AppModel: ObservableObject {
                 faceOutlineCache = (meshRevision, id, outline)
             }
         }
-        return DragHandleGeometry(kind: .pushPull, anchor: f(face.point),
+        return DragHandleGeometry(kind: .pushPull, anchor: f(anchor),
                                   axis: SIMD3<Float>(Float(n.x), Float(n.y), Float(n.z)), symmetric: false,
                                   outline: outline, value: pushPullDistance)
     }
@@ -2639,6 +2670,12 @@ final class AppModel: ObservableObject {
             let moved = dragTouchStart.map { $0.distance(to: point) > tapVsDragDistance } ?? true
             if moved || didUnsnapCurrentDrag {
                 commitPointDrag(draggedPointID: draggedPointID, finalPosition: point)
+            } else if let start = dragTouchStart, tappablePoint(near: start)?.0 != draggedPointID,
+                      case .entity? = sketchTapTarget(at: start) {
+                // Grabbed from a little way along a side: a tap there is a
+                // tap on the side, not its corner.
+                sketchTapped(start)
+                updateSketchRenderGeometry()
             } else {
                 // A tap on a point toggles it in the selection (two points
                 // -> their distance, U1/U4's selection-based dimensions).
@@ -2708,7 +2745,21 @@ final class AppModel: ObservableObject {
             updateSketchRenderGeometry()
             return
         }
-        let committed = commitEntity(into: &sketch, start: strokeStart, end: typedEnd(from: strokeStart, toward: end.position))
+        var finalEnd = typedEnd(from: strokeStart, toward: end.position)
+        let centre = rectangleCentreSnap(start: strokeStart, end: finalEnd)
+        if let centre { finalEnd = centre.end }
+        let before = Set(sketch.entities.keys)
+        let committed = commitEntity(into: &sketch, start: strokeStart, end: finalEnd)
+        if committed, let centre {
+            let edges = Set(sketch.entities.keys).subtracting(before)
+            if let point = centre.point {
+                if let hold = SketchCentring.constraint(centring: edges, on: .point(point), in: sketch, solved: nil) {
+                    sketch.addConstraint(hold)
+                }
+            } else {
+                _ = SketchAlignment.align(.shape(edges), with: .shape(centre.shape), axis: .centre, in: &sketch, solved: solvedSketch)
+            }
+        }
         activeSketch = sketch
         resolveActiveSketch()
         // ROADMAP.md Phase 5c: one-shot tools -- drawing a shape returns to
@@ -2814,7 +2865,18 @@ final class AppModel: ObservableObject {
     private func updatePreviewGeometry(overrides: [SketchPointID: Point2]) {
         guard let sketch = activeSketch, let datum = sketchDatum, var previewSolved = solvedSketch else { return }
         for (id, position) in overrides { previewSolved.points[id] = position }
-        let localPolylines = Self.committedPolylines(sketch: sketch, solved: previewSolved, markSize: 5 * sketchPlaneUnitsPerPoint)
+        var localPolylines = Self.committedPolylines(sketch: sketch, solved: previewSolved, markSize: 5 * sketchPlaneUnitsPerPoint)
+        // The letters too (they vanished while a point or the selection was
+        // dragged) -- carried along when it's their point that's moving.
+        for (id, text) in sketch.texts {
+            var shift = Point2.zero
+            if case .atPoint(let p, _) = text.placement, let to = overrides[p], let from = solvedSketch?.points[p] {
+                shift = Point2(x: to.x - from.x, y: to.y - from.y)
+            }
+            localPolylines += textContours(id).map { contour in
+                (contour + [contour[0]]).map { Point2(x: $0.x + shift.x, y: $0.y + shift.y) }
+            }
+        }
         sketchPolylines = localPolylines.map { polyline in
             polyline.map { local in
                 let world = datum.worldPoint(from: local)
@@ -2959,7 +3021,13 @@ final class AppModel: ObservableObject {
     }
 
     func resolveActiveSketch() {
-        guard let sketch = activeSketch else { return }
+        guard var sketch = activeSketch else { return }
+        // Straight text from before boxes (or whose box was cut) gets one.
+        let unboxed = sketch.texts.filter { if case .atPoint = $0.value.placement { return $0.value.box == nil } else { return false } }
+        if !unboxed.isEmpty {
+            for id in unboxed.keys { sketch.fitTextBox(id, solved: solvedSketch) }
+            activeSketch = sketch
+        }
         do {
             solvedSketch = try SketchSolver.solve(sketch)
             sketchErrorMessage = nil
@@ -3306,6 +3374,8 @@ final class AppModel: ObservableObject {
             return .shape([e])
         case .sketchRegion(let ref):
             if let id = ref.text {
+                // By its box (the letters' middle), else its anchor.
+                if let box = activeSketch?.texts[id]?.box { return .shape(Set(box.lines)) }
                 guard case .atPoint(let anchor, _)? = activeSketch?.texts[id]?.placement else { return nil }
                 return .point(.point(anchor))
             }
@@ -3352,7 +3422,7 @@ final class AppModel: ObservableObject {
         var best: (id: SketchEntityID, distance: Double)?
         for (id, entity) in sketch.entities {
             guard let distance = distance(from: point, to: entity, id: id, in: sketch) else { continue }
-            if distance <= selectionRadius, best == nil || distance < best!.distance {
+            if distance <= Self.selectionRadiusPoints, best == nil || distance < best!.distance {
                 best = (id, distance)
             }
         }
@@ -3361,27 +3431,34 @@ final class AppModel: ObservableObject {
 
     /// Shortest distance from `point` to an entity's drawn geometry, from the
     /// solved positions the user is looking at.
+    /// How far `point` is from an entity's drawn geometry *on screen*, in
+    /// points (`SketchScreenMetric`), from the solved positions the user is
+    /// looking at.
     private func distance(from point: Point2, to entity: SketchEntity, id: SketchEntityID, in sketch: Sketch) -> Double? {
         func position(_ id: SketchPointID) -> Point2? { solvedSketch?.points[id] ?? sketch.points[id] }
+        let metric = screenMetric
+        func onScreen(to q: Point2) -> Double { metric.length(Point2(x: q.x - point.x, y: q.y - point.y)) }
         switch entity {
         case .line(let p1, let p2):
             guard let a = position(p1), let b = position(p2) else { return nil }
-            return Self.distance(from: point, toSegment: a, b)
+            return metric.distance(from: point, toSegment: a, b)
         case .circle(let center, let radius):
             guard let c = position(center) else { return nil }
-            return abs(point.distance(to: c) - (solvedSketch?.radii[id] ?? radius))
+            let r = solvedSketch?.radii[id] ?? radius, d = point.distance(to: c)
+            guard d > 1e-12 else { return onScreen(to: Point2(x: c.x + r, y: c.y)) }
+            return onScreen(to: Point2(x: c.x + (point.x - c.x) / d * r, y: c.y + (point.y - c.y) / d * r))
         case .arc(let center, let radius, let s, let e):
             // Only along its span; past an end, the distance to that end.
             guard let c = position(center) else { return nil }
             let r = solvedSketch?.radii[id] ?? radius
             let angles = solvedSketch?.arcAngles[id]
             let start = angles?.start ?? s, end = angles?.end ?? e
-            if SketchGeometry.ccwSweep(from: start, to: SketchGeometry.angle(of: point, around: c))
-                <= SketchGeometry.ccwSweep(from: start, to: end) {
-                return abs(point.distance(to: c) - r)
+            let at = SketchGeometry.angle(of: point, around: c)
+            if SketchGeometry.ccwSweep(from: start, to: at) <= SketchGeometry.ccwSweep(from: start, to: end) {
+                return onScreen(to: Point2(x: c.x + r * cos(at), y: c.y + r * sin(at)))
             }
             let ends = [start, end].map { Point2(x: c.x + r * cos($0), y: c.y + r * sin($0)) }
-            return ends.map { point.distance(to: $0) }.min()
+            return ends.map(onScreen).min()
         }
     }
 
@@ -3408,8 +3485,14 @@ final class AppModel: ObservableObject {
 
     /// A tap on a dimension label (ROADMAP.md Phase 5b: every dimension is an
     /// always-visible, directly tappable label): selects what it measures --
-    /// the line or circle, or a point-to-point dimension itself -- alone, so
-    /// the field shows its value.
+    /// the line or circle, or a point-to-point dimension itself (alone, so
+    /// the field shows its value).
+    ///
+    /// A line's or circle's label is the same as a tap on it: it adds to the
+    /// selection or takes it off (Adam: "I make a rectangle, then try to
+    /// select the edges -- I can't select all of them": two of a rectangle's
+    /// sides carry their label right where a finger lands, and a label tap
+    /// used to replace the selection, so the fourth edge dropped the other three).
     func selectDimensionLabel(_ id: SketchEntityID) {
         guard let sketch = activeSketch else { return }
         // Labels of dimensions that aren't an entity's own size (point to
@@ -3417,12 +3500,12 @@ final class AppModel: ObservableObject {
         if let cid = sketch.constraints.keys.first(where: { $0.uuid == id.uuid }) {
             selection.set([.sketchConstraint(cid)])
         } else if let entity = sketch.entities[id] {
-            selection.set([.sketchEntity(id, entity.selectionShape)])
+            selection.tap(.sketchEntity(id, entity.selectionShape))
         }
         updateSketchRenderGeometry()
     }
 
-    private static func distance(from p: Point2, toSegment a: Point2, _ b: Point2) -> Double {
+    static func distance(from p: Point2, toSegment a: Point2, _ b: Point2) -> Double {
         let abx = b.x - a.x
         let aby = b.y - a.y
         let lengthSquared = abx * abx + aby * aby
@@ -3444,6 +3527,8 @@ final class AppModel: ObservableObject {
         snapCandidatePointID = end.pointID ?? strokeStartSnap
         let current = typedEnd(from: strokeStart, toward: end.position)
         let preview: [Point2]
+        var centreGlyph: [ConstraintGlyphs.Glyph] = []
+        var centreOutline: [Point2] = []
         switch toolMode {
         case .none, .point, .trim, .extend, .text:
             preview = []
@@ -3454,6 +3539,15 @@ final class AppModel: ObservableObject {
         case .line:
             preview = [strokeStart, current]
         case .rectangle:
+            var current = current
+            // Auto-centre: its middle near a centre jumps onto it.
+            if let centre = rectangleCentreSnap(start: strokeStart, end: current) {
+                current = centre.end
+                snapCandidatePointID = centre.point
+                centreGlyph = [ConstraintGlyphs.Glyph(constraint: nil, symbol: .centred, location: Point2(
+                    x: centre.middle.x + 12 * sketchPlaneUnitsPerPoint, y: centre.middle.y + 12 * sketchPlaneUnitsPerPoint))]
+                centreOutline = centre.point == nil ? Self.crossPolyline(at: centre.middle, size: 6 * sketchPlaneUnitsPerPoint) : []
+            }
             // From its centre (round 4): the drag is half the rectangle.
             let far = rectangleFromCentre ? Point2(x: 2 * strokeStart.x - current.x, y: 2 * strokeStart.y - current.y) : strokeStart
             let minX = min(far.x, current.x), maxX = max(far.x, current.x)
@@ -3466,7 +3560,62 @@ final class AppModel: ObservableObject {
         case .circle:
             preview = Self.circlePolyline(center: strokeStart, radius: strokeStart.distance(to: current))
         }
-        updateSketchRenderGeometry(previewPolyline: preview, previewGlyphs: inferredGlyphs(start: strokeStart, end: current))
+        updateSketchRenderGeometry(previewPolyline: preview + centreOutline,
+                                   previewGlyphs: inferredGlyphs(start: strokeStart, end: current) + centreGlyph)
+    }
+
+    /// Auto-centre (Adam: "it needs an auto centre thing so it's easy to
+    /// centre things"): a rectangle dragged corner to corner whose middle
+    /// comes near a circle's or arc's centre, a placed point, or the middle
+    /// of another shape (a face's outline) jumps to be centred on it, and is
+    /// held there when the finger lifts. `end` is where the far corner goes;
+    /// `point` the point it centres on, nil for a shape's middle.
+    struct RectangleCentreSnap {
+        let end: Point2
+        let middle: Point2
+        let point: SketchPointID?
+        let shape: Set<SketchEntityID>
+    }
+
+    func rectangleCentreSnap(start: Point2, end: Point2) -> RectangleCentreSnap? {
+        // A corner snapped onto a point is a rectangle built off that point.
+        guard toolMode == .rectangle, !rectangleFromCentre, typedLengthValue == nil, strokeStartSnap == nil, strokeEndSnap == nil,
+              let sketch = activeSketch, let solved = solvedSketch,
+              // Big enough to mean a rectangle, not a twitch near a point.
+              abs(end.x - start.x) > snapRadius, abs(end.y - start.y) > snapRadius else { return nil }
+        let middle = Point2(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        var best: (middle: Point2, point: SketchPointID?, shape: Set<SketchEntityID>, distance: Double)?
+        func consider(_ m: Point2, point: SketchPointID?, shape: Set<SketchEntityID> = []) {
+            let d = m.distance(to: middle)
+            if d <= snapRadius, best == nil || d < best!.distance { best = (m, point, shape, d) }
+        }
+        var centres = Set(sketch.standalonePoints)
+        for entity in sketch.entities.values {
+            if case .circle(let c, _) = entity { centres.insert(c) }
+            if case .arc(let c, _, _, _) = entity { centres.insert(c) }
+        }
+        for id in centres { if let p = solved.points[id] { consider(p, point: id) } }
+        // Other shapes' middles: what Centre would centre on.
+        for region in (try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)) ?? [] {
+            let outline = SketchProfileBuilder.flattened(region)
+            guard let minX = outline.map(\.x).min(), let maxX = outline.map(\.x).max(),
+                  let minY = outline.map(\.y).min(), let maxY = outline.map(\.y).max() else { continue }
+            let edges = entities(bounding: region, in: sketch, solved: solved)
+            // Only shapes whose middle Centre can hold: all straight sides.
+            guard !edges.isEmpty, edges.allSatisfy({ if case .line? = sketch.entities[$0] { return true } else { return false } })
+            else { continue }
+            consider(Point2(x: (minX + maxX) / 2, y: (minY + maxY) / 2), point: nil, shape: edges)
+        }
+        guard let best else { return nil }
+        return RectangleCentreSnap(end: Point2(x: 2 * best.middle.x - start.x, y: 2 * best.middle.y - start.y),
+                                   middle: best.middle, point: best.point, shape: best.shape)
+    }
+
+    /// A small "+" at `p`, `size` across.
+    private static func crossPolyline(at p: Point2, size: Double) -> [Point2] {
+        let h = size / 2
+        return [Point2(x: p.x - h, y: p.y), Point2(x: p.x + h, y: p.y), Point2(x: p.x, y: p.y),
+                Point2(x: p.x, y: p.y - h), Point2(x: p.x, y: p.y + h)]
     }
 
     /// What drawing this line would infer (`commitEntity` adds the same), as
@@ -3489,7 +3638,7 @@ final class AppModel: ObservableObject {
         solved.points[p1] = start
         solved.points[p2] = end
         return ConstraintGlyphs.glyphs(for: hints.map { (id: nil, constraint: $0.constraint) },
-                                       in: sketch, solved: solved, offset: 14 * sketchPlaneUnitsPerPoint)
+                                       in: sketch, solved: solved, offset: 14, screen: viewMetric)
     }
 
     func updateSketchRenderGeometry(previewPolyline: [Point2]? = nil, previewGlyphs: [ConstraintGlyphs.Glyph] = []) {
@@ -3533,7 +3682,7 @@ final class AppModel: ObservableObject {
             let suppressed = Self.suppressedParallelDuplicateLines(sketch: sketch, solved: solvedSketch)
             (sketchDimensionLabels, sketchDimensionLines) = dimensionAnnotations(
                 sketch: sketch, solved: solvedSketch, datum: datum, suppressing: suppressed)
-            for (i, g) in ConstraintGlyphs.glyphs(in: sketch, solved: solvedSketch, offset: 14 * sketchPlaneUnitsPerPoint).enumerated() {
+            for (i, g) in ConstraintGlyphs.glyphs(in: sketch, solved: solvedSketch, offset: 14, screen: viewMetric).enumerated() {
                 glyphs.append(SketchGlyph(id: "c\(i)-\(g.constraint?.uuid.uuidString ?? "")", constraint: g.constraint,
                                           symbol: g.symbol.rawValue, worldPosition: world(g.location), faint: false))
             }
@@ -3691,21 +3840,21 @@ final class AppModel: ObservableObject {
     /// removed entities go too (`Sketch.removeEntities`).
     func deleteSketchSelection() {
         guard var sketch = activeSketch, selection.hasSketchItems else { return }
-        var ids = selectionEntityIDs
-        let points = Set(selection.points)
+        // A text box's sides go only with their text.
+        var ids = selectionEntityIDs.subtracting(sketch.textBoxLines)
+        let points = Set(selection.points).subtracting(sketch.textBoxCorners)
         for (id, entity) in sketch.entities where !points.isDisjoint(with: entity.pointIDs) { ids.insert(id) }
         for cid in selection.constraints { sketch.constraints[cid] = nil }
         for ref in selection.regions {
             guard let text = ref.text else { continue }
-            if case .atPoint(let p, _)? = sketch.texts[text]?.placement { sketch.removePoints([p]) }
-            sketch.texts[text] = nil
+            sketch.removeText(text)
         }
         for (id, text) in sketch.texts {
-            if case .atPoint(let p, _) = text.placement, points.contains(p) { sketch.texts[id] = nil }
+            if case .atPoint(let p, _) = text.placement, points.contains(p) { sketch.removeText(id) }
         }
         // Text set along a circle that's going goes with it.
         for (id, text) in sketch.texts {
-            if case .alongCircle(let circle, _, _) = text.placement, ids.contains(circle) { sketch.texts[id] = nil }
+            if case .alongCircle(let circle, _, _) = text.placement, ids.contains(circle) { sketch.removeText(id) }
         }
         sketch.removeEntities(ids)
         sketch.removePoints(points) // placed points (U9) have no entity to take them
@@ -3724,6 +3873,7 @@ final class AppModel: ObservableObject {
     /// Whether `point` is on the selection's body -- on a selected line or
     /// circle, or inside / on the edge of a selected shape. Decides if a
     /// Select-mode touch-down starts moving the selection instead of orbiting.
+    /// `radius` is in screen points.
     func isPointOnSketchSelection(_ point: Point2, radius: Double) -> Bool {
         guard let sketch = activeSketch else { return false }
         for region in resolvedSelectedRegions where region.contains(point) {
@@ -3753,6 +3903,9 @@ final class AppModel: ObservableObject {
             guard let id = ref.text, let text = sketch.texts[id] else { continue }
             texts[id] = text
             if case .atPoint(let p, _) = text.placement, let at = solved.points[p] ?? sketch.points[p] { originals[p] = at }
+            for corner in text.box?.corners ?? [] {
+                if let at = solved.points[corner] ?? sketch.points[corner] { originals[corner] = at }
+            }
         }
         guard !originals.isEmpty || !texts.isEmpty else { return }
         selectionMove = SelectionMove(start: point, originals: originals, texts: texts, outlines: sketchSelectionOutlines)
@@ -3815,6 +3968,35 @@ final class AppModel: ObservableObject {
     /// a line or circle under the finger wins, so it can be picked on its
     /// own; otherwise the closed shape the tap is inside; otherwise -- empty
     /// space -- the sketch selection clears.
+    /// What a tap at `point` in the open sketch lands on -- shared by the tap
+    /// itself and the Pencil's hover highlight, so what's lit is what a tap
+    /// picks. A text box's side, then the text, then the nearest line or
+    /// curve, then the shape round the point.
+    enum SketchTapTarget {
+        case entity(SketchEntityID)
+        case text(SketchTextID)
+        case region([ProfileSegment], all: [[ProfileSegment]])
+    }
+
+    func sketchTapTarget(at point: Point2) -> SketchTapTarget? {
+        guard let sketch = activeSketch else { return nil }
+        if let line = textBoxLine(at: point), sketch.entities[line] != nil { return .entity(line) }
+        if let id = text(at: point) { return .text(id) }
+        let regions = solvedSketch.flatMap { try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: $0) } ?? []
+        let match = SketchProfileBuilder.region(containing: point, in: regions)
+        if let id = nearestEntity(to: point), let entity = sketch.entities[id] {
+            // ROADMAP.md U12: inside a shape, construction geometry (a
+            // polygon's spokes) takes a precise tap -- a casual one picks
+            // the shape.
+            let precise = Self.constructionTapPoints
+            if !(match != nil && sketch.construction.contains(id)
+                 && (distance(from: point, to: entity, id: id, in: sketch) ?? 0) > precise) {
+                return .entity(id)
+            }
+        }
+        return match.map { .region($0, all: regions) }
+    }
+
     func sketchTapped(_ point: Point2) {
         guard let sketch = activeSketch else { return }
         defer { showSelectedRegionSettings() }
@@ -3823,45 +4005,76 @@ final class AppModel: ObservableObject {
             placeText(at: point)
             return
         }
-        if let id = text(at: point) {
+        switch sketchTapTarget(at: point) {
+        case .entity(let id)?:
+            if let entity = sketch.entities[id] { selection.tap(.sketchEntity(id, entity.selectionShape)) }
+        case .text(let id)?:
             if let existing = selection.regions.first(where: { $0.text == id }) {
                 selection.tap(.sketchRegion(existing))
             } else {
                 selection.tap(.sketchRegion(SketchRegionRef(seedPoint: point, text: id)))
             }
-            return
-        }
-        let regions = solvedSketch.flatMap { try? SketchProfileBuilder.buildRegions(sketch: sketch, solved: $0) } ?? []
-        let match = SketchProfileBuilder.region(containing: point, in: regions)
-        if let id = nearestEntity(to: point), let entity = sketch.entities[id] {
-            // ROADMAP.md U12: inside a shape, construction geometry (a
-            // polygon's spokes) takes a precise tap -- a casual one picks
-            // the shape.
-            let precise = Self.constructionTapPoints * sketchPlaneUnitsPerPoint
-            if !(match != nil && sketch.construction.contains(id)
-                 && (distance(from: point, to: entity, id: id, in: sketch) ?? 0) > precise) {
-                selection.tap(.sketchEntity(id, entity.selectionShape))
-                return
+        case .region(let match, let regions)?:
+            // Each tap inside the same shape lands on a different seed point, so
+            // "already selected" means "a selected seed is in this shape".
+            if let existing = selection.regions.first(where: {
+                $0.text == nil && SketchProfileBuilder.region(containing: $0.seedPoint, in: regions) == match
+            }) {
+                selection.tap(.sketchRegion(existing))
+            } else {
+                // The stored reference is the tap point itself rather than, say,
+                // the region's centroid: it's already known to be inside, it
+                // survives the region being reshaped around it, and it needs no
+                // recomputation.
+                selection.tap(.sketchRegion(SketchRegionRef(seedPoint: point)))
             }
-        }
-        guard let match else {
+        case nil:
             selection.clear()
-            return
-        }
-        // Each tap inside the same shape lands on a different seed point, so
-        // "already selected" means "a selected seed is in this shape".
-        if let existing = selection.regions.first(where: {
-            $0.text == nil && SketchProfileBuilder.region(containing: $0.seedPoint, in: regions) == match
-        }) {
-            selection.tap(.sketchRegion(existing))
-        } else {
-            // The stored reference is the tap point itself rather than, say,
-            // the region's centroid: it's already known to be inside, it
-            // survives the region being reshaped around it, and it needs no
-            // recomputation.
-            selection.tap(.sketchRegion(SketchRegionRef(seedPoint: point)))
         }
     }
+
+    /// The Pencil hovering over the open sketch: the outline of what a tap
+    /// there would pick (Adam: "it's pretty hard to select an edge using the
+    /// hover on the iPad" -- the hover lit the model under the sketch).
+    func sketchHoverOutline(at point: Point2?) -> [[SIMD3<Float>]] {
+        guard let point, toolMode == .none, let sketch = activeSketch, let solved = solvedSketch,
+              let datum = sketchDatum else { return [] }
+        func world(_ p: Point2) -> SIMD3<Float> {
+            let w = datum.worldPoint(from: p)
+            return SIMD3<Float>(Float(w.x), Float(w.y), Float(w.z))
+        }
+        // A point a tap would toggle (`sketchTouchEnded`): a small square on it.
+        if let (_, p) = tappablePoint(near: point) {
+            let h = 4 * sketchPlaneUnitsPerPoint
+            return [[Point2(x: p.x - h, y: p.y - h), Point2(x: p.x + h, y: p.y - h), Point2(x: p.x + h, y: p.y + h),
+                     Point2(x: p.x - h, y: p.y + h), Point2(x: p.x - h, y: p.y - h)].map(world)]
+        }
+        switch sketchTapTarget(at: point) {
+        case .entity(let id)?:
+            return Self.entityPolyline(id, sketch: sketch, solved: solved).map { [$0.map(world)] } ?? []
+        case .text(let id)?:
+            return textContours(id).map { ($0 + [$0[0]]).map(world) }
+        case .region(let match, _)?:
+            return Self.worldOutline(of: match, datum: datum).map { [$0] } ?? []
+        case nil:
+            return []
+        }
+    }
+
+    /// The point a tap toggles rather than the line through it: only one
+    /// right under the finger (`pointTapPoints`) -- a corner is grabbed from
+    /// further (12 pt) to drag it, but a tap that far along a side means the
+    /// side (Adam: "some edges, when selected, select a different thing").
+    func tappablePoint(near point: Point2) -> (SketchPointID, Point2)? {
+        let reach = Self.pointTapPoints, metric = screenMetric
+        return activeSketchPointPositions
+            .map { ($0.key, $0.value, metric.length(Point2(x: $0.value.x - point.x, y: $0.value.y - point.y))) }
+            .filter { $0.2 <= reach }
+            .min { $0.2 < $1.2 }
+            .map { ($0.0, $0.1) }
+    }
+
+    static let pointTapPoints = 6.0
 
     /// A region's boundary as a closed world-space polyline for the
     /// selection highlight -- the same flattening the kernel's own
@@ -3954,20 +4167,25 @@ final class AppModel: ObservableObject {
                                                emphasized: driving || selectedEntities.contains(id)))
             lines += annotation.polylines.map { $0.map(world) }
         }
-        func drivesLength(_ p1: SketchPointID, _ p2: SketchPointID) -> Bool {
-            sketch.constraints.values.contains {
-                if case .distance(.point(let x), .point(let y), _) = $0 { return Set([x, y]) == Set([p1, p2]) }
-                return false
+        // Which lengths and radii are set, once -- not a scan of every
+        // constraint for every line (perf sweep: ~1 ms at 100 entities, per layout).
+        var drivenPairs: Set<[SketchPointID]> = [], drivenRadii: Set<SketchEntityID> = []
+        for constraint in sketch.constraints.values {
+            switch constraint {
+            case .distance(.point(let x), .point(let y), _): drivenPairs.insert([x, y]); drivenPairs.insert([y, x])
+            case .radius(let id, _): drivenRadii.insert(id)
+            default: break
             }
         }
-        func drivesRadius(_ id: SketchEntityID) -> Bool {
-            sketch.constraints.values.contains { if case .radius(id, _) = $0 { return true } else { return false } }
-        }
+        func drivesLength(_ p1: SketchPointID, _ p2: SketchPointID) -> Bool { drivenPairs.contains([p1, p2]) }
+        func drivesRadius(_ id: SketchEntityID) -> Bool { drivenRadii.contains(id) }
 
         // Projected references (round 3: a face sketch brings its body's
         // edges in) carry fixed sizes, not dimensions anyone set -- no labels.
         let projected = Set(sketch.projections.flatMap(\.entities))
-        for (id, entity) in sketch.entities where !suppressing.contains(id) && !projected.contains(id) {
+        // A text box's sides are sized by its letters: nothing to set.
+        let boxed = sketch.textBoxLines, boxOwn = sketch.textBoxConstraints
+        for (id, entity) in sketch.entities where !suppressing.contains(id) && !projected.contains(id) && !boxed.contains(id) {
             switch entity {
             case .line(let p1, let p2):
                 guard let a = solved.points[p1], let b = solved.points[p2] else { continue }
@@ -3997,7 +4215,8 @@ final class AppModel: ObservableObject {
                 unitsPerPoint: scale, awayFrom: centroid))
         }
         // ROADMAP.md Phase U4: line-to-line distances and angles.
-        for (cid, constraint) in sketch.constraints.sorted(by: { $0.key.uuid.uuidString < $1.key.uuid.uuidString }) {
+        for (cid, constraint) in sketch.constraints.sorted(by: { $0.key.uuid.uuidString < $1.key.uuid.uuidString })
+            where !boxOwn.contains(cid) {
             func ends(_ line: SketchEntityID) -> (Point2, Point2)? {
                 guard case .line(let p1, let p2)? = sketch.entities[line],
                       let a = solved.points[p1], let b = solved.points[p2] else { return nil }
@@ -4155,12 +4374,7 @@ final class AppModel: ObservableObject {
 
     // MARK: - Picking (Phase 3; selection since U1, see AppModel+Selection.swift)
 
-    static func midpoint(of polyline: EdgePolylines.Polyline) -> Point3 {
-        let count = polyline.pointCount
-        guard count > 0 else { return .zero }
-        let base = (count / 2) * 3
-        return Point3(x: Double(polyline.points[base]), y: Double(polyline.points[base + 1]), z: Double(polyline.points[base + 2]))
-    }
+    static func midpoint(of polyline: EdgePolylines.Polyline) -> Point3 { polyline.midpoint }
 
     /// What export writes: every visible body (ROADMAP.md Phase U6), as one
     /// compound when there's more than one -- before U6 only the tip was

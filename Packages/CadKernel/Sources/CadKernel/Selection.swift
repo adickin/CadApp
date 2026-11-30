@@ -65,8 +65,15 @@ public enum SelectionItem: Hashable, Sendable {
     /// (two taps on one face resolve to the same centroid, give or take).
     public func matches(_ other: SelectionItem) -> Bool {
         switch (self, other) {
-        case let (.face(b1, p1, _), .face(b2, p2, _)):
-            return b1 == b2 && p1.isClose(to: p2)
+        case let (.face(b1, p1, n1), .face(b2, p2, n2)):
+            // The normal too: a point names a face, and a flat face and the
+            // curved one beside it can be named by points that are close.
+            guard b1 == b2, p1.isClose(to: p2) else { return false }
+            switch (n1, n2) {
+            case (nil, nil): return true
+            case let (a?, b?): return a.x * b.x + a.y * b.y + a.z * b.z > 0.999
+            default: return false
+            }
         case let (.edge(b1, p1), .edge(b2, p2)):
             return b1 == b2 && p1.isClose(to: p2)
         case let (.sketchRegion(r1), .sketchRegion(r2)):

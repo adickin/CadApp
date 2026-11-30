@@ -389,10 +389,6 @@ struct ViewOptions: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            // U13: a tap replaces the selection; this makes taps add instead.
-            chromeButton("plus.square.on.square", model.multiSelect ? "Select one at a time" : "Select multiple",
-                         active: model.multiSelect) { model.multiSelect.toggle() }
-                .accessibilityIdentifier("chrome.multiSelect")
             SelectionFilterButton(model: model)
             chromeButton("square.split.diagonal", model.section == nil ? "Section" : "End section",
                          active: model.section != nil) { model.toggleSection() }
@@ -435,6 +431,104 @@ struct SectionControls: View {
     }
 }
 
+// MARK: - Moving a panel
+
+/// A panel the user can drag somewhere else (Adam: "it would be nice if I
+/// could drag around the UI boxes that pop up"): `position(_:)` in place of
+/// `.position`, plus a `PanelGrip` on the panel. Where it was dragged to is
+/// kept (per panel, as an offset from where it would go by itself), and it
+/// stays inside `bounds`. A double-tap on the grip puts it back.
+struct MovablePanelPosition: ViewModifier {
+    let base: CGPoint
+    let size: CGSize
+    let bounds: CGRect
+    @AppStorage private var stored: String
+    @State private var drag: CGSize = .zero
+
+    init(key: String, base: CGPoint, size: CGSize, bounds: CGRect) {
+        self.base = base
+        self.size = size
+        self.bounds = bounds
+        _stored = AppStorage(wrappedValue: "", "panelOffset.\(key)")
+    }
+
+    static func offset(from stored: String) -> CGSize {
+        let parts = stored.split(separator: ",").compactMap { Double($0) }
+        return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : .zero
+    }
+
+    private var centre: CGPoint {
+        let o = Self.offset(from: stored)
+        var x = base.x + o.width + drag.width, y = base.y + o.height + drag.height
+        let hw = min(size.width / 2, bounds.width / 2), hh = min(size.height / 2, bounds.height / 2)
+        x = min(max(x, bounds.minX + hw), bounds.maxX - hw)
+        y = min(max(y, bounds.minY + hh), bounds.maxY - hh)
+        return CGPoint(x: x, y: y)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.panelGrip, PanelGripActions(
+                moved: { drag = $0 },
+                ended: { translation in
+                    // Keep what's on screen, clamped -- not what the finger overshot to.
+                    drag = translation
+                    let c = centre
+                    stored = "\(Double(c.x - base.x)),\(Double(c.y - base.y))"
+                    drag = .zero
+                },
+                reset: { stored = ""; drag = .zero }))
+            .position(centre)
+    }
+}
+
+struct PanelGripActions: @unchecked Sendable { // closures set on the main actor, called from views
+    var moved: (CGSize) -> Void = { _ in }
+    var ended: (CGSize) -> Void = { _ in }
+    var reset: () -> Void = {}
+}
+
+private struct PanelGripKey: EnvironmentKey {
+    static let defaultValue: PanelGripActions? = nil
+}
+
+extension EnvironmentValues {
+    var panelGrip: PanelGripActions? {
+        get { self[PanelGripKey.self] }
+        set { self[PanelGripKey.self] = newValue }
+    }
+}
+
+extension View {
+    func movablePanel(_ key: String, at base: CGPoint, size: CGSize, in bounds: CGRect) -> some View {
+        modifier(MovablePanelPosition(key: key, base: base, size: size, bounds: bounds))
+    }
+}
+
+/// The handle that drags a movable panel: dots, a fingertip wide.
+struct PanelGrip: View {
+    @Environment(\.panelGrip) private var actions
+    var vertical = false
+    let id: String
+
+    var body: some View {
+        if let actions {
+            Image(systemName: vertical ? "line.3.vertical" : "line.3.horizontal")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.muted)
+                .frame(width: vertical ? 22 : 44, height: vertical ? 32 : 18)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .onChanged { actions.moved($0.translation) }
+                    .onEnded { actions.ended($0.translation) })
+                .onTapGesture(count: 2) { actions.reset() }
+                .accessibilityLabel("Move panel")
+                .accessibilityHint("Drag to move; double-tap to put it back.")
+                .accessibilityIdentifier(id)
+        }
+    }
+}
+
 // MARK: - Tool panel container (deviation 2)
 
 struct ToolPanelContainer: View {
@@ -444,6 +538,8 @@ struct ToolPanelContainer: View {
     let anchor: CGPoint?
     /// The free area of the canvas (inside the chrome).
     let free: CGRect
+    /// Where a dragged panel may go: the whole screen, inside the margins.
+    var bounds: CGRect = .null
     /// The content's own height: the panel hugs it, up to a cap, and scrolls
     /// past that -- a fixed-height sheet left short panels mostly empty and
     /// cut long ones off (the surface chooser's plane buttons fell below the
@@ -474,7 +570,9 @@ struct ToolPanelContainer: View {
             let sheet = style == .bottomSheet
             let measured = ToolPanelContent(model: model)
                 .environment(\.toolPanelIsSheet, sheet)
+                .environment(\.inlineFieldLabels, true)
                 .padding(sheet ? 10 : 12)
+                .padding(.top, sheet ? 0 : 6) // room for the grip
                 .frame(maxWidth: sheet ? nil : .infinity, alignment: .leading)
                 .background(GeometryReader { g in
                     Color.clear
@@ -497,9 +595,13 @@ struct ToolPanelContainer: View {
             .onPreferenceChange(WidthKey.self) { contentWidth = $0 }
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.secondary.opacity(0.25)))
+            .overlay(alignment: sheet ? .leading : .top) {
+                PanelGrip(vertical: sheet, id: "toolPanel.grip").padding(sheet ? .leading : .top, 0)
+            }
             .shadow(radius: 6)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("toolPanel")
+            let area = bounds.isNull ? free : bounds
 
             if sheet {
                 // One short row along the bottom: iPhone landscape is short,
@@ -508,8 +610,10 @@ struct ToolPanelContainer: View {
                 let height = min(contentHeight, 130)
                 let width = min(contentWidth, free.width)
                 panel
-                    .frame(width: width, height: height)
-                    .position(x: free.minX + width / 2, y: free.maxY - height / 2)
+                    .padding(.leading, 14) // the grip's
+                    .frame(width: width + 14, height: height)
+                    .movablePanel("toolSheet", at: CGPoint(x: free.minX + (width + 14) / 2, y: free.maxY - height / 2),
+                                  size: CGSize(width: width + 14, height: height), in: area)
             } else {
                 let height = min(contentHeight, min(420, free.height))
                 // Beside the work -- right of it if there's room, else left --
@@ -521,7 +625,8 @@ struct ToolPanelContainer: View {
                 let cy = min(max(a.y, free.minY + height / 2), free.maxY - height / 2)
                 panel
                     .frame(width: Self.floatingWidth, height: height)
-                    .position(x: cx, y: cy)
+                    .movablePanel("toolPanel", at: CGPoint(x: cx, y: cy),
+                                  size: CGSize(width: Self.floatingWidth, height: height), in: area)
             }
         }
     }

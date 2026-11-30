@@ -5,6 +5,126 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Sweep: faces, a crash, compact panels, picking, bridge
+
+### Fixed
+- A Mirror about its own body's face (or a Pattern about its own edge)
+  crashed the app -- on every evaluation, so on reopening too: the picked
+  face named the tool's own live step, which then depended on itself, and
+  the evaluator's hashing recursed without end. Picks now name the step's
+  input, and a step that depends on itself is an error on that step.
+- Faces are named by a point *on* them (`k_point_in_face`), not their centre
+  of mass -- which, for a plate round a pocket or a short boss, sat where
+  another face was nearer: the pocket's floor was highlighted, pushed,
+  sketched on. Curved faces are found by distance to the face, not to its
+  centre (a pipe's inner and outer walls share one, and couldn't both be
+  selected). Face picks compare normals too, and two that come to name one
+  face after an edit merge.
+- A cylinder's seam is no longer drawn or pickable (a fillet on it failed).
+- Picking never comes up empty mid-frame: the pick buffer was flagged not
+  ready while each frame was on the GPU, and the view redraws continuously,
+  so a tap could miss and the hover highlight flickered. A small pool of
+  buffers now always has a finished one to read.
+- Text no longer vanishes while a point or the selection is dragged.
+- A box of size 0 no longer stops the app (it was a fatalError).
+
+### Changed
+- Extrude, Fillet and an extrusion being edited fit in one row: drop-downs
+  for what it makes (Extrude / New Body / Join / Cut / Revolve, and Cut
+  Through) and which way, Fillet ▾ / Chamfer ▾, and the size -- they were
+  three to eight rows. Picking Cut on a face points it into the face. Number
+  fields in the panels carry their label inside; the iPhone panel's title
+  and ✕ ✓ share a row; the sketch panel no longer repeats the selection and
+  Delete the Smart menu shows.
+- STL exports are binary (about a fifth the size), meshed from a copy.
+- Booleans leave their inputs alone (`SetNonDestructive`): they could change
+  tolerances on cached shapes the main thread was reading.
+- A Pencil stroke lays the sketch out once per frame, for its newest
+  sample, not for every one of up to four; set lengths and radii are found
+  once per layout rather than per line.
+
+## [Unreleased] — Picking what you meant, movable panels
+
+### Fixed
+- Model edges: several can be picked at once and each highlights as
+  itself. An edge was named in the selection by its polyline's middle
+  *vertex* -- for a straight edge drawn as its two ends, an end corner,
+  shared with two other edges (a box's 12 edges had 7 names). A second edge
+  ending at the same corner took the first out, the highlight lit whichever
+  edge OCCT found first at that corner, and a fillet started from those
+  points. It's the point halfway along now (`EdgePolylines.Polyline.midpoint`).
+  (Adam: "say I wanted to pick all top 4 edges -- I cannot.")
+- A tap just off the model beside an edge -- a box's back edges are its
+  outline -- picks the edge, as one just inside does; it was a tap on empty
+  space, which cleared everything picked so far.
+- Two quick taps on two different things are two taps: a double-tap needs
+  both within 16 pt. (UIKit took two quick taps on neighbouring edges as one
+  double-tap, which framed the body -- or, with the Pencil, selected it.)
+- A tap on a sketch's side picks that side: a faint size label (a size
+  nobody set) no longer catches taps -- on a small rectangle one covered the
+  end of the next side, which picked the labelled side instead. A tap a
+  little way along a side from its corner picks the side; only one right on
+  the corner (6 pt) picks the corner (it's still grabbed from 12 pt to drag).
+  Lines and curves pick from 14 pt, not 10.
+- Sketch picking is measured on screen (`SketchScreenMetric`): a sketch on
+  a plane seen at an angle -- the Home view -- picks the side under the
+  finger. It used to measure in the plane's millimetres with one scale taken
+  across the middle of the view, so a foreshortened side could measure
+  further than the one beside it (Adam: "a rectangle on a plane, the top
+  edge along x -- it selects a different edge; same with the bottom").
+  Points, dimensions, text boxes and dragging the selection measure the same
+  way. Constraint glyphs are spaced on screen too: in millimetres they were
+  squashed onto their lines, where a tap for the line picked the glyph; and
+  they're laid out again when an animated camera move (Home, a view) lands.
+- Every side of a text's box picks: on its dashes, or just outside; inside,
+  near a side (a quarter of the box's height at most). The letters' middle
+  is the text. (Before, the text's padded tap area covered all but the top.)
+- The Pencil's hover in a sketch lights what a tap would pick -- the side,
+  text or shape -- in orange; it used to light the model under the sketch.
+  On the model it lights an edge within reach before the face it borders,
+  as a tap picks it; the Pencil picks an edge from 8 pt (was 4), a finger
+  from 11 (was 8).
+
+### Added
+- The tool panel and the Smart menu can be dragged by their grip (the
+  dots) and stay where they're put, on screen; a double-tap on the grip
+  puts one back.
+
+## [Unreleased] — Taps add to the selection
+
+### Changed
+- A tap on the model adds what it's on to the selection -- faces, edges,
+  bodies, planes -- and a tap on something selected takes it out; a tap on
+  empty space clears. So several edges can be picked and filleted in one
+  step (Fillet, Shell and the rest already took several). U13's
+  tap-replaces rule, and the Select Multiple button that switched it off,
+  are gone: replacing was for a face that started Push/Pull by itself,
+  which it no longer does, and the sketch's taps always added. A
+  double-tap's two taps don't cancel out: it still selects what it looks at.
+
+## [Unreleased] — Text boxes, auto-centre, every edge selects
+
+### Added
+- Text has a box: four dashed construction lines tight round its letters,
+  held rigid to the text. Tap just outside the letters (or right on the
+  dashes) to pick a side; it dimensions, lines up and centres like any
+  line -- "the left letter 3 mm from the left side of the box" is a
+  distance between two lines. The box follows new words, font, size and
+  turns, and keeps what's tied to it; longer words grow away from a tied
+  side. Line Up / Centre take text by its box's middle. The box's own
+  constraints aren't drawn or listed, and its sides can't be deleted,
+  trimmed or made solid on their own. Older text gets a box when its sketch
+  is opened.
+- Rectangles auto-centre: dragged corner to corner, a rectangle whose
+  middle comes near a circle's or arc's centre, a placed point, or the
+  middle of another straight-sided shape (a face's outline) jumps to centre
+  on it -- the ring and ⌖ show it -- and is held centred when you lift.
+
+### Fixed
+- Every edge of a rectangle can be selected: a tap on a side's size label
+  (which sits where a finger lands) now adds that side to the selection
+  like a tap on the side, instead of replacing the selection.
+
 ## [Unreleased] — Cylinders by diameter
 
 ### Changed

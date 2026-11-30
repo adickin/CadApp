@@ -72,13 +72,120 @@ struct SegmentedButtons<Value: Hashable>: View {
     }
 }
 
+/// A compact drop-down: the current choice and a chevron; a tap opens a
+/// short list beside it (Adam: "the menu that pops up for extrude or fillet is
+/// huge and wastes space -- maybe a drop-down to pick extrude/cut or
+/// fillet/chamfer"). A popover of plain buttons rather than a SwiftUI `Menu`:
+/// a `Menu` keeps XCUITest from ever seeing the app idle (`Chrome.swift`),
+/// so nothing in one could be tested. `actions` are one-tap commands after
+/// the choices (Cut Through).
+struct Dropdown<Value: Hashable>: View {
+    struct Item: Identifiable {
+        let value: Value
+        let title: String
+        var icon: String?
+        var id: Value { value }
+    }
+
+    struct Action: Identifiable {
+        let title: String
+        var icon: String?
+        let identifier: String
+        let run: () -> Void
+        var id: String { identifier }
+    }
+
+    /// What the control is for, for VoiceOver ("Result", "Direction").
+    let label: String
+    @Binding var selection: Value
+    let items: [Item]
+    var actions: [Action] = []
+    /// Only the current item's icon on the button -- the list has the words.
+    var iconOnly = false
+    let identifier: String
+    @State private var open = false
+
+    var body: some View {
+        let current = items.first { $0.value == selection }
+        Button { open = true } label: {
+            HStack(spacing: 4) {
+                if let icon = current?.icon { Image(systemName: icon) }
+                if !iconOnly || current?.icon == nil { Text(current?.title ?? label).lineLimit(1) }
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.muted)
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 9).frame(height: 34)
+            .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(current?.title ?? "")
+        .accessibilityIdentifier(identifier)
+        .popover(isPresented: $open) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(items) { item in
+                    row(item.title, icon: item.icon, checked: item.value == selection,
+                        identifier: "\(identifier).\(item.title)") {
+                        selection = item.value
+                        open = false
+                    }
+                }
+                if !actions.isEmpty {
+                    Divider().padding(.vertical, 4)
+                    ForEach(actions) { action in
+                        row(action.title, icon: action.icon, checked: false, identifier: action.identifier) {
+                            open = false
+                            action.run()
+                        }
+                    }
+                }
+            }
+            .padding(6)
+            .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private func row(_ title: String, icon: String?, checked: Bool, identifier: String,
+                     action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark").font(.caption.weight(.bold)).opacity(checked ? 1 : 0)
+                if let icon { Image(systemName: icon).frame(width: 18) }
+                Text(title)
+                Spacer(minLength: 0)
+            }
+            .font(.subheadline)
+            .padding(.vertical, 8).padding(.horizontal, 8)
+            .frame(minWidth: 170, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(checked ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 // MARK: - Tool panel layout (ROADMAP.md Phase U2)
+
+private struct InlineFieldLabelsKey: EnvironmentKey {
+    static let defaultValue = false
+}
 
 private struct ToolPanelIsSheetKey: EnvironmentKey {
     static let defaultValue = false
 }
 
 extension EnvironmentValues {
+    /// Number fields carry their label inside, before the value, rather than
+    /// on a line of its own above (the tool panel: 16 pt a field saved).
+    var inlineFieldLabels: Bool {
+        get { self[InlineFieldLabelsKey.self] }
+        set { self[InlineFieldLabelsKey.self] = newValue }
+    }
+
     /// The tool panel is the iPhone bottom sheet: one short row.
     var toolPanelIsSheet: Bool {
         get { self[ToolPanelIsSheetKey.self] }

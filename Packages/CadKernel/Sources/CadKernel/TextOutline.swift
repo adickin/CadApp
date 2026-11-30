@@ -88,6 +88,12 @@ public enum TextOutline {
             return .line(origin: origin, angle: angle)
         case .atPoint(let point, let angle):
             guard let p = solved.points[point] ?? sketch.points[point] else { return nil }
+            // With a box, the text turns as its box does (a slant isn't
+            // held, so the solver may turn it a little).
+            if let box = text.box, let a = solved.points[box.corners[0]], let b = solved.points[box.corners[1]],
+               a.distance(to: b) > 1e-9 {
+                return .line(origin: p, angle: atan2(b.y - a.y, b.x - a.x))
+            }
             return .line(origin: p, angle: angle)
         case .alongCircle(let id, let centerAngle, let outside):
             switch sketch.entities[id] {

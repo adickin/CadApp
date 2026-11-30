@@ -1,3 +1,4 @@
+import simd
 import COCCTBridge
 
 /// Flat triangle mesh for the Metal renderer. `faceIds[i]` is the face
@@ -63,6 +64,34 @@ public struct EdgePolylines: Sendable {
         public let edgeIndex: Int
 
         public var pointCount: Int { points.count / 3 }
+
+        /// The point halfway along the edge, by length -- what names the
+        /// edge in a selection (`SelectionItem.edge`), so it has to be on
+        /// this edge and on no other. (The middle *vertex* it used to be is,
+        /// for a straight edge drawn as its two ends, an end: a corner three
+        /// edges share -- two edges then named the same, a tap on the second
+        /// took the first out, and the highlight lit whichever came first.)
+        public var midpoint: Point3 {
+            let n = pointCount
+            guard n > 0 else { return .zero }
+            func at(_ i: Int) -> SIMD3<Double> {
+                SIMD3(Double(points[i * 3]), Double(points[i * 3 + 1]), Double(points[i * 3 + 2]))
+            }
+            var lengths: [Double] = []
+            for i in 0..<(n - 1) { lengths.append(simd_length(at(i + 1) - at(i))) }
+            let total = lengths.reduce(0, +)
+            guard total > 0 else { let p = at(0); return Point3(x: p.x, y: p.y, z: p.z) }
+            var left = total / 2
+            for (i, l) in lengths.enumerated() {
+                if left <= l, l > 0 {
+                    let p = at(i) + (at(i + 1) - at(i)) * (left / l)
+                    return Point3(x: p.x, y: p.y, z: p.z)
+                }
+                left -= l
+            }
+            let p = at(n - 1)
+            return Point3(x: p.x, y: p.y, z: p.z)
+        }
 
         /// Public so the App layer can renumber edges when it concatenates
         /// several shapes' polylines for display (ROADMAP.md Phase 6a's

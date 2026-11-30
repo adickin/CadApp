@@ -6,7 +6,8 @@ struct CadAppApp: App {
         // UI tests start from default settings, not whatever the last run
         // left in UserDefaults (input preset, sidebar, panel style, usage).
         if ProcessInfo.processInfo.arguments.contains("-freshSettings") {
-            for key in ["inputPreset", "pencilSeen", "toolUsage", "panelStyle", "sidebarOpen", "historyFilter", "hotkeys", "lastTextFont", "currentProject"] {
+            for key in ["inputPreset", "pencilSeen", "toolUsage", "panelStyle", "sidebarOpen", "historyFilter", "hotkeys", "lastTextFont", "currentProject",
+                        "panelOffset.toolPanel", "panelOffset.toolSheet", "panelOffset.smartMenu"] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
         }

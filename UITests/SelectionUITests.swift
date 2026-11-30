@@ -3,11 +3,11 @@ import XCTest
 /// ROADMAP.md Phase U1: one selection, selection-based dimensions, and the
 /// intent layer's input presets. The selection bar (U2) names the selection.
 final class SelectionUITests: XCTestCase {
-    /// U13: a tap replaces the selection (tapping what's selected keeps it);
-    /// Select Multiple makes taps add and take away; an empty tap clears;
+    /// A tap adds to the selection and a tap on what's selected takes it out
+    /// (Adam: "I can only select one edge at a time"); an empty tap clears;
     /// Select Body selects upward. Selecting never starts a tool.
     @MainActor
-    func testTapReplacesAndSelectMultipleToggles() throws {
+    func testTapsAddAndTakeAway() throws {
         let app = XCUIApplication.launchFresh()
         app.addBox()
         XCTAssertTrue(app.staticTexts["Body 1"].exists, "a new body is selected")
@@ -19,11 +19,7 @@ final class SelectionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Face of Body 1"].exists)
         XCTAssertFalse(app.buttons["panel.done"].exists, "a face doesn't start Push/Pull either")
         app.centre.tap(); sleep(1)
-        XCTAssertTrue(app.staticTexts["Face of Body 1"].exists, "tapping the selected face keeps it")
-        app.buttons["chrome.multiSelect"].tap(); sleep(1)
-        app.centre.tap(); sleep(1)
-        XCTAssertFalse(app.staticTexts["Face of Body 1"].exists, "with Select Multiple, a tap takes it out")
-        app.buttons["chrome.multiSelect"].tap(); sleep(1)
+        XCTAssertFalse(app.staticTexts["Face of Body 1"].exists, "a second tap takes it out")
         app.centre.tap(); sleep(1)
         app.buttons["smart.selectBody"].tap(); sleep(1)
         XCTAssertTrue(app.staticTexts["Body 1"].exists, "Select Body selects the whole body")
@@ -43,6 +39,7 @@ final class SelectionUITests: XCTestCase {
         for dy in stride(from: CGFloat(0), through: 80, by: 3) {
             app.at(c.x, c.y + dy).tap(); sleep(1)
             if app.staticTexts["Edge of Body 1"].exists { edgeHits.append(dy) }
+            app.at(700, 330).tap(); sleep(1) // taps add up: start each from nothing
             app.at(700, 330).tap(); sleep(1)
         }
         XCTAssertFalse(edgeHits.isEmpty, "some tap picked an edge")

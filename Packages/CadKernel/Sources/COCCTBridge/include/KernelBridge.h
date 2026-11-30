@@ -336,6 +336,16 @@ KResult k_extract_face(const KShape* shape, uint32_t faceIndex, KShape** outFace
 /// curved face is remembered by. `outPoint` is xyz.
 KResult k_face_centroid(const KShape* shape, uint32_t faceIndex, double outPoint[3]);
 
+/// A point inside face `faceIndex` of `shape` -- on the face, not in a hole
+/// in it (a face's centre of mass can be: a plate's top round a pocket).
+/// What a selected face is remembered by. `outPoint` is xyz.
+KResult k_point_in_face(const KShape* shape, uint32_t faceIndex, double outPoint[3]);
+
+/// The curved (non-planar) face of `shape` nearest the point, by true
+/// distance to the face -- not to its centre of mass, which a pipe's inner
+/// and outer walls share.
+KResult k_curved_face_at_point(const KShape* shape, double px, double py, double pz, uint32_t* outIndex);
+
 /// Volume of `shape` (mm^3). 0 for a shape with no solid.
 double k_volume(const KShape* shape);
 

@@ -118,6 +118,11 @@ public enum SketchAlignment {
                 if case .symmetric(.point(let a), .point(let b), about: .point(let m)) = constraint,
                    moving.contains(a), moving.contains(b), m != targetID { moving.insert(m) }
             }
+            // A text box carries its text's point.
+            for text in sketch.texts.values {
+                if let box = text.box, !moving.isDisjoint(with: box.corners),
+                   case .atPoint(let anchor, _) = text.placement, anchor != targetID { moving.insert(anchor) }
+            }
         }
         let fixed = Set(sketch.constraints.values.compactMap { c -> SketchPointID? in
             if case .fixed(let p) = c { return p }; return nil })

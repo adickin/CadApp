@@ -29,8 +29,8 @@ final class SketchTextUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["1 text"].exists)
         retype(field, "CAD")
         XCTAssertEqual(field.value as? String, "CAD")
-        app.at(600, 60).tap(); sleep(1) // put the keyboard away (empty canvas off the text)
-        app.centre.tap(); sleep(1)      // the text again
+        app.tapClear() // put the keyboard away (empty canvas off the text)
+        app.at(c.x, c.y - 10).tap(); sleep(1) // the letters again (its baseline is its box's bottom side)
         XCTAssertTrue(app.textFields["text.string"].exists, "a tap on the letters selects the text")
         XCTAssertTrue(app.descendants(matching: .any)["regionArrow"].exists, "and offers to extrude it")
         app.buttons["extrude.apply"].tap(); sleep(3)

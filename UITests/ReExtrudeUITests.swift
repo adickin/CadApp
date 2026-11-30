@@ -20,16 +20,16 @@ final class ReExtrudeUITests: XCTestCase {
         app.at(c.x - 70, c.y - 25).press(forDuration: 0.3, thenDragTo: app.at(c.x + 70, c.y + 25)); sleep(1)
         app.useTool("text", in: "sketch")
         app.at(c.x, c.y + 75).tap(); sleep(1)
-        app.at(600, 60).tap(); sleep(1)
-        app.at(c.x, c.y + 75).tap(); sleep(1)       // the text
+        app.tapClear()
+        app.at(c.x, c.y + 65).tap(); sleep(1)       // the letters (the baseline is its box's bottom side)
         let apply = app.buttons["extrude.apply"]
         XCTAssertTrue(apply.exists, "the text is selected")
         XCTAssertNotEqual(apply.label, "Update", "not built yet")
         apply.tap(); sleep(3)
         XCTAssertTrue(app.buttons["Finish Sketch"].exists, "the rectangle is still to do")
 
-        app.at(600, 60).tap(); sleep(1)
-        app.at(c.x, c.y + 75).tap(); sleep(1)       // the text again
+        app.tapClear()
+        app.at(c.x, c.y + 65).tap(); sleep(1)       // the letters again
         XCTAssertTrue(apply.exists, "the text is selected again")
         XCTAssertEqual(apply.label, "Update", "it's built: the button changes it")
         apply.tap(); sleep(3)

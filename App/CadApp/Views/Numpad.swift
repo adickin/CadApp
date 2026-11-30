@@ -20,6 +20,7 @@ struct NumericField: View {
     @State private var editing = false
     @AppStorage(LengthUnit.defaultsKey) private var unitSetting = LengthUnit.millimetres.rawValue
     @Environment(\.toolPanelIsSheet) private var isSheet
+    @Environment(\.inlineFieldLabels) private var inlineLabel
     @Environment(\.isEnabled) private var isEnabled
 
     private var lengthUnit: LengthUnit? { unit == "mm" ? (LengthUnit(rawValue: unitSetting) ?? .millimetres) : nil }
@@ -28,16 +29,22 @@ struct NumericField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if showsTitle { Text(title).font(.caption).foregroundStyle(.muted) }
+            if showsTitle && !inlineLabel { Text(title).font(.caption).foregroundStyle(.muted) }
             Button { editing = true } label: {
-                HStack {
+                HStack(spacing: 6) {
+                    if showsTitle && inlineLabel {
+                        Text(title).font(.caption).foregroundStyle(.muted).lineLimit(1).fixedSize()
+                    }
                     Text(NumpadView.format(shown))
                         .font(.body.monospacedDigit())
-                    Spacer(minLength: 4)
+                        .frame(maxWidth: inlineLabel ? .infinity : nil, alignment: inlineLabel ? .trailing : .leading)
+                    if !inlineLabel { Spacer(minLength: 4) }
                     Text(shownUnit).font(.caption2).foregroundStyle(.muted)
                 }
                 .padding(.horizontal, 8).frame(height: 34)
-                .frame(width: isSheet ? 110 : nil)
+                .frame(width: isSheet && !inlineLabel ? 110 : nil)
+                .frame(minWidth: isSheet && inlineLabel ? 130 : nil)
+                .fixedSize(horizontal: isSheet && inlineLabel, vertical: false)
                 .frame(maxWidth: isSheet ? nil : .infinity)
                 .background(Color(uiColor: .systemBackground).opacity(isEnabled ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(editing ? Color.accentColor : .secondary.opacity(0.35)))

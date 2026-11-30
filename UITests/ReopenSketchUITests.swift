@@ -16,8 +16,8 @@ final class ReopenSketchUITests: XCTestCase {
         app.buttons["Top"].tap(); sleep(2)
         app.useTool("text", in: "sketch")
         app.at(c.x, c.y + 75).tap(); sleep(1)   // off the centre, where the cylinder's centre point is
-        app.at(600, 60).tap(); sleep(1)
-        app.at(c.x, c.y + 75).tap(); sleep(1)   // the text
+        app.tapClear()
+        app.at(c.x, c.y + 65).tap(); sleep(1)   // the letters, above its baseline
         app.buttons["extrude.apply"].tap(); sleep(3)
         if app.buttons["Finish Sketch"].exists { app.buttons["Finish Sketch"].tap(); sleep(2) }
         XCTAssertFalse(app.buttons["Finish Sketch"].exists, "the sketch is closed")

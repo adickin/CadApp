@@ -202,7 +202,14 @@ extension AppModel {
     /// The plane the Plane tool offsets from: the selected flat face or
     /// plane, else world XY.
     var planeToolBase: Datum {
-        if let face = selectedFace { return Datum(origin: face.point, normal: face.normal) }
+        if let face = selectedFace {
+            // From the face's middle (the selection's point is just somewhere on it).
+            if let shape = evaluatedShapes[face.node],
+               let plane = try? shape.planarFace(nearestTo: face.point, facing: face.normal) {
+                return Datum(origin: plane.origin, normal: face.normal)
+            }
+            return Datum(origin: face.point, normal: face.normal)
+        }
         if let id = selection.planes.first, let datum = doc.datums[id] { return datum }
         return doc.datums[BuiltInDatum.worldXY] ?? BuiltInDatum.all[BuiltInDatum.worldXY]!
     }

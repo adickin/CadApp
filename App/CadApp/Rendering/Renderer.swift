@@ -149,6 +149,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var selectedRegionVertexBuffer: MTLBuffer?
     private var selectedRegionIndexBuffer: MTLBuffer?
     private var selectedRegionIndexCount = 0
+    /// What a Pencil tap would pick in the open sketch, lit as it hovers
+    /// (`lineKind == 12`, the model's hover orange).
+    private var sketchHoverVertexBuffer: MTLBuffer?
+    private var sketchHoverIndexBuffer: MTLBuffer?
+    private var sketchHoverIndexCount = 0
+    private var lastSketchHover: [[SIMD3<Float>]] = []
     /// Construction planes (ROADMAP.md Phase U2), as outlines; `edgeId` is
     /// 1 for a selected plane, 0 otherwise.
     private var planeVertexBuffer: MTLBuffer?
@@ -199,13 +205,34 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var lastSketchSelection: [[SIMD3<Float>]]?
     private var lastProjectedLabels: [ProjectedLabel] = []
 
+    /// The pick buffers (face/edge id per pixel). Picks read `idTexture`, the
+    /// newest one the GPU has finished; each frame draws into another one
+    /// from the pool that's neither that nor still being drawn. With one
+    /// buffer, flagged not-ready while each frame was on the GPU, a pick in
+    /// that part of every frame found nothing -- the view redraws all the
+    /// time, so taps missed and the hover highlight flickered (perf sweep).
+    /// All of this state is main-thread (frames are encoded there, and the
+    /// completion hops back).
     private var idTexture: MTLTexture?
-    /// Flipped to true in a completed frame's completion handler (marshaled
-    /// onto the main queue, since gesture-driven `pick(at:)` calls and
-    /// frame encoding both happen on the main thread -- see that method).
-    /// A pick is therefore always reading a fully-GPU-written texture, at
-    /// most one frame stale, which is imperceptible at 60fps.
-    private var idTextureReady = false
+    private var idTexturePool: [MTLTexture] = []
+    private var idTexturesInFlight: Set<ObjectIdentifier> = []
+    private var idTextureSize = CGSize.zero
+    private var idTextureReady: Bool { idTexture != nil }
+
+    /// A pick buffer that nothing is reading or drawing into.
+    private func freeIDTexture() -> MTLTexture? {
+        if let free = idTexturePool.first(where: {
+            $0 !== idTexture && !idTexturesInFlight.contains(ObjectIdentifier($0))
+        }) { return free }
+        guard idTexturePool.count < 5, idTextureSize.width > 0 else { return nil }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r32Uint, width: Int(idTextureSize.width), height: Int(idTextureSize.height), mipmapped: false)
+        descriptor.usage = [.renderTarget]
+        descriptor.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        idTexturePool.append(texture)
+        return texture
+    }
 
     var camera = Camera()
     /// Hover preview (SS7.3), drawn over the selection.
@@ -735,6 +762,42 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Everything selected in the sketch (ROADMAP.md Phase 6a's one region,
     /// a list since U1): world-space polylines drawn with the same wide-line
     /// quad-expansion as `update(sketchSnapHighlight:)`, in their own colour.
+    func update(sketchHover: [[SIMD3<Float>]]) {
+        guard sketchHover != lastSketchHover else { return }
+        lastSketchHover = sketchHover
+        let (verts, indices) = Self.ribbon(sketchHover)
+        guard !verts.isEmpty else {
+            sketchHoverVertexBuffer = nil
+            sketchHoverIndexBuffer = nil
+            sketchHoverIndexCount = 0
+            return
+        }
+        sketchHoverVertexBuffer = device.makeBuffer(
+            bytes: verts, length: verts.count * MemoryLayout<EdgeVertex>.stride, options: .storageModeShared)
+        sketchHoverIndexBuffer = device.makeBuffer(
+            bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        sketchHoverIndexCount = indices.count
+    }
+
+    /// Polylines as screen-width line quads.
+    private static func ribbon(_ polylines: [[SIMD3<Float>]]) -> ([EdgeVertex], [UInt32]) {
+        var verts = [EdgeVertex]()
+        var indices = [UInt32]()
+        for polyline in polylines where polyline.count >= 2 {
+            for i in 0..<(polyline.count - 1) {
+                let p0 = polyline[i]
+                let p1 = polyline[i + 1]
+                let base = UInt32(verts.count)
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: -1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p0, otherPosition: p1, side: 1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: 1, edgeId: 0))
+                verts.append(EdgeVertex(ownPosition: p1, otherPosition: p0, side: -1, edgeId: 0))
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            }
+        }
+        return (verts, indices)
+    }
+
     func update(sketchSelection: [[SIMD3<Float>]]) {
         guard sketchSelection != lastSketchSelection else { return }
         lastSketchSelection = sketchSelection
@@ -965,8 +1028,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let a = cameraAnimation else { return }
         let t = min(1, (CACurrentMediaTime() - a.start) / a.duration)
         camera = a.from.interpolated(to: a.to, t: Float(ViewMath.smoothstep(t)))
-        if t >= 1 { cameraAnimation = nil }
+        if t >= 1 {
+            cameraAnimation = nil
+            onCameraAnimationEnded?()
+        }
     }
+
+    /// An animated camera move (Home, a standard view, "look at") arrived --
+    /// the open sketch's on-screen scale has changed with no gesture to say so.
+    var onCameraAnimationEnded: (() -> Void)?
 
     /// World-space ray through a view-coordinate screen point (SS7.2's raw
     /// touch input needs this to place sketch strokes on a plane).
@@ -994,12 +1064,12 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r32Uint, width: Int(size.width), height: Int(size.height), mipmapped: false)
-        descriptor.usage = [.renderTarget]
-        descriptor.storageMode = .shared
-        idTexture = device.makeTexture(descriptor: descriptor)
-        idTextureReady = false
+        // A new size: new buffers (frames still drawing finish into the old
+        // ones, which nothing reads any more).
+        idTextureSize = size
+        idTexturePool = []
+        idTexturesInFlight = []
+        idTexture = nil
     }
 
     /// Decodes the ID-buffer texel at `point` (view-coordinate space, same
@@ -1089,12 +1159,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard
             let drawable = view.currentDrawable,
             let descriptor = view.currentRenderPassDescriptor,
-            let idTexture,
+            let idTarget = freeIDTexture(),
             let commandBuffer = commandQueue.makeCommandBuffer()
         else { return }
 
         descriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0.13, green: 0.14, blue: 0.16, alpha: 1.0)
-        descriptor.colorAttachments[1].texture = idTexture
+        descriptor.colorAttachments[1].texture = idTarget
         descriptor.colorAttachments[1].loadAction = .clear
         descriptor.colorAttachments[1].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         descriptor.colorAttachments[1].storeAction = .store
@@ -1254,6 +1324,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                 indexBuffer: selectedRegionIndexBuffer, indexBufferOffset: 0)
         }
 
+        if let sketchHoverVertexBuffer, let sketchHoverIndexBuffer, sketchHoverIndexCount > 0 {
+            uniforms.lineKind = 12
+            uniforms.lineWidthPx = 3.5 * screenScale
+            encoder.setDepthStencilState(coincidentDepthState)
+            encoder.setRenderPipelineState(overlayPipelineState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(sketchHoverVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: sketchHoverIndexCount, indexType: .uint32,
+                indexBuffer: sketchHoverIndexBuffer, indexBufferOffset: 0)
+        }
+
         if let gizmoVertexBuffer, let gizmoIndexBuffer, gizmoIndexCount > 0 {
             uniforms.lineKind = 9
             uniforms.lineWidthPx = 2.5 * screenScale
@@ -1270,10 +1354,15 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         encoder.endEncoding()
 
-        idTextureReady = false
+        let target = ObjectIdentifier(idTarget)
+        idTexturesInFlight.insert(target)
         commandBuffer.addCompletedHandler { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in self.idTextureReady = true }
+            Task { @MainActor in
+                guard let self else { return }
+                self.idTexturesInFlight.remove(target)
+                // Only a buffer from the current pool (not one from before a resize).
+                if let done = self.idTexturePool.first(where: { ObjectIdentifier($0) == target }) { self.idTexture = done }
+            }
         }
 
         if let request = captureRequest {

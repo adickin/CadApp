@@ -28,10 +28,7 @@ final class U12UITests: XCTestCase {
         app.addBox()
         app.at(700, 330).tap(); sleep(1)
         addPlaneAbove(app)
-        // A tap replaces the selection since U13: Select Multiple adds the
-        // top face to the plane.
-        app.buttons["chrome.multiSelect"].tap(); sleep(1)
-        app.centre.tap(); sleep(1)
+        app.centre.tap(); sleep(1) // the top face joins the plane
         XCTAssertTrue(app.buttons["smart.replaceFace"].exists, "a face and a plane suggest Replace Face")
         app.buttons["smart.replaceFace"].tap(); sleep(1)
         app.done()

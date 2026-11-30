@@ -69,9 +69,17 @@ struct MetalView: UIViewRepresentable {
     var onSketchTouchMoved: ((Point2) -> Void)?
     var onSketchTouchEnded: ((Point2) -> Void)?
     var onSketchTouchCancelled: (() -> Void)?
+    /// What a tap at a sketch point would pick, outlined, for the Pencil's
+    /// hover (nil point: hovering stopped).
+    var sketchHoverOutline: ((Point2?) -> [[SIMD3<Float>]])?
     /// How many sketch-plane mm one screen point covers, reported on every
     /// sketch touch/tap so snap and hit radii stay finger-sized at any zoom.
     var onSketchScaleChanged: ((Double) -> Void)?
+    /// How the sketch plane lies on screen where a touch landed (picking
+    /// measures in screen points with it).
+    var onSketchMetricChanged: ((SketchScreenMetric) -> Void)?
+    /// The same at the middle of the view, as the camera moves.
+    var onSketchViewMetricChanged: ((SketchScreenMetric) -> Void)?
     /// Whether a sketch-plane point is on the current selection's body --
     /// what lets a one-finger drag from the selection move it (instead of
     /// orbiting). `radius` is the finger-sized hit distance in mm.
@@ -262,6 +270,16 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.sketchGlyphs = sketchGlyphs
         context.coordinator.renderer?.onGlyphsProjected = onGlyphsProjected
         context.coordinator.renderer?.onDistanceChanged = onCameraDistanceChanged
+        if context.coordinator.renderer?.onCameraAnimationEnded == nil {
+            let view = uiView
+            context.coordinator.renderer?.onCameraAnimationEnded = { [weak coordinator = context.coordinator, weak view] in
+                // Off the draw call: reporting publishes model changes.
+                DispatchQueue.main.async {
+                    guard let coordinator, let view, coordinator.sketchDatum != nil else { return }
+                    coordinator.reportScale(in: view)
+                }
+            }
+        }
         context.coordinator.toolMode = toolMode
         if context.coordinator.sketchDatum != sketchDatum, sketchDatum != nil {
             let view = uiView
@@ -280,7 +298,10 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.onSketchTouchMoved = onSketchTouchMoved
         context.coordinator.onSketchTouchEnded = onSketchTouchEnded
         context.coordinator.onSketchTouchCancelled = onSketchTouchCancelled
+        context.coordinator.sketchHoverOutline = sketchHoverOutline
         context.coordinator.onSketchScaleChanged = onSketchScaleChanged
+        context.coordinator.onSketchMetricChanged = onSketchMetricChanged
+        context.coordinator.onSketchViewMetricChanged = onSketchViewMetricChanged
         context.coordinator.selectionHitTest = selectionHitTest
         context.coordinator.renderer?.sketchDimensionLabels = sketchDimensionLabels
         context.coordinator.renderer?.onLabelsProjected = onLabelsProjected
@@ -327,6 +348,7 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.renderer?.update(sketchDimensionLines: sketchDimensionLines)
         context.coordinator.renderer?.update(sketchSnapHighlight: sketchSnapHighlight ?? [])
         context.coordinator.renderer?.update(sketchSelection: sketchSelectionOutlines)
+        if sketchDatum == nil { context.coordinator.renderer?.update(sketchHover: []) } // the sketch closed under the Pencil
         uiView.setNeedsDisplay(uiView.bounds)
     }
 
@@ -362,7 +384,10 @@ struct MetalView: UIViewRepresentable {
         var onSketchTouchMoved: ((Point2) -> Void)?
         var onSketchTouchEnded: ((Point2) -> Void)?
         var onSketchTouchCancelled: (() -> Void)?
+        var sketchHoverOutline: ((Point2?) -> [[SIMD3<Float>]])?
         var onSketchScaleChanged: ((Double) -> Void)?
+        var onSketchMetricChanged: ((SketchScreenMetric) -> Void)?
+        var onSketchViewMetricChanged: ((SketchScreenMetric) -> Void)?
         var selectionHitTest: ((Point2, Double) -> Bool)?
 
         // MARK: Intents (ROADMAP.md Phase U1)
@@ -524,11 +549,31 @@ struct MetalView: UIViewRepresentable {
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view, CACurrentMediaTime() - lastDoubleTap > 0.3 else { return }
-            tap(at: gesture.location(in: view), pointer: lastTapPointer, double: false)
+            let location = gesture.location(in: view)
+            recentTaps = (recentTaps + [(location, CACurrentMediaTime())]).suffix(2)
+            tap(at: location, pointer: lastTapPointer, double: false)
         }
+
+        /// The last two single taps -- a double-tap's two are among them.
+        private var recentTaps: [(location: CGPoint, time: CFTimeInterval)] = []
+        /// How close a double-tap's two taps must land, in points. UIKit
+        /// takes two quick taps quite far apart as one double-tap, and on the
+        /// model that looks at the body (finger) or selects it (Pencil):
+        /// picking two edges near each other in quick succession framed the
+        /// body or replaced the edges with it.
+        static let doubleTapSpread: CGFloat = 16
 
         @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
+            // Its second tap is where it was recognised; its first, the single
+            // tap before that one (whichever order UIKit delivered them in).
+            let second = gesture.location(in: view)
+            let earlier = recentTaps.filter { hypot($0.location.x - second.x, $0.location.y - second.y) > 1 }
+            if let first = earlier.last ?? (recentTaps.count == 2 ? recentTaps.first : nil),
+               CACurrentMediaTime() - first.time < 0.6,
+               hypot(first.location.x - second.x, first.location.y - second.y) > Self.doubleTapSpread {
+                return // two taps on two things, not a double-tap
+            }
             lastDoubleTap = CACurrentMediaTime()
             tap(at: gesture.location(in: view), pointer: lastTapPointer, double: true)
         }
@@ -544,7 +589,7 @@ struct MetalView: UIViewRepresentable {
             var local: Point2?
             if sketchDatum != nil {
                 local = sketchPoint(at: location, in: view)
-                reportScale(in: view)
+                reportScale(in: view, at: location)
             }
             let gesture: RawGesture = double ? .doubleTap(pointer) : .tap(pointer)
             let intent = IntentMapper.intent(for: gesture, context: intentContext(overHandle: false), preset: inputPreset)
@@ -554,7 +599,8 @@ struct MetalView: UIViewRepresentable {
             // U13 (Adam, on the phone: "it's hard to select an edge"): an
             // edge is ~2 px wide and a fingertip lands within ~8 pt of where
             // it meant to, so an edge that close beats the face it borders.
-            let touchedEdge = renderer.pickEdge(near: location, radius: pointer == .pencil ? 4 : 8, viewSize: view.bounds.size)
+            let touchedEdge = renderer.pickEdge(near: location, radius: pointer == .pencil ? Self.pencilEdgeReach : Self.fingerEdgeReach,
+                                                viewSize: view.bounds.size)
             onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent, ray: ray, nearbyEdge: nearbyEdge,
                              touchedEdge: touchedEdge))
             view.setNeedsDisplay()
@@ -620,16 +666,33 @@ struct MetalView: UIViewRepresentable {
                                        preset: inputPreset) == .boxSelect
         }
 
+        /// The Pencil (or a pointer) hovering lights what a tap there would
+        /// pick: in an open sketch, the sketch's line, text or shape (it used
+        /// to light the model under the sketch); on the model, an edge within
+        /// the Pencil's reach before the face it borders, as a tap does.
         @objc func handleHover(_ gesture: UIHoverGestureRecognizer) {
-            guard let view = gesture.view, let renderer else { return }
-            switch gesture.state {
-            case .began, .changed:
-                renderer.highlight = renderer.pick(at: gesture.location(in: view), viewSize: view.bounds.size)
-            default:
+            guard let view = gesture.view as? MTKView, let renderer else { return }
+            let location = gesture.location(in: view)
+            let hovering = gesture.state == .began || gesture.state == .changed
+            if sketchDatum != nil {
+                renderer.highlight = nil
+                let point = hovering ? sketchPoint(at: location, in: view) : nil
+                if hovering { reportScale(in: view, at: location) }
+                renderer.update(sketchHover: sketchHoverOutline?(point) ?? [])
+            } else if hovering {
+                renderer.highlight = renderer.pickEdge(near: location, radius: Self.pencilEdgeReach, viewSize: view.bounds.size)
+                    ?? renderer.pick(at: location, viewSize: view.bounds.size)
+            } else {
                 renderer.highlight = nil
             }
             view.setNeedsDisplay()
         }
+
+        /// How near an edge a tap picks it over the face it borders, in
+        /// points (Adam: "it's pretty hard to select an edge" -- was 4 for
+        /// the Pencil, 8 for a finger).
+        static let pencilEdgeReach: CGFloat = 8
+        static let fingerEdgeReach: CGFloat = 11
 
         // MARK: Raw touch (SS7.2), called by SketchCapableMTKView
 
@@ -673,8 +736,23 @@ struct MetalView: UIViewRepresentable {
             return scale > 0 ? scale : nil
         }
 
-        fileprivate func reportScale(in view: MTKView) {
+        fileprivate func reportScale(in view: MTKView, at location: CGPoint? = nil) {
             if let scale = planeUnitsPerPoint(in: view) { onSketchScaleChanged?(scale) }
+            if let location, let metric = screenMetric(at: location, in: view) { onSketchMetricChanged?(metric) }
+            if let metric = screenMetric(at: CGPoint(x: view.bounds.midX, y: view.bounds.midY), in: view) {
+                onSketchViewMetricChanged?(metric)
+            }
+        }
+
+        /// The plane under `location`, as it lies on screen there.
+        func screenMetric(at location: CGPoint, in view: MTKView) -> SketchScreenMetric? {
+            let step: CGFloat = 4
+            guard let p = sketchPoint(at: location, in: view),
+                  let x = sketchPoint(at: CGPoint(x: location.x + step, y: location.y), in: view),
+                  let y = sketchPoint(at: CGPoint(x: location.x, y: location.y + step), in: view) else { return nil }
+            let s = Double(step)
+            return SketchScreenMetric(ex: Point2(x: (x.x - p.x) / s, y: (x.y - p.y) / s),
+                                      ey: Point2(x: (y.x - p.x) / s, y: (y.y - p.y) / s))
         }
 
         /// Shortest distance from `p` to the segment `a`-`b` -- mirrors the
@@ -699,13 +777,16 @@ struct MetalView: UIViewRepresentable {
         /// grabbing an endpoint to drag it (Phase 5e) could ambiguously
         /// grab the dimension instead.
         func grabbableTarget(at location: CGPoint, in view: MTKView) -> SketchGrabTarget? {
-            guard toolMode == .none, let local = sketchPoint(at: location, in: view) else { return nil }
-            // Finger-sized on screen (~12pt) at any zoom.
-            let radius = 12 * (planeUnitsPerPoint(in: view) ?? 0)
+            guard toolMode == .none, let local = sketchPoint(at: location, in: view),
+                  let metric = screenMetric(at: location, in: view) else { return nil }
+            // Finger-sized on screen (12 pt), measured on screen -- at any
+            // zoom, and on a plane seen at an angle (`SketchScreenMetric`).
+            let radius: Double = 12
+            onSketchMetricChanged?(metric) // `selectionHitTest` below measures with it too
 
             var bestPoint: (id: SketchPointID, distance: Double)?
             for (id, position) in activeSketchPointPositions {
-                let d = local.distance(to: position)
+                let d = metric.length(Point2(x: position.x - local.x, y: position.y - local.y))
                 if d <= radius, bestPoint == nil || d < bestPoint!.distance {
                     bestPoint = (id, d)
                 }
@@ -714,7 +795,7 @@ struct MetalView: UIViewRepresentable {
 
             var bestDimension: (id: SketchEntityID, distance: Double)?
             for (id, segment) in activeDimensionLinePositions {
-                let d = Self.distance(from: local, toSegment: segment.a, segment.b)
+                let d = metric.distance(from: local, toSegment: segment.a, segment.b)
                 if d <= radius, bestDimension == nil || d < bestDimension!.distance {
                     bestDimension = (id, d)
                 }
@@ -730,7 +811,7 @@ struct MetalView: UIViewRepresentable {
         func sketchTouchBegan(_ touch: UITouch, in view: MTKView) {
             guard let point = sketchPoint(at: touch.preciseLocation(in: view), in: view) else { return }
             let grabbedTarget = grabbableTarget(at: touch.preciseLocation(in: view), in: view)
-            reportScale(in: view)
+            reportScale(in: view, at: touch.preciseLocation(in: view))
             onSketchTouchBegan?(point, grabbedTarget)
             view.setNeedsDisplay()
         }
@@ -739,9 +820,14 @@ struct MetalView: UIViewRepresentable {
             // SS7.2: coalescedTouches for full 240Hz stroke fidelity --
             // feed every coalesced sample through, not just the one
             // location touchesMoved itself reports.
-            let samples = event?.coalescedTouches(for: touch) ?? [touch]
-            for sample in samples {
-                guard let point = sketchPoint(at: sample.preciseLocation(in: view), in: view) else { continue }
+            //
+            // Only the newest, now: nothing keeps the samples in between (a
+            // stroke is its start and end, a drag its latest point), and each
+            // one re-laid out the whole sketch -- four times a frame with the
+            // Pencil, for a preview showing only the last (perf sweep: ~3-6
+            // ms a frame on device at 50 entities).
+            let sample = event?.coalescedTouches(for: touch)?.last ?? touch
+            if let point = sketchPoint(at: sample.preciseLocation(in: view), in: view) {
                 onSketchTouchMoved?(point)
             }
             view.setNeedsDisplay()
