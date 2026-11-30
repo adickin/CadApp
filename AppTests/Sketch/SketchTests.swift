@@ -106,6 +106,32 @@ final class SketchTests: XCTestCase {
         XCTAssertEqual(app.constraintTitles, [])
     }
 
+    /// HANDOFF 6.6.2: a rectangle's top set to 50, then its bottom to 60, is
+    /// refused -- and says what it fought (the 50), shown red until an edit
+    /// goes through. How much is still free is shown too.
+    func testAConflictNamesWhatItFights() async throws {
+        try await draw(.rectangle, at(-80, -40), at(80, 40))
+        XCTAssertEqual(app.model.sketchFreedom, "4 free to move", "where it is (2) and how big (2)")
+        try await app.tap(at(-40, -40)) // the top side
+        app.model.dimensionValue = 50
+        app.model.commitDimension()
+        try await app.settle()
+        let fifty = try XCTUnwrap(app.model.constraintRows.first { $0.title == "Distance 50.0" }?.id)
+        try await tapClear()
+        try await app.tap(at(-40, 40)) // the bottom side
+        app.model.dimensionValue = 60
+        app.model.commitDimension()
+        try await app.settle()
+        let message = try XCTUnwrap(app.model.sketchErrorMessage)
+        XCTAssertTrue(message.contains("Distance 50.0"), "it names the 50: \(message)")
+        XCTAssertTrue(app.model.conflictingConstraints.contains(fifty))
+        app.model.dimensionValue = 50 // agrees with the top
+        app.model.commitDimension()
+        try await app.settle()
+        XCTAssertEqual(app.model.conflictingConstraints, [], "an edit that goes through clears it")
+        XCTAssertNil(app.model.sketchErrorMessage)
+    }
+
     /// A horizontal line's glyph selects its constraint, and Delete takes it off.
     func testAGlyphSelectsItsConstraint() async throws {
         try await draw(nil, at(-80, 40), at(80, 40))

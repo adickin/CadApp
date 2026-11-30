@@ -635,13 +635,16 @@ struct GlyphLayer: View {
             Button {
                 if let id = glyph.constraint { model.selectConstraint(id) }
             } label: {
+                // Red: it fought the edit that was just refused (HANDOFF 6.6.2).
+                let tint = glyph.conflicting ? Color.red : Color.accentColor
                 Text(glyph.symbol)
                     .font(.system(size: 11, weight: .bold))
                     .frame(width: 22, height: 22)
-                    .foregroundStyle(selected ? Color.white : Color.accentColor)
-                    .background(selected ? Color.accentColor : Color(uiColor: .systemBackground),
+                    .foregroundStyle(selected ? Color.white : tint)
+                    .background(selected ? tint : Color(uiColor: .systemBackground),
                                 in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.6)))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(tint.opacity(glyph.conflicting ? 1 : 0.6),
+                                                                            lineWidth: glyph.conflicting ? 2 : 1))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -650,7 +653,7 @@ struct GlyphLayer: View {
             // Faint (inferred) glyphs, and every glyph while drawing, let the
             // stroke through.
             .allowsHitTesting(!glyph.faint && model.toolMode == .none)
-            .accessibilityLabel("Constraint \(glyph.symbol)")
+            .accessibilityLabel(glyph.conflicting ? "Constraint \(glyph.symbol), conflicting" : "Constraint \(glyph.symbol)")
             .accessibilityIdentifier(glyph.faint ? "glyph.inferred" : "glyph")
         }
     }

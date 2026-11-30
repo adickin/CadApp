@@ -748,7 +748,10 @@ extension AppModel {
         if let hint = ToolPanelContent.toolHint(toolMode) { return hint }
         guard toolMode == .none, !isEditingExistingSketch, !canExtrudeSelectedRegion else { return nil }
         if regionCount == 0 { return "Close a shape to extrude it." }
-        if sketchSelectionDescription == nil { return "Tap inside a shape to extrude it." }
+        if sketchSelectionDescription == nil {
+            // Fully defined is worth knowing at a glance (HANDOFF 6.6.2).
+            return sketchFreedom == "Fully defined" ? "Fully defined -- tap inside a shape to extrude it." : "Tap inside a shape to extrude it."
+        }
         return nil
     }
 

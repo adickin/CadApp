@@ -182,6 +182,8 @@ struct SketchGlyph: Identifiable, Equatable {
     let symbol: String
     let worldPosition: SIMD3<Float>
     let faint: Bool
+    /// Fought the last refused edit (HANDOFF 6.6.2): drawn red.
+    var conflicting = false
 }
 
 /// cad-app-design.md SS3.4's `EdgeFilter.all` (today's only mode through
@@ -507,6 +509,9 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var sketchErrorMessage: String?
+    /// The constraints the last refused edit fought (HANDOFF 6.6.2): their
+    /// glyphs and rows show red until an edit goes through.
+    @Published var conflictingConstraints: Set<SketchConstraintID> = []
     @Published var sketchPolylines: [[SIMD3<Float>]] = []
     /// The open sketch's letters (U13), apart from its lines: a stroke or a
     /// point drag that doesn't move them doesn't re-send them (HANDOFF 6.2.4).
@@ -3455,13 +3460,36 @@ final class AppModel: ObservableObject {
             solvedSketch = try SketchSolver.solve(sketch)
             activeSketch = sketch
             sketchErrorMessage = nil
+            conflictingConstraints = []
             updateSketchRenderGeometry()
             seedDimensionValue()
             return true
         } catch {
-            sketchErrorMessage = "That conflicts with the rest of the sketch, so it wasn't applied."
+            // Say what it fights (HANDOFF 6.6.2), where the solver can tell:
+            // the ones already in the sketch, which show red.
+            let named = (error as? SketchSolverError)?.conflicting ?? []
+            let existing = named.filter { activeSketch?.constraints[$0] != nil }
+            conflictingConstraints = existing
+            let titles = existing.compactMap { activeSketch?.constraints[$0] }.map(Self.title(of:)).sorted()
+            sketchErrorMessage = titles.isEmpty
+                ? "That conflicts with the rest of the sketch, so it wasn't applied."
+                : "That conflicts with \(Self.list(titles)), so it wasn't applied."
+            updateSketchRenderGeometry()
             return false
         }
+    }
+
+    /// "A", "A and B", "A, B and C".
+    static func list(_ items: [String]) -> String {
+        guard items.count > 1 else { return items.first ?? "" }
+        return items.dropLast().joined(separator: ", ") + " and " + items.last!
+    }
+
+    /// How much of the open sketch is still free to move (HANDOFF 6.6.2):
+    /// "Fully defined", or the solver's remaining degrees of freedom.
+    var sketchFreedom: String? {
+        guard let solved = solvedSketch, activeSketch?.entities.isEmpty == false, solved.dof >= 0 else { return nil }
+        return solved.dof == 0 ? "Fully defined" : "\(solved.dof) free to move"
     }
 
     // MARK: - Constraint tools on the sketch selection (ROADMAP.md Phase U1)
@@ -3860,7 +3888,8 @@ final class AppModel: ObservableObject {
                 assignIfChanged(\.sketchDimensionLines, dimensionLines)
                 for (i, g) in ConstraintGlyphs.glyphs(in: sketch, solved: solvedSketch, offset: 14, screen: viewMetric).enumerated() {
                     glyphs.append(SketchGlyph(id: "c\(i)-\(g.constraint?.uuid.uuidString ?? "")", constraint: g.constraint,
-                                              symbol: g.symbol.rawValue, worldPosition: world(g.location), faint: false))
+                                              symbol: g.symbol.rawValue, worldPosition: world(g.location), faint: false,
+                                              conflicting: g.constraint.map(conflictingConstraints.contains) ?? false))
                 }
             } else {
                 assignIfChanged(\.sketchDimensionLabels, [])

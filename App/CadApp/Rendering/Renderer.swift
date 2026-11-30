@@ -376,6 +376,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let symbol: String
         let faint: Bool
         let screenPosition: CGPoint
+        var conflicting = false
     }
     var sketchGlyphs: [SketchGlyph] = []
     var onGlyphsProjected: (([ProjectedGlyph]) -> Void)?
@@ -1507,7 +1508,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let projected = sketchGlyphs.compactMap { g -> ProjectedGlyph? in
                 project(g.worldPosition, viewSize: viewSize).map {
                     ProjectedGlyph(id: g.id, constraint: g.constraint, symbol: g.symbol, faint: g.faint,
-                                   screenPosition: CGPoint(x: $0.x.rounded(), y: $0.y.rounded()))
+                                   screenPosition: CGPoint(x: $0.x.rounded(), y: $0.y.rounded()), conflicting: g.conflicting)
                 }
             }
             if projected != lastProjectedGlyphs {

@@ -397,6 +397,13 @@ struct ConstraintsView: View {
 
     var body: some View {
         let rows = model.constraintRows
+        if let freedom = model.sketchFreedom {
+            // How much is left to pin down (HANDOFF 6.6.2).
+            Label(freedom, systemImage: freedom == "Fully defined" ? "checkmark.seal.fill" : "arrow.up.and.down.and.arrow.left.and.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(freedom == "Fully defined" ? Color.green : Color.secondary)
+                .accessibilityIdentifier("sketch.freedom")
+        }
         if rows.isEmpty {
             Text("No constraints yet -- they're added as you draw, or from the Smart menu.")
                 .font(.caption).foregroundStyle(.muted).fixedSize(horizontal: false, vertical: true)
@@ -408,6 +415,10 @@ struct ConstraintsView: View {
                     HStack(spacing: 6) {
                         Text(row.symbol).font(.system(size: 12, weight: .bold)).frame(width: 22)
                         Text(row.title).font(.caption)
+                        if model.conflictingConstraints.contains(row.id) {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.red)
+                                .accessibilityLabel("conflicting")
+                        }
                     }
                     .opacity(row.suppressed ? 0.45 : 1)
                     .padding(.horizontal, 6).padding(.vertical, 3)

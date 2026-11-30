@@ -13,6 +13,11 @@ have releases yet.
   outlined with its hole -- and it extrudes (or revolves, or cuts) with the
   hole through it; a tap inside the circle still means the circle. Only the
   loops directly inside count (an island in the hole is the hole's).
+- **A refused sketch edit says what it fights**: "That conflicts with
+  Distance 50.0, so it wasn't applied." -- those constraints' glyphs show red
+  and their rows in Constraints carry a warning until an edit goes through.
+  The Constraints page says how much is still free ("4 free to move") or
+  "Fully defined", and so does the sketch's hint.
 
 ## [Unreleased] — More canvas (HANDOFF 6.5)
 
