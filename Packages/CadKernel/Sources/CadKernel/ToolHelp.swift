@@ -77,6 +77,9 @@ public enum ToolHelp {
             return Entry(summary: "An arc: through three points, or from a centre.",
                          steps: ["3 points: drag start to end, then touch a point on the arc.",
                                  "Centre: drag centre to start, then touch where it ends."])
+        case .slot:
+            return Entry(summary: "A slot with round ends -- for a screw to slide along.",
+                         steps: ["Drag from one end's centre to the other's.", "Set its width in the panel."])
         case .polygon:
             return Entry(summary: "A regular polygon.", steps: ["Drag from the centre out.", "Set the sides in the panel."])
         case .point:

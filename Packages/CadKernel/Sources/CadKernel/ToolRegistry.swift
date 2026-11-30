@@ -29,6 +29,8 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     // In a sketch: draw (arc, polygon, point and trim since U9; the arc's
     // three-point and centre forms are one tool since U13)
     case line, rectangle, circle, arc, polygon, point, trim
+    // In a sketch: a rounded slot (HANDOFF 6.6.12)
+    case slot
     // In a sketch: extend (U12)
     case extend
     // In a sketch: text, as geometry (U13)
@@ -239,6 +241,8 @@ public enum ToolRegistry {
                  aliases: ["centre arc", "center arc", "three point arc"]),
         ToolSpec(id: .polygon, title: "Polygon", icon: "hexagon", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 74, isDefault: false, isModal: true),
+        ToolSpec(id: .slot, title: "Slot", icon: "capsule", context: .sketch, group: .sketch,
+                 accepts: [.nothing], priority: 73, isDefault: false, isModal: true, aliases: ["obround", "oblong"]),
         ToolSpec(id: .point, title: "Point", icon: "circle.fill", context: .sketch, group: .sketch,
                  accepts: [.nothing], priority: 70, isDefault: false, isModal: true),
         ToolSpec(id: .trim, title: "Trim", icon: "scissors", context: .sketch, group: .sketch,

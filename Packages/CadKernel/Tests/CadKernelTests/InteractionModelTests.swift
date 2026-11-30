@@ -154,7 +154,7 @@ final class ToolRegistryTests: XCTestCase {
             XCTAssertFalse(ToolRegistry.tools(in: group, context: .model).isEmpty, "\(group)")
         }
         XCTAssertEqual(ids(ToolRegistry.tools(in: .sketch, context: .sketch)),
-                       [.line, .rectangle, .circle, .arc, .polygon, .point, .trim, .extend, .offset, .text, .project])
+                       [.line, .rectangle, .circle, .arc, .polygon, .slot, .point, .trim, .extend, .offset, .text, .project])
     }
 }
 

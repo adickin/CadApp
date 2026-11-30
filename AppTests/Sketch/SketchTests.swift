@@ -436,6 +436,21 @@ final class SketchTests: XCTestCase {
         XCTAssertTrue(app.constraintTitles.contains("Centred"))
     }
 
+    /// HANDOFF 6.6.12: the Slot pen draws a rounded slot, one shape, that
+    /// extrudes -- two flat sides, two round ends.
+    func testASlot() async throws {
+        try await app.use(.slot)
+        app.model.slotWidth = 8
+        try await draw(nil, at(-60, 0), at(60, 0))
+        XCTAssertEqual(app.model.regionCount, 1)
+        try await app.tap(c)
+        XCTAssertNotNil(app.model.selectedRegion)
+        app.model.extrudeSelectedRegion()
+        try await app.settle()
+        let shape = try XCTUnwrap(app.model.bodies.first.flatMap { app.model.evaluatedShapes[$0.head] })
+        XCTAssertEqual(shape.faceCount, 6, "top, bottom, two sides, two round ends")
+    }
+
     // MARK: Holes (HANDOFF 6.6.1)
 
     /// A circle drawn inside a rectangle: a tap between them picks the plate,

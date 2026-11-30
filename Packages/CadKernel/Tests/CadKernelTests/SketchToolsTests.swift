@@ -210,3 +210,35 @@ final class SketchToolsTests: XCTestCase {
         XCTAssertTrue(old.construction.isEmpty && old.suppressed.isEmpty)
     }
 }
+
+/// HANDOFF 6.6.12: a slot is one closed region that solves as drawn and
+/// stays a slot when resized.
+final class SlotTests: XCTestCase {
+    func testASlotIsOneRegionOfTheRightArea() throws {
+        var sketch = Sketch(plane: .datum(BuiltInDatum.worldXY))
+        let entities = SketchConstructionHelpers.slot(in: &sketch, from: Point2(x: 0, y: 0), to: Point2(x: 20, y: 10), width: 6)
+        XCTAssertEqual(entities.count, 4)
+        let solved = try SketchSolver.solve(sketch)
+        XCTAssertTrue(solved.conflicting.isEmpty)
+        let regions = try SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)
+        XCTAssertEqual(regions.count, 1)
+        let length = (400.0 + 100.0).squareRoot()
+        XCTAssertEqual(SketchProfileBuilder.area(regions[0]), length * 6 + Double.pi * 9, accuracy: 0.2, "a rectangle and two half circles")
+    }
+
+    /// Wider: the ends grow with it, still tangent and joined.
+    func testASlotStaysASlotWhenItsEndIsResized() throws {
+        var sketch = Sketch(plane: .datum(BuiltInDatum.worldXY))
+        let entities = SketchConstructionHelpers.slot(in: &sketch, from: .zero, to: Point2(x: 20, y: 0), width: 6)
+        sketch.addConstraint(.radius(entities[2], 5))
+        let solved = try SketchSolver.solve(sketch)
+        XCTAssertEqual(solved.radii[entities[3]] ?? 0, 5, accuracy: 1e-6, "the other end too")
+        let regions = try SketchProfileBuilder.buildRegions(sketch: sketch, solved: solved)
+        XCTAssertEqual(regions.count, 1, "still closed")
+        guard case .arc(let ca, _, _, _)? = sketch.entities[entities[3]], case .arc(let cb, _, _, _)? = sketch.entities[entities[2]],
+              let pa = solved.points[ca], let pb = solved.points[cb] else { return XCTFail("the ends") }
+        let length = pa.distance(to: pb) // free: the solver may slide the ends apart a little
+        XCTAssertEqual(SketchProfileBuilder.area(regions[0]), length * 10 + Double.pi * 25, accuracy: 0.3, "10 wide now, still a slot")
+        XCTAssertEqual(solved.dof, 4, "a slot has five freedoms; the radius took one")
+    }
+}

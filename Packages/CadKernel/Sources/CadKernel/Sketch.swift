@@ -368,6 +368,47 @@ public enum SketchConstructionHelpers {
 
         return [bottom, right, top, left]
     }
+
+    /// A slot (HANDOFF 6.6.12): rounded ends round `a` and `b`, `width`
+    /// across -- two lines and two half-circle arcs, joined end to end and
+    /// tangent, the arcs equal. What a screw slides along. Returns its
+    /// entities: the two sides, then the two ends.
+    @discardableResult
+    public static func slot(in sketch: inout Sketch, from a: Point2, to b: Point2, width: Double) -> [SketchEntityID] {
+        let length = a.distance(to: b)
+        guard length > 1e-9, width > 1e-9 else { return [] }
+        let r = width / 2
+        let d = Point2(x: (b.x - a.x) / length, y: (b.y - a.y) / length)
+        let n = Point2(x: -d.y, y: d.x)
+        let theta = atan2(d.y, d.x)
+        func at(_ c: Point2, _ s: Double) -> Point2 { Point2(x: c.x + n.x * r * s, y: c.y + n.y * r * s) }
+        let ca = sketch.addPoint(a), cb = sketch.addPoint(b)
+        let l1a = sketch.addPoint(at(a, 1)), l1b = sketch.addPoint(at(b, 1))
+        let l2b = sketch.addPoint(at(b, -1)), l2a = sketch.addPoint(at(a, -1))
+        let side1 = sketch.addEntity(.line(p1: l1a, p2: l1b))
+        let side2 = sketch.addEntity(.line(p1: l2b, p2: l2a))
+        // Counter-clockwise: round `b` from -n through +d to +n; round `a`
+        // from +n through -d to -n.
+        let endB = sketch.addEntity(.arc(center: cb, radius: r, startAngle: theta - .pi / 2, endAngle: theta + .pi / 2))
+        let endA = sketch.addEntity(.arc(center: ca, radius: r, startAngle: theta + .pi / 2, endAngle: theta + 3 * .pi / 2))
+        sketch.addConstraint(.coincident(.point(l1b), .arcEnd(endB)))
+        sketch.addConstraint(.coincident(.point(l2b), .arcStart(endB)))
+        sketch.addConstraint(.coincident(.point(l1a), .arcStart(endA)))
+        sketch.addConstraint(.coincident(.point(l2a), .arcEnd(endA)))
+        // Each end's diameter (construction) square to the sides, its arc's
+        // centre on it: the ends are half circles and the sides tangent.
+        // (planegcs's line-arc tangency on top of joined ends is degenerate:
+        // the slot solved as drawn and failed when resized.)
+        let diameterA = sketch.addEntity(.line(p1: l1a, p2: l2a))
+        let diameterB = sketch.addEntity(.line(p1: l1b, p2: l2b))
+        sketch.construction.formUnion([diameterA, diameterB])
+        sketch.addConstraint(.perpendicular(diameterA, side1))
+        sketch.addConstraint(.perpendicular(diameterB, side1))
+        sketch.addConstraint(.pointOnEntity(.point(ca), diameterA))
+        sketch.addConstraint(.pointOnEntity(.point(cb), diameterB))
+        sketch.addConstraint(.equalRadius(endA, endB))
+        return [side1, side2, endB, endA]
+    }
 }
 
 // MARK: - Removal

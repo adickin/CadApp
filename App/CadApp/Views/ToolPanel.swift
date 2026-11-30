@@ -485,6 +485,9 @@ struct ToolPanelContent: View {
             SegmentedButtons(selection: $model.rectangleFromCentre,
                              options: [.init(value: false, title: "Corner"), .init(value: true, title: "Centre")])
         }
+        if model.toolMode == .slot {
+            NumericField(title: "Width", value: $model.slotWidth)
+        }
         if model.toolMode == .polygon {
             Stepper("\(model.polygonSides) sides", value: $model.polygonSides, in: 3...24)
                 .font(.caption)
@@ -550,6 +553,7 @@ struct ToolPanelContent: View {
         case .arc: return "Drag start to end, then touch a point on the arc."
         case .arcCenter: return "Drag centre to start, then touch where it ends."
         case .polygon: return "Drag from the centre out."
+        case .slot: return "Drag from one end's centre to the other's."
         case .trim: return "Tap a piece to cut it away."
         case .text: return "Tap where the text goes."
         case .extend: return "Tap near an end to grow it."
@@ -795,7 +799,7 @@ extension AppModel {
 
     /// Whether the sketch's panel has anything to set or show besides a hint.
     var sketchPanelHasControls: Bool {
-        typedStrokeLength != nil || [.arc, .arcCenter, .rectangle, .polygon].contains(toolMode) || offsetIsAdjustable
+        typedStrokeLength != nil || [.arc, .arcCenter, .rectangle, .polygon, .slot].contains(toolMode) || offsetIsAdjustable
             || selectedText != nil || dimensionTarget != nil || (canExtrudeSelectedRegion && !isEditingExistingSketch)
             || isEditingExistingSketch || sketchErrorMessage != nil
     }

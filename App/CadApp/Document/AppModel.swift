@@ -15,6 +15,7 @@ enum ToolMode: Equatable {
     case arc
     case arcCenter
     case polygon
+    case slot
     case point
     case trim
     // ROADMAP.md Phase U12.
@@ -31,6 +32,7 @@ enum ToolMode: Equatable {
         case .arc?: self = .arc
         case .arcCenter?: self = .arcCenter
         case .polygon?: self = .polygon
+        case .slot?: self = .slot
         case .point?: self = .point
         case .trim?: self = .trim
         case .extend?: self = .extend
@@ -47,6 +49,7 @@ enum ToolMode: Equatable {
         case .arc: return .arc
         case .arcCenter: return .arcCenter
         case .polygon: return .polygon
+        case .slot: return .slot
         case .point: return .point
         case .trim: return .trim
         case .extend: return .extend
@@ -345,6 +348,8 @@ final class AppModel: ObservableObject {
     /// The Offset just made, while its distance can still change.
     var offsetSession: OffsetSession?
     @Published var polygonSides = 6
+    /// The Slot pen's width, mm (HANDOFF 6.6.12).
+    @Published var slotWidth: Double = 6
     /// The Rectangle tool draws from its centre out (round 4) -- the centre
     /// snaps to a circle's centre, and the rectangle stays centred on it.
     @Published var rectangleFromCentre = false
@@ -3203,6 +3208,11 @@ final class AppModel: ObservableObject {
                                               sides: polygonSides, circumscribed: polygonCircumscribed)
             return true
 
+        case .slot:
+            // From one end's centre to the other's (HANDOFF 6.6.12).
+            let a = strokeStartSnap.flatMap { sketch.points[$0] } ?? start
+            return !SketchConstructionHelpers.slot(in: &sketch, from: a, to: end, width: slotWidth).isEmpty
+
         case .arc, .arcCenter, .point, .trim, .extend, .text:
             return false // finished in `sketchTouchEnded`
         }
@@ -3617,6 +3627,7 @@ final class AppModel: ObservableObject {
             // form armed counts as it being on.
             selectTool(toolMode == .arc || toolMode == .arcCenter ? toolMode : arcForm)
         case .polygon: selectTool(.polygon)
+        case .slot: selectTool(.slot)
         case .point: selectTool(.point)
         case .trim: selectTool(.trim)
         case .extend: selectTool(.extend)
@@ -3756,6 +3767,8 @@ final class AppModel: ObservableObject {
             preview = pendingArc != nil ? pendingArcPreview(to: current) : [strokeStart, current]
         case .polygon:
             preview = polygonPreview(center: strokeStart, corner: current)
+        case .slot:
+            preview = Self.slotPreview(from: strokeStart, to: current, width: slotWidth)
         case .line:
             preview = [strokeStart, current]
         case .rectangle:
@@ -4773,5 +4786,22 @@ final class AppModel: ObservableObject {
     private static func loadDocument(at url: URL, store: ProjectStore) -> Document? {
         guard let data = try? store.read(url) else { return nil }
         return try? JSONDecoder().decode(Document.self, from: data)
+    }
+}
+
+extension AppModel {
+    /// A slot's outline while it's dragged out.
+    static func slotPreview(from a: Point2, to b: Point2, width: Double) -> [Point2] {
+        let length = a.distance(to: b)
+        guard length > 1e-9 else { return [] }
+        let r = width / 2, theta = atan2(b.y - a.y, b.x - a.x)
+        func arc(_ c: Point2, from start: Double) -> [Point2] {
+            (0...16).map { i in
+                let t = start + .pi * Double(i) / 16
+                return Point2(x: c.x + r * cos(t), y: c.y + r * sin(t))
+            }
+        }
+        let ends = arc(b, from: theta - .pi / 2) + arc(a, from: theta + .pi / 2)
+        return ends + [ends[0]]
     }
 }

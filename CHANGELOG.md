@@ -36,6 +36,9 @@ have releases yet.
   millimetres, vertices welded so the solid is watertight -- 3MF is what
   slicers prefer. Written by the app (OCCT has no 3MF writer): a stored zip
   of the package's three parts.
+- **Slot** (sketch strip): drag from one end's centre to the other's for a
+  slot with round ends, its width in the panel -- one shape (two sides, two
+  half-circle ends) that stays a slot when resized.
 - **Split** (Smart menu, with a body selected): a body in two along a plane
   -- to print it in halves. Across X, Y or Z through its middle, slid by an
   offset, or along a flat face tapped while it's open; the plane shows on

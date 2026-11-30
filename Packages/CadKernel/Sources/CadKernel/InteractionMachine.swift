@@ -29,6 +29,8 @@ public enum SketchDrawTool: String, CaseIterable, Hashable, Sendable {
     /// Trim is a pen too: armed, a tap cuts instead of selecting. Extend
     /// (U12) likewise: a tap lengthens.
     case line, rectangle, circle, arc, arcCenter, polygon, point, trim, extend
+    /// HANDOFF 6.6.12: a rounded slot along the stroke.
+    case slot
     /// U13: a tap places text there.
     case text
 
@@ -40,6 +42,7 @@ public enum SketchDrawTool: String, CaseIterable, Hashable, Sendable {
         case .arc: return .arc
         case .arcCenter: return .arc // one Arc tool, two forms (U13)
         case .polygon: return .polygon
+        case .slot: return .slot
         case .point: return .point
         case .trim: return .trim
         case .extend: return .extend
@@ -54,6 +57,7 @@ public enum SketchDrawTool: String, CaseIterable, Hashable, Sendable {
         case .circle: self = .circle
         case .arc: self = .arc
         case .polygon: self = .polygon
+        case .slot: self = .slot
         case .point: self = .point
         case .trim: self = .trim
         case .extend: self = .extend
