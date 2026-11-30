@@ -1,3 +1,4 @@
+import Foundation
 import COCCTBridge
 
 /// Swift-owned handle to an evaluated OCCT shape. Never persisted (see
@@ -21,12 +22,20 @@ public final class Shape {
     /// A unit-cube-ish box with one corner at the origin, `size` millimetres
     /// per edge. Never fails (matches k_make_box's contract). Datum/origin
     /// placement is applied separately via `transformed(by:)`.
+    ///
+    /// For fixtures and tests: it traps if OCCT itself fails. The evaluator
+    /// uses `makeBox`, which throws (HANDOFF 6.4.9).
     public static func box(dx: Double, dy: Double, dz: Double) -> Shape {
+        do { return try makeBox(dx: dx, dy: dy, dz: dz) } catch { fatalError("\(error)") }
+    }
+
+    /// A box, or an error on the step if OCCT can't make one.
+    public static func makeBox(dx: Double, dy: Double, dz: Double) throws -> Shape {
         // A size of 0 (or less) has no box: a sliver stands in rather than
         // stopping the app (it was a fatalError -- a typed 0 crashed it).
         let floor = 1e-6
         guard let raw = k_make_box(max(dx, floor), max(dy, floor), max(dz, floor)) else {
-            fatalError("k_make_box failed for dx=\(dx) dy=\(dy) dz=\(dz)")
+            throw KernelError(message: "the box couldn't be made (\(dx) × \(dy) × \(dz))")
         }
         return Shape(handle: raw)
     }
@@ -79,7 +88,8 @@ public final class Shape {
         for fuzzyValue in fuzzyRetryLadder {
             var outHandle: OpaquePointer?
             var outIndices = KIndexList()
-            let result = k_boolean(target.handle, tool.handle, op.kBooleanOp, fuzzyValue, &outHandle, &outIndices)
+            let result = k_boolean(target.handle, tool.handle, op.kBooleanOp, fuzzyValue,
+                                   fuzzyValue == fuzzyRetryLadder.last, &outHandle, &outIndices)
             do {
                 try check(result)
             } catch {
@@ -92,6 +102,36 @@ public final class Shape {
             }
             defer { k_free_index_list(&outIndices) }
             return (Shape(handle: outHandle), outIndices.asIntArray(), fuzzyValue)
+        }
+        throw lastError
+    }
+
+    /// `op` on `target` with every one of `tools` in a single boolean (one
+    /// unify, one check) -- a pattern's copies, which ran as N-1 booleans
+    /// (HANDOFF 6.4.2). The same fuzzy ladder as `boolean`.
+    public static func boolean(
+        _ op: BooleanOp, target: Shape, tools: [Shape]
+    ) throws -> (shape: Shape, fuzzyValueUsed: Double) {
+        guard !tools.isEmpty else { return (target, 0) }
+        var lastError: Error = KernelError(message: "k_boolean_many: empty fuzzy retry ladder")
+        for fuzzyValue in fuzzyRetryLadder {
+            var outHandle: OpaquePointer?
+            let handles: [OpaquePointer?] = tools.map { $0.handle }
+            let result = handles.withUnsafeBufferPointer { buffer in
+                k_boolean_many(target.handle, buffer.baseAddress, UInt32(tools.count), op.kBooleanOp, fuzzyValue,
+                               fuzzyValue == fuzzyRetryLadder.last, &outHandle)
+            }
+            do {
+                try check(result)
+            } catch {
+                lastError = error
+                continue
+            }
+            guard let outHandle else {
+                lastError = KernelError(message: "k_boolean_many reported success but returned no shape")
+                continue
+            }
+            return (Shape(handle: outHandle), fuzzyValue)
         }
         throw lastError
     }
@@ -463,6 +503,21 @@ public final class Shape {
 
     public func exportSTEP(to path: String) throws {
         try check(k_export_step(handle, path))
+    }
+
+    /// Several bodies to one STEP file, each a named, coloured part (AP242).
+    public static func exportSTEP(parts: [(shape: Shape, name: String)], colour: (red: Double, green: Double, blue: Double),
+                                  to path: String) throws {
+        let handles: [OpaquePointer?] = parts.map { $0.shape.handle }
+        let names = parts.map { strdup($0.name) }
+        defer { names.forEach { free($0) } }
+        let namePointers: [UnsafePointer<CChar>?] = names.map { $0.map { UnsafePointer($0) } }
+        try handles.withUnsafeBufferPointer { shapes in
+            try namePointers.withUnsafeBufferPointer { names in
+                try check(k_export_step_parts(shapes.baseAddress, names.baseAddress, UInt32(parts.count),
+                                              colour.red, colour.green, colour.blue, path))
+            }
+        }
     }
 
     public func exportSTL(to path: String, deflection: Double) throws {

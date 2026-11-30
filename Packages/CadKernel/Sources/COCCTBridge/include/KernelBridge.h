@@ -117,8 +117,14 @@ KResult k_transform_shape(const KShape* shape, const double matrix[16], KShape**
 /// by the intersection of target and tool -- this is JunctionRef.between's
 /// "edges shared between the boundaries of nodes A and B"
 /// (cad-app-design.md SS3.4). Release with k_free_index_list.
-KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, double fuzzyValue,
+KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, double fuzzyValue, bool explainNearTouching,
                    KShape** outShape, KIndexList* outSectionEdges);
+
+/// `op` on `target` with all of `tools` in one boolean (one unify, one
+/// check): a pattern's copies (HANDOFF 6.4.2). `explainNearTouching` adds
+/// the near-touching hint to a failure -- costly, so only on the last retry.
+KResult k_boolean_many(const KShape* target, const KShape* const* tools, uint32_t toolCount, KBooleanOp op,
+                       double fuzzyValue, bool explainNearTouching, KShape** outShape);
 
 /// Number of edges in `shape`, in the same enumeration order every other
 /// edge-indexed function here uses. Lets the Swift side build "every edge"
@@ -426,6 +432,12 @@ KResult k_section_faces(const KShape* shape, double ox, double oy, double oz, do
 /// Writes `shape` to `path` as STEP AP242. cad-app-design.md SS9: this is a
 /// dumb solid (exact geometry, no feature history) -- expected and correct.
 KResult k_export_step(const KShape* shape, const char* path);
+
+/// HANDOFF 6.4.8: each of `shapes` as a part named `names[i]` (UTF-8), all
+/// in colour (red, green, blue: 0-1, sRGB), written as AP242 in millimetres
+/// through an XCAF document.
+KResult k_export_step_parts(const KShape* const* shapes, const char* const* names, uint32_t count,
+                            double red, double green, double blue, const char* path);
 
 /// Writes `shape` to `path` as binary STL, tessellated at `deflection` (mm).
 KResult k_export_stl(const KShape* shape, double deflection, const char* path);

@@ -35,6 +35,14 @@ TOOLKITS=(
   TKG2d TKG3d TKGeomBase TKBRep
   TKGeomAlgo TKTopAlgo TKPrim TKBO TKBool TKFillet TKOffset TKShHealing TKMesh
   TKXSBase TKDE TKDESTEP TKDESTL
+  # HANDOFF 6.4.8 / 6.6 (2026-11-30): STEP with names and colours goes
+  # through an XCAF document (TKXCAF and the OCAF layers under it -- the
+  # visualization toolkits are there only because TKXCAF's XCAFPrs needs
+  # their types; nothing draws with them); OBJ / PLY export (TKRWMesh,
+  # TKDEOBJ, TKDEPLY); holes and threads (TKFeat, TKHelix). Already built by
+  # the stages above -- `$0 xcframework` re-merges without rebuilding.
+  TKCDF TKLCAF TKCAF TKVCAF TKService TKHLR TKV3d TKXCAF
+  TKRWMesh TKDEOBJ TKDEPLY TKFeat TKHelix
 )
 
 # Module-level flags shared by every platform. DataExchange/ModelingAlgorithms

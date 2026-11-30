@@ -419,7 +419,10 @@ final class AppModel: ObservableObject {
     /// node that didn't change, so only changed bodies are re-meshed -- every
     /// body used to be copied and re-tessellated on every evaluation, i.e.
     /// every frame of a drag on any one of them.
-    private var tessellationCache: [ObjectIdentifier: (shape: Shape, deflection: Double, mesh: Mesh, edges: EdgePolylines)] = [:]
+    /// Up to `tessellationLevelsKept` deflection levels per shape (HANDOFF
+    /// 6.4.6): zooming in and back out reuses the meshes it made on the way.
+    private var tessellationCache: [ObjectIdentifier: (shape: Shape, levels: [(deflection: Double, mesh: Mesh, edges: EdgePolylines)])] = [:]
+    private static let tessellationLevelsKept = 3
     @Published var edges: EdgePolylines? { didSet { meshRevision &+= 1 } }
     @Published var canUndo = false
     @Published var canRedo = false
@@ -912,7 +915,7 @@ final class AppModel: ObservableObject {
     /// Deflection driving both `mesh` and `edges`, adapted to camera
     /// distance (cad-app-design.md SS6.2 "adaptive deflection") by
     /// `updateAdaptiveTessellation`. Starts at Phase 1/2's fixed 0.1mm.
-    private(set) var currentDeflection: Double = 0.1
+    private(set) var currentDeflection: Double = 0.125
     private var isRetessellating = false
     private var pendingAutosave: DispatchWorkItem?
     private var pendingAutosaveDocument: Document?
@@ -1259,8 +1262,8 @@ final class AppModel: ObservableObject {
         // deflection reuse that mesh; only the rest go to the kernel.
         let cached: [(mesh: Mesh, edges: EdgePolylines)?] = bodies.map { body in
             guard let hit = tessellationCache[ObjectIdentifier(body.shape)], hit.shape === body.shape,
-                  hit.deflection == deflection else { return nil }
-            return (hit.mesh, hit.edges)
+                  let level = hit.levels.first(where: { $0.deflection == deflection }) else { return nil }
+            return (level.mesh, level.edges)
         }
         Task.detached(priority: .userInitiated) {
             let tessellated = zip(bodies, cached).compactMap { body, cached -> (body: (nodeID: NodeID, shape: Shape), mesh: Mesh, edges: EdgePolylines)? in
@@ -1297,9 +1300,15 @@ final class AppModel: ObservableObject {
                     return
                 }
                 // Only what's drawn now stays cached, so the cache can't grow
-                // with every shape a drag has passed through.
-                self.tessellationCache = Dictionary(tessellated.map {
-                    (ObjectIdentifier($0.body.shape), (shape: $0.body.shape, deflection: deflection, mesh: $0.mesh, edges: $0.edges))
+                // with every shape a drag has passed through -- each with
+                // its last few levels.
+                let previous = self.tessellationCache
+                self.tessellationCache = Dictionary(tessellated.map { entry in
+                    let key = ObjectIdentifier(entry.body.shape)
+                    var levels = previous[key].flatMap { $0.shape === entry.body.shape ? $0.levels : nil } ?? []
+                    levels.removeAll { $0.deflection == deflection }
+                    levels.insert((deflection, entry.mesh, entry.edges), at: 0)
+                    return (key, (shape: entry.body.shape, levels: Array(levels.prefix(Self.tessellationLevelsKept))))
                 }, uniquingKeysWith: { a, _ in a })
                 guard let mesh, let edges else { return }
                 self.mesh = mesh
@@ -1370,11 +1379,21 @@ final class AppModel: ObservableObject {
     /// sane range and only actually re-tessellates on a >=20% relative
     /// change, so small camera nudges don't thrash the kernel.
     func updateAdaptiveTessellation(cameraDistance: Float) {
-        let deflection = Double(min(max(cameraDistance * 0.0015, 0.02), 0.5))
-        guard abs(deflection - currentDeflection) / currentDeflection > 0.2 else { return }
+        // Power-of-two levels (HANDOFF 6.4.6): every 20% of zoom used to
+        // re-copy and re-mesh every body at a deflection of its own, so no
+        // two zooms shared a mesh. Now a level is reused, and kept (three
+        // per body).
+        let raw = Double(min(max(cameraDistance * 0.0015, 0.02), 0.5))
+        let deflection = Self.deflectionLevel(raw)
+        guard deflection != currentDeflection else { return }
         currentDeflection = deflection
         guard !displayedBodies.isEmpty else { return }
         retessellate(displayedBodies, deflection: deflection)
+    }
+
+    /// The power of two nearest `raw` (in log terms), from 1/64 to 1/2 mm.
+    nonisolated static func deflectionLevel(_ raw: Double) -> Double {
+        min(max(pow(2, log2(max(raw, 1e-6)).rounded()), 1.0 / 64), 0.5)
     }
 
     // MARK: - Bodies (ROADMAP.md Phase U6)
@@ -4582,11 +4601,19 @@ final class AppModel: ObservableObject {
 
     /// Exports go to Exports/<project name>.step (or .stl), in Files --
     /// the newest export of a project replaces its last one of that kind.
+    /// Each visible body as a part of its own, named as in the Outliner and in
+    /// the colour the canvas draws it (HANDOFF 6.4.8: it was one anonymous
+    /// shape, so another CAD app or a slicer listed "Unnamed").
     func exportSTEP() throws -> URL {
         let url = projects.exportURL(for: projectName, fileExtension: "step")
-        try exportShape().exportSTEP(to: url.path)
+        let parts = doc.visibleBodies.compactMap { body in evaluatedShapes[body.head].map { (shape: $0, name: body.name) } }
+        guard !parts.isEmpty else { throw ExportError.noShape }
+        try Shape.exportSTEP(parts: parts, colour: Self.bodyColour, to: url.path)
         return url
     }
+
+    /// What the canvas draws a body in (`Shaders.metal`'s base colour).
+    static let bodyColour = (red: 0.72, green: 0.74, blue: 0.78)
 
     func exportSTL() throws -> URL {
         let url = projects.exportURL(for: projectName, fileExtension: "stl")

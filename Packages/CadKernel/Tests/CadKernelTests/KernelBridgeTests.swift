@@ -446,3 +446,20 @@ final class TopologyCacheTests: XCTestCase {
         XCTAssertGreaterThan(checked, 80)
     }
 }
+
+/// HANDOFF 6.4.8: STEP export writes named, coloured parts, as AP242.
+final class STEPPartsExportTests: XCTestCase {
+    func testEachBodyIsANamedColouredPart() throws {
+        let a = Shape.box(dx: 10, dy: 10, dz: 10)
+        let b = try Shape.box(dx: 5, dy: 5, dz: 5).transformed(by: Matrix4(m: [1, 0, 0, 20, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("parts-\(UUID().uuidString).step")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Shape.exportSTEP(parts: [(a, "Body 1"), (b, "Bracket ü")], colour: (0.72, 0.74, 0.78), to: url.path)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("AP242"), "written as AP242")
+        XCTAssertTrue(text.contains("'Body 1'"), "the first part is named")
+        XCTAssertTrue(text.contains("Bracket"), "and the second")
+        XCTAssertTrue(text.contains("COLOUR_RGB"), "with a colour")
+        XCTAssertEqual(text.components(separatedBy: "MANIFOLD_SOLID_BREP").count - 1, 2, "two solids")
+    }
+}

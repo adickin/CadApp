@@ -5,6 +5,40 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — The kernel bridge (HANDOFF 6.4)
+
+### Changed
+- **A pattern is one boolean**: every copy fused at once, unified and
+  checked once (it was N-1 booleans, each with its own unify and check).
+- **A failed boolean says why** ("a body crosses itself", "two of the faces
+  couldn't be intersected", ...) from OCCT's own report; the near-touching
+  hint is measured once, on the last retry, not on every rung of the ladder.
+- **A failed fillet says why**: which edges couldn't be rounded and how
+  (couldn't be started, couldn't be carried along, would twist), and corners
+  that couldn't be closed -- before the existing radius hints.
+- **The sketch solver names conflicting and redundant constraints** (each
+  is tagged with its place in the sketch), reports what's left free, falls
+  back DogLeg -> Levenberg-Marquardt -> BFGS before turning an edit down,
+  and builds its system in id order: an under-constrained sketch solved
+  differently on every launch (dictionary order).
+- **STEP export writes each body as a named, coloured part, as AP242** (it
+  was one anonymous shape, as AP214 whatever the header said), through an
+  XCAF document. `Vendor/build-occt.sh` now merges the XCAF toolkits -- and
+  the OBJ/PLY writers, TKFeat and TKHelix for later -- which were built but
+  left out (`build-occt.sh xcframework` re-merges without rebuilding).
+- Meshing: power-of-two deflection levels, three kept per body (every 20%
+  of zoom re-meshed every body at a deflection of its own); a copy is meshed
+  once (`k_edge_polylines` re-ran the mesher over `k_tessellate`'s mesh).
+- Every bridge call catches every C++ exception, not only OCCT's.
+- No BRepCheck after a prism of a valid face (a revolve keeps it: a profile
+  crossing its axis isn't caught otherwise); sectioning runs on every core;
+  a box OCCT can't make is an error on its step, not a crash.
+
+### Not done
+- A failed fillet's partial result (`BadShape`) isn't shown as a preview:
+  a half-rounded body presented as the step's result would mislead; the
+  failure keeps the last good shape, as every failure does.
+
 ## [Unreleased] — Tests that run in seconds; selection identity; sketch speed
 
 ### Tests

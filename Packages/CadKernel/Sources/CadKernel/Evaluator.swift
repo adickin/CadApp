@@ -267,7 +267,7 @@ private func evaluateOperation(
     switch operation {
     case .box(let origin, let size, let datumID):
         guard let datum = document.datums[datumID] else { throw EvaluationError.missingDatum(datumID) }
-        let local = Shape.box(dx: size.x, dy: size.y, dz: size.z)
+        let local = try Shape.makeBox(dx: size.x, dy: size.y, dz: size.z)
         return (try local.transformed(by: .placement(origin: origin, datum: datum)), nil)
 
     case .cylinder(let base, let axis, let radius, let height):
@@ -386,14 +386,11 @@ private func evaluateOperation(
             spec = .circular(origin: origin, axis: axis, count: n, angle: angle, reference: reference)
         }
         guard spec.count >= 2 else { return (base, nil) }
-        var result = base
-        var loosened = 0.0
-        for i in 1..<spec.count {
-            let copy = try base.transformed(by: spec.placement(i))
-            let (joined, _, fuzzy) = try Shape.boolean(.union, target: result, tool: copy)
-            result = joined
-            loosened = max(loosened, fuzzy)
-        }
+        // Every copy in one boolean (HANDOFF 6.4.2): N-1 of them, each with
+        // its own unify and check, made a pattern's cost grow with the sum of
+        // ever-larger results.
+        let copies = try (1..<spec.count).map { try base.transformed(by: spec.placement($0)) }
+        let (result, loosened) = try Shape.boolean(.union, target: base, tools: copies)
         return (result, loosened > 0 ? "pattern joined only after loosening tolerance to \(loosened)mm" : nil)
 
     case .shell(let node, let openFaces, let thickness):

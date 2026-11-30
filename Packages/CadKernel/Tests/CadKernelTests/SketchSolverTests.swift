@@ -173,3 +173,66 @@ final class SketchDragSolveTests: XCTestCase {
         XCTAssertEqual(solved.points[p]?.y ?? 0, 4, accuracy: 1e-6)
     }
 }
+
+/// HANDOFF 6.4.4: the solver names what's wrong, and solves the same way
+/// whatever order the sketch's dictionaries come in.
+final class SketchDiagnosisTests: XCTestCase {
+    func testConflictingConstraintsAreNamed() throws {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        let p0 = sketch.addPoint(Point2(x: 0, y: 0)), p1 = sketch.addPoint(Point2(x: 10, y: 0))
+        _ = sketch.addEntity(.line(p1: p0, p2: p1))
+        let ten = sketch.addConstraint(.distance(.point(p0), .point(p1), 10))
+        let twenty = sketch.addConstraint(.distance(.point(p0), .point(p1), 20))
+        XCTAssertThrowsError(try SketchSolver.solve(sketch)) { error in
+            let conflicting = (error as? SketchSolverError)?.conflicting ?? []
+            XCTAssertFalse(conflicting.isEmpty, "the solver says which")
+            XCTAssertTrue(conflicting.isSubset(of: [ten, twenty]), "and it's one of the two lengths: \(conflicting)")
+        }
+    }
+
+    func testRedundantConstraintsAreNamedAndStillSolve() throws {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        let lines = SketchConstructionHelpers.rectangle(in: &sketch, corner: .zero, width: 10, height: 5)
+        // A rectangle's opposite sides are already parallel.
+        sketch.addConstraint(.parallel(lines[0], lines[2]))
+        let solved = try SketchSolver.solve(sketch)
+        XCTAssertFalse(solved.redundant.isEmpty, "the extra parallel (or what implies it) is named redundant")
+        XCTAssertTrue(solved.conflicting.isEmpty, "redundant isn't conflicting: it solved")
+    }
+
+    /// A fixed, fully dimensioned rectangle has nothing left free.
+    func testFullyConstrained() throws {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        let lines = SketchConstructionHelpers.rectangle(in: &sketch, corner: .zero, width: 10, height: 5)
+        XCTAssertFalse(try SketchSolver.solve(sketch).isFullyConstrained, "free to move and resize")
+        guard case .line(let a, let b)? = sketch.entities[lines[0]], case .line(_, let c)? = sketch.entities[lines[1]] else {
+            return XCTFail("sides")
+        }
+        sketch.addConstraint(.fixed(a))
+        sketch.addConstraint(.distance(.point(a), .point(b), 10))
+        sketch.addConstraint(.distance(.point(b), .point(c), 5))
+        let solved = try SketchSolver.solve(sketch)
+        XCTAssertEqual(solved.dof, 0)
+        XCTAssertTrue(solved.isFullyConstrained)
+    }
+
+    /// The same sketch solves to the same place however its dictionaries
+    /// iterate: an under-constrained line with a length moves the same way.
+    func testSolvingIsDeterministic() throws {
+        var sketch = Sketch(datum: BuiltInDatum.worldXY)
+        let a = sketch.addPoint(Point2(x: 0, y: 0)), b = sketch.addPoint(Point2(x: 10, y: 3))
+        _ = sketch.addEntity(.line(p1: a, p2: b))
+        sketch.addConstraint(.distance(.point(a), .point(b), 20))
+        let first = try SketchSolver.solve(sketch)
+        for _ in 0..<10 {
+            // A copy through JSON rebuilds the dictionaries, in a new order.
+            let copy = try JSONDecoder().decode(Sketch.self, from: try JSONEncoder().encode(sketch))
+            let again = try SketchSolver.solve(copy)
+            for (id, p) in first.points {
+                XCTAssertEqual(again.points[id]?.x ?? .nan, p.x, accuracy: 1e-9)
+                XCTAssertEqual(again.points[id]?.y ?? .nan, p.y, accuracy: 1e-9)
+            }
+        }
+    }
+}
+

@@ -178,3 +178,40 @@ final class ModifyToolsTests: XCTestCase {
         XCTAssertEqual(cos(end), -1, accuracy: 1e-6)
     }
 }
+
+/// HANDOFF 6.4.2: a pattern's copies join in one boolean.
+final class PatternOneBooleanTests: XCTestCase {
+    func testOverlappingCopiesJoinIntoOneSolid() async throws {
+        var doc = Document()
+        let box = doc.addBody(.box(origin: .zero, size: Vector3(x: 10, y: 10, z: 10), datum: BuiltInDatum.worldXY))
+        let pattern = try XCTUnwrap(doc.appendStep(.pattern(node: box, pattern: .linear(direction: Vector3(x: 1, y: 0, z: 0), spacing: 8, count: 6))))
+        let result = await Evaluator().evaluate(doc)
+        let shape = try XCTUnwrap(result.shapes[pattern]).get()
+        XCTAssertEqual(shape.volume, 5000, accuracy: 1e-6, "six overlapping boxes, one bar")
+        XCTAssertEqual(shape.faceCount, 6, "unified: a plain bar")
+        XCTAssertNil(result.diagnostics[pattern])
+    }
+
+    /// Copies that don't touch stay separate pieces of one result.
+    func testSeparateCopies() async throws {
+        var doc = Document()
+        let box = doc.addBody(.box(origin: .zero, size: Vector3(x: 10, y: 10, z: 10), datum: BuiltInDatum.worldXY))
+        let pattern = try XCTUnwrap(doc.appendStep(.pattern(node: box, pattern: .linear(direction: Vector3(x: 1, y: 0, z: 0), spacing: 20, count: 4))))
+        let result = await Evaluator().evaluate(doc)
+        let shape = try XCTUnwrap(result.shapes[pattern]).get()
+        XCTAssertEqual(shape.volume, 4000, accuracy: 1e-6)
+        XCTAssertEqual(shape.faceCount, 24)
+    }
+}
+
+/// HANDOFF 6.4.3 / 6.4.7: a failure says what OCCT found, not "IsDone() == false".
+final class KernelFailureReportTests: XCTestCase {
+    func testATooBigFilletSaysWhy() throws {
+        let box = Shape.box(dx: 10, dy: 10, dz: 10)
+        XCTAssertThrowsError(try box.filleted(edges: [0], radius: 20)) { error in
+            let message = "\(error)"
+            XCTAssertTrue(message.contains("the fillet failed:"), message)
+            XCTAssertFalse(message.contains("IsDone()"), message)
+        }
+    }
+}

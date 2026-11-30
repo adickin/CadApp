@@ -31,6 +31,10 @@
 
 struct KSketchSystem {
     GCS::System sys;
+    /// The tag constraints added now carry (HANDOFF 6.4.4): the caller's
+    /// constraint ordinal + 1, so planegcs's conflicting / redundant lists
+    /// name them. 0 is untagged (an entity's own rules).
+    int tag = 0;
     std::deque<double> params;
     std::vector<double*> unknowns;
     std::vector<GCS::Point> freePoints;
@@ -222,7 +226,7 @@ KSketchResult k_sketch_add_constraint_coincident(KSketchSystem* sys, KPointRef p
     if (!resolvePoint(sys, p1Ref, p1) || !resolvePoint(sys, p2Ref, p2)) {
         return errorResult("k_sketch_add_constraint_coincident: invalid point reference");
     }
-    sys->sys.addConstraintP2PCoincident(p1, p2);
+    sys->sys.addConstraintP2PCoincident(p1, p2, sys->tag);
     return okResult();
 }
 
@@ -231,7 +235,7 @@ KSketchResult k_sketch_add_constraint_symmetric(KSketchSystem* sys, KPointRef p1
     if (!resolvePoint(sys, p1Ref, p1) || !resolvePoint(sys, p2Ref, p2) || !resolvePoint(sys, centerRef, center)) {
         return errorResult("k_sketch_add_constraint_symmetric: invalid point reference");
     }
-    sys->sys.addConstraintP2PSymmetric(p1, p2, center);
+    sys->sys.addConstraintP2PSymmetric(p1, p2, center, sys->tag);
     return okResult();
 }
 
@@ -240,7 +244,7 @@ KSketchResult k_sketch_add_constraint_points_horizontal(KSketchSystem* sys, KPoi
     if (!resolvePoint(sys, p1Ref, p1) || !resolvePoint(sys, p2Ref, p2)) {
         return errorResult("k_sketch_add_constraint_points_horizontal: invalid point reference");
     }
-    sys->sys.addConstraintHorizontal(p1, p2);
+    sys->sys.addConstraintHorizontal(p1, p2, sys->tag);
     return okResult();
 }
 
@@ -249,7 +253,7 @@ KSketchResult k_sketch_add_constraint_points_vertical(KSketchSystem* sys, KPoint
     if (!resolvePoint(sys, p1Ref, p1) || !resolvePoint(sys, p2Ref, p2)) {
         return errorResult("k_sketch_add_constraint_points_vertical: invalid point reference");
     }
-    sys->sys.addConstraintVertical(p1, p2);
+    sys->sys.addConstraintVertical(p1, p2, sys->tag);
     return okResult();
 }
 
@@ -257,7 +261,7 @@ KSketchResult k_sketch_add_constraint_horizontal(KSketchSystem* sys, uint32_t li
     if (lineIndex >= sys->lines.size()) {
         return errorResult("k_sketch_add_constraint_horizontal: line index out of range");
     }
-    sys->sys.addConstraintHorizontal(sys->lines[lineIndex]);
+    sys->sys.addConstraintHorizontal(sys->lines[lineIndex], sys->tag);
     return okResult();
 }
 
@@ -265,7 +269,7 @@ KSketchResult k_sketch_add_constraint_vertical(KSketchSystem* sys, uint32_t line
     if (lineIndex >= sys->lines.size()) {
         return errorResult("k_sketch_add_constraint_vertical: line index out of range");
     }
-    sys->sys.addConstraintVertical(sys->lines[lineIndex]);
+    sys->sys.addConstraintVertical(sys->lines[lineIndex], sys->tag);
     return okResult();
 }
 
@@ -273,7 +277,7 @@ KSketchResult k_sketch_add_constraint_parallel(KSketchSystem* sys, uint32_t line
     if (line1Index >= sys->lines.size() || line2Index >= sys->lines.size()) {
         return errorResult("k_sketch_add_constraint_parallel: line index out of range");
     }
-    sys->sys.addConstraintParallel(sys->lines[line1Index], sys->lines[line2Index]);
+    sys->sys.addConstraintParallel(sys->lines[line1Index], sys->lines[line2Index], sys->tag);
     return okResult();
 }
 
@@ -281,7 +285,7 @@ KSketchResult k_sketch_add_constraint_perpendicular(KSketchSystem* sys, uint32_t
     if (line1Index >= sys->lines.size() || line2Index >= sys->lines.size()) {
         return errorResult("k_sketch_add_constraint_perpendicular: line index out of range");
     }
-    sys->sys.addConstraintPerpendicular(sys->lines[line1Index], sys->lines[line2Index]);
+    sys->sys.addConstraintPerpendicular(sys->lines[line1Index], sys->lines[line2Index], sys->tag);
     return okResult();
 }
 
@@ -289,7 +293,7 @@ KSketchResult k_sketch_add_constraint_tangent_line_arc(KSketchSystem* sys, uint3
     if (lineIndex >= sys->lines.size() || arcIndex >= sys->arcs.size()) {
         return errorResult("k_sketch_add_constraint_tangent_line_arc: index out of range");
     }
-    sys->sys.addConstraintTangent(sys->lines[lineIndex], sys->arcs[arcIndex]);
+    sys->sys.addConstraintTangent(sys->lines[lineIndex], sys->arcs[arcIndex], sys->tag);
     return okResult();
 }
 
@@ -297,7 +301,7 @@ KSketchResult k_sketch_add_constraint_tangent_arc_arc(KSketchSystem* sys, uint32
     if (arc1Index >= sys->arcs.size() || arc2Index >= sys->arcs.size()) {
         return errorResult("k_sketch_add_constraint_tangent_arc_arc: index out of range");
     }
-    sys->sys.addConstraintTangent(sys->arcs[arc1Index], sys->arcs[arc2Index]);
+    sys->sys.addConstraintTangent(sys->arcs[arc1Index], sys->arcs[arc2Index], sys->tag);
     return okResult();
 }
 
@@ -305,7 +309,7 @@ KSketchResult k_sketch_add_constraint_tangent_line_circle(KSketchSystem* sys, ui
     if (lineIndex >= sys->lines.size() || circleIndex >= sys->circles.size()) {
         return errorResult("k_sketch_add_constraint_tangent_line_circle: index out of range");
     }
-    sys->sys.addConstraintTangent(sys->lines[lineIndex], sys->circles[circleIndex]);
+    sys->sys.addConstraintTangent(sys->lines[lineIndex], sys->circles[circleIndex], sys->tag);
     return okResult();
 }
 
@@ -313,7 +317,7 @@ KSketchResult k_sketch_add_constraint_tangent_circle_circle(KSketchSystem* sys, 
     if (circle1Index >= sys->circles.size() || circle2Index >= sys->circles.size()) {
         return errorResult("k_sketch_add_constraint_tangent_circle_circle: index out of range");
     }
-    sys->sys.addConstraintTangent(sys->circles[circle1Index], sys->circles[circle2Index]);
+    sys->sys.addConstraintTangent(sys->circles[circle1Index], sys->circles[circle2Index], sys->tag);
     return okResult();
 }
 
@@ -321,7 +325,7 @@ KSketchResult k_sketch_add_constraint_tangent_circle_arc(KSketchSystem* sys, uin
     if (circleIndex >= sys->circles.size() || arcIndex >= sys->arcs.size()) {
         return errorResult("k_sketch_add_constraint_tangent_circle_arc: index out of range");
     }
-    sys->sys.addConstraintTangent(sys->circles[circleIndex], sys->arcs[arcIndex]);
+    sys->sys.addConstraintTangent(sys->circles[circleIndex], sys->arcs[arcIndex], sys->tag);
     return okResult();
 }
 
@@ -331,7 +335,7 @@ KSketchResult k_sketch_add_constraint_point_line_distance(KSketchSystem* sys, KP
         return errorResult("k_sketch_add_constraint_point_line_distance: invalid point or line");
     }
     double* distParam = newConstant(sys, distance);
-    sys->sys.addConstraintP2LDistance(p, sys->lines[lineIndex], distParam);
+    sys->sys.addConstraintP2LDistance(p, sys->lines[lineIndex], distParam, sys->tag);
     return okResult();
 }
 
@@ -339,7 +343,7 @@ KSketchResult k_sketch_add_constraint_equal_length(KSketchSystem* sys, uint32_t 
     if (line1Index >= sys->lines.size() || line2Index >= sys->lines.size()) {
         return errorResult("k_sketch_add_constraint_equal_length: line index out of range");
     }
-    sys->sys.addConstraintEqualLength(sys->lines[line1Index], sys->lines[line2Index]);
+    sys->sys.addConstraintEqualLength(sys->lines[line1Index], sys->lines[line2Index], sys->tag);
     return okResult();
 }
 
@@ -348,14 +352,14 @@ KSketchResult k_sketch_add_constraint_equal_radius(KSketchSystem* sys, KRadiusEn
         if (a.index >= sys->circles.size() || b.index >= sys->circles.size()) {
             return errorResult("k_sketch_add_constraint_equal_radius: circle index out of range");
         }
-        sys->sys.addConstraintEqualRadius(sys->circles[a.index], sys->circles[b.index]);
+        sys->sys.addConstraintEqualRadius(sys->circles[a.index], sys->circles[b.index], sys->tag);
         return okResult();
     }
     if (a.kind == K_RADIUS_ENTITY_ARC && b.kind == K_RADIUS_ENTITY_ARC) {
         if (a.index >= sys->arcs.size() || b.index >= sys->arcs.size()) {
             return errorResult("k_sketch_add_constraint_equal_radius: arc index out of range");
         }
-        sys->sys.addConstraintEqualRadius(sys->arcs[a.index], sys->arcs[b.index]);
+        sys->sys.addConstraintEqualRadius(sys->arcs[a.index], sys->arcs[b.index], sys->tag);
         return okResult();
     }
     // Mixed circle/arc -- addConstraintEqualRadius(Circle&, Arc&) only has
@@ -368,7 +372,7 @@ KSketchResult k_sketch_add_constraint_equal_radius(KSketchSystem* sys, KRadiusEn
     if (circleRef.index >= sys->circles.size() || arcRef.index >= sys->arcs.size()) {
         return errorResult("k_sketch_add_constraint_equal_radius: index out of range");
     }
-    sys->sys.addConstraintEqualRadius(sys->circles[circleRef.index], sys->arcs[arcRef.index]);
+    sys->sys.addConstraintEqualRadius(sys->circles[circleRef.index], sys->arcs[arcRef.index], sys->tag);
     return okResult();
 }
 
@@ -378,7 +382,7 @@ KSketchResult k_sketch_add_constraint_distance(KSketchSystem* sys, KPointRef p1R
         return errorResult("k_sketch_add_constraint_distance: invalid point reference");
     }
     double* distParam = newConstant(sys, distance);
-    sys->sys.addConstraintP2PDistance(p1, p2, distParam);
+    sys->sys.addConstraintP2PDistance(p1, p2, distParam, sys->tag);
     return okResult();
 }
 
@@ -387,7 +391,7 @@ KSketchResult k_sketch_add_constraint_angle(KSketchSystem* sys, uint32_t line1In
         return errorResult("k_sketch_add_constraint_angle: line index out of range");
     }
     double* angleParam = newConstant(sys, angleRadians);
-    sys->sys.addConstraintL2LAngle(sys->lines[line1Index], sys->lines[line2Index], angleParam);
+    sys->sys.addConstraintL2LAngle(sys->lines[line1Index], sys->lines[line2Index], angleParam, sys->tag);
     return okResult();
 }
 
@@ -397,13 +401,13 @@ KSketchResult k_sketch_add_constraint_radius(KSketchSystem* sys, KRadiusEntityRe
         if (entity.index >= sys->circles.size()) {
             return errorResult("k_sketch_add_constraint_radius: circle index out of range");
         }
-        sys->sys.addConstraintCircleRadius(sys->circles[entity.index], radiusParam);
+        sys->sys.addConstraintCircleRadius(sys->circles[entity.index], radiusParam, sys->tag);
         return okResult();
     }
     if (entity.index >= sys->arcs.size()) {
         return errorResult("k_sketch_add_constraint_radius: arc index out of range");
     }
-    sys->sys.addConstraintArcRadius(sys->arcs[entity.index], radiusParam);
+    sys->sys.addConstraintArcRadius(sys->arcs[entity.index], radiusParam, sys->tag);
     return okResult();
 }
 
@@ -412,8 +416,8 @@ KSketchResult k_sketch_add_constraint_fixed(KSketchSystem* sys, KPointRef pRef, 
     if (!resolvePoint(sys, pRef, p)) {
         return errorResult("k_sketch_add_constraint_fixed: invalid point reference");
     }
-    sys->sys.addConstraintCoordinateX(p, newConstant(sys, x));
-    sys->sys.addConstraintCoordinateY(p, newConstant(sys, y));
+    sys->sys.addConstraintCoordinateX(p, newConstant(sys, x), sys->tag);
+    sys->sys.addConstraintCoordinateY(p, newConstant(sys, y), sys->tag);
     return okResult();
 }
 
@@ -436,33 +440,62 @@ KSketchResult k_sketch_add_constraint_point_on(KSketchSystem* sys, KPointRef pRe
     switch (kind) {
     case K_ON_LINE:
         if (index >= sys->lines.size()) return errorResult("k_sketch_add_constraint_point_on: line index out of range");
-        sys->sys.addConstraintPointOnLine(p, sys->lines[index]);
+        sys->sys.addConstraintPointOnLine(p, sys->lines[index], sys->tag);
         return okResult();
     case K_ON_CIRCLE:
         if (index >= sys->circles.size()) return errorResult("k_sketch_add_constraint_point_on: circle index out of range");
-        sys->sys.addConstraintPointOnCircle(p, sys->circles[index]);
+        sys->sys.addConstraintPointOnCircle(p, sys->circles[index], sys->tag);
         return okResult();
     case K_ON_ARC:
         if (index >= sys->arcs.size()) return errorResult("k_sketch_add_constraint_point_on: arc index out of range");
         // On the arc's whole circle: a trimmed end sits exactly at the cut,
         // and planegcs's on-arc form also limits it to the span, which fights
         // an end that's meant to be the span's limit.
-        sys->sys.addConstraintPointOnCircle(p, sys->arcs[index]);
+        sys->sys.addConstraintPointOnCircle(p, sys->arcs[index], sys->tag);
         return okResult();
     }
     return errorResult("k_sketch_add_constraint_point_on: unknown entity kind");
 }
 
+void k_sketch_set_tag(KSketchSystem* sys, int tag) { sys->tag = tag; }
+
 KSketchResult k_sketch_solve(KSketchSystem* sys, bool isFine, int* outDOF, KSketchSolveStatus* outStatus) {
-    sys->sys.declareUnknowns(sys->unknowns);
-    sys->sys.initSolution();
-    int status = sys->sys.solve(isFine);
-    if (status == GCS::Success || status == GCS::Converged) {
-        sys->sys.applySolution();
+    try {
+        sys->sys.declareUnknowns(sys->unknowns);
+        sys->sys.initSolution();
+        // DogLeg first, then Levenberg-Marquardt, then BFGS before giving up
+        // (HANDOFF 6.4.4, as FreeCAD does): an edit one method can't solve
+        // another often can -- it used to be rejected outright.
+        int status = GCS::Failed;
+        for (GCS::Algorithm alg : {GCS::DogLeg, GCS::LevenbergMarquardt, GCS::BFGS}) {
+            status = sys->sys.solve(isFine, alg);
+            if (status == GCS::Success || status == GCS::Converged) break;
+        }
+        if (status == GCS::Success || status == GCS::Converged) {
+            sys->sys.applySolution();
+        }
+        *outStatus = static_cast<KSketchSolveStatus>(status);
+        *outDOF = sys->sys.dofsNumber();
+        return okResult();
+    } catch (const std::exception& e) {
+        return errorResult(e.what());
+    } catch (...) {
+        return errorResult("k_sketch_solve: unexpected exception");
     }
-    *outStatus = static_cast<KSketchSolveStatus>(status);
-    *outDOF = sys->sys.dofsNumber();
-    return okResult();
+}
+
+uint32_t k_sketch_conflicting(KSketchSystem* sys, int* outTags, uint32_t capacity) {
+    GCS::VEC_I tags;
+    sys->sys.getConflicting(tags);
+    for (uint32_t i = 0; i < capacity && i < tags.size(); ++i) outTags[i] = tags[i];
+    return static_cast<uint32_t>(tags.size());
+}
+
+uint32_t k_sketch_redundant(KSketchSystem* sys, int* outTags, uint32_t capacity) {
+    GCS::VEC_I tags;
+    sys->sys.getRedundant(tags);
+    for (uint32_t i = 0; i < capacity && i < tags.size(); ++i) outTags[i] = tags[i];
+    return static_cast<uint32_t>(tags.size());
 }
 
 KSketchResult k_sketch_point_position(KSketchSystem* sys, KPointRef pointRef, double* outX, double* outY) {

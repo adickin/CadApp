@@ -169,6 +169,16 @@ KSketchResult k_sketch_add_constraint_point_on(KSketchSystem* sys, KPointRef p, 
 /// exception -- check outStatus for the actual solve outcome.
 KSketchResult k_sketch_solve(KSketchSystem* sys, bool isFine, int* outDOF, KSketchSolveStatus* outStatus);
 
+/// HANDOFF 6.4.4: constraints added after this carry `tag` (the caller's
+/// ordinal + 1); 0 is untagged.
+void k_sketch_set_tag(KSketchSystem* sys, int tag);
+
+/// After a solve: the tags of the constraints planegcs found conflicting
+/// (can't all hold) / redundant (implied by the rest). Writes up to
+/// `capacity` into `outTags`; returns how many there are.
+uint32_t k_sketch_conflicting(KSketchSystem* sys, int* outTags, uint32_t capacity);
+uint32_t k_sketch_redundant(KSketchSystem* sys, int* outTags, uint32_t capacity);
+
 /// Reads back a point's current (post-solve, or initial pre-solve) position.
 KSketchResult k_sketch_point_position(KSketchSystem* sys, KPointRef point, double* outX, double* outY);
 

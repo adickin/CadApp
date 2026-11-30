@@ -23,6 +23,12 @@ public struct SolvedSketch: Sendable {
     public var arcAngles: [SketchEntityID: ArcAngles]
     public var dof: Int
     public var status: SketchSolveStatus
+    /// Constraints planegcs found can't all hold with the rest, and ones the
+    /// rest already imply (HANDOFF 6.4.4) -- empty when solved cleanly.
+    public var conflicting: Set<SketchConstraintID> = []
+    public var redundant: Set<SketchConstraintID> = []
+    /// Nothing left free: every point and size is pinned by a constraint.
+    public var isFullyConstrained: Bool { dof == 0 && status != .failed }
 
     /// Positions taken as solved as they stand -- for a preview of geometry
     /// that hasn't been through the solver (ROADMAP.md Phase U4's
@@ -69,15 +75,23 @@ public struct SolvedSketch: Sendable {
 
 public enum SketchSolverError: Error, CustomStringConvertible, Sendable {
     case bridgeFailure(String)
-    case solveFailed(status: SketchSolveStatus, dof: Int)
+    /// `conflicting`: the constraints that can't all hold (HANDOFF 6.4.4),
+    /// when planegcs could tell.
+    case solveFailed(status: SketchSolveStatus, dof: Int, conflicting: Set<SketchConstraintID> = [])
 
     public var description: String {
         switch self {
         case .bridgeFailure(let message):
             return message
-        case .solveFailed(let status, let dof):
-            return "sketch solve did not converge (status: \(status), dof: \(dof))"
+        case .solveFailed(let status, let dof, let conflicting):
+            return "sketch solve did not converge (status: \(status), dof: \(dof), conflicting: \(conflicting.count))"
         }
+    }
+
+    /// The constraints at fault, if a failed solve could name them.
+    public var conflicting: Set<SketchConstraintID> {
+        if case .solveFailed(_, _, let c) = self { return c }
+        return []
     }
 }
 
@@ -108,8 +122,11 @@ public enum SketchSolver {
         }
         defer { k_sketch_release(sys) }
 
+        // Built in id order, not dictionary order (HANDOFF 6.4.4): that
+        // changes every launch, and an under-constrained sketch solved
+        // differently each time -- which of two things a dimension moved.
         var pointIndex: [SketchPointID: UInt32] = [:]
-        for (id, point) in sketch.points {
+        for (id, point) in sketch.points.sorted(by: { $0.key.uuid.isOrdered(before: $1.key.uuid) }) {
             pointIndex[id] = k_sketch_add_point(sys, point.x, point.y)
         }
 
@@ -144,7 +161,7 @@ public enum SketchSolver {
         // constraint can only reference an entity already present in the
         // sketch, but two entities never depend on each other's bridge
         // index at creation time.
-        for (id, entity) in sketch.entities {
+        for (id, entity) in sketch.entities.sorted(by: { $0.key.uuid.isOrdered(before: $1.key.uuid) }) {
             switch entity {
             case .line(let p1, let p2):
                 var index: UInt32 = 0
@@ -218,7 +235,9 @@ public enum SketchSolver {
             }
         }
 
-        for (_, constraint) in sketch.activeConstraints {
+        let ordered = sketch.activeConstraints.sorted { $0.key.uuid.isOrdered(before: $1.key.uuid) }
+        for (ordinal, (_, constraint)) in ordered.enumerated() {
+            k_sketch_set_tag(sys, Int32(ordinal + 1))
             switch constraint {
             case .coincident(let a, let b):
                 try check(k_sketch_add_constraint_coincident(sys, try resolvePointRef(a), try resolvePointRef(b)))
@@ -260,6 +279,7 @@ public enum SketchSolver {
             }
         }
 
+        k_sketch_set_tag(sys, 0)
         for (id, target) in dragging {
             try check(k_sketch_add_drag_target(sys, try freePointRef(id), target.x, target.y))
         }
@@ -276,8 +296,22 @@ public enum SketchSolver {
         default: status = .failed
         }
 
-        guard status == .success || status == .converged else {
-            throw SketchSolverError.solveFailed(status: status, dof: Int(dof))
+        func constraints(_ read: (OpaquePointer?, UnsafeMutablePointer<Int32>?, UInt32) -> UInt32) -> Set<SketchConstraintID> {
+            let count = read(sys, nil, 0)
+            guard count > 0 else { return [] }
+            var tags = [Int32](repeating: 0, count: Int(count))
+            _ = tags.withUnsafeMutableBufferPointer { read(sys, $0.baseAddress, count) }
+            return Set(tags.compactMap { tag in tag >= 1 && Int(tag) <= ordered.count ? ordered[Int(tag) - 1].key : nil })
+        }
+        let conflicting = constraints(k_sketch_conflicting)
+        let redundant = constraints(k_sketch_redundant)
+
+        // Conflicting constraints are a failed solve even when planegcs
+        // solved what's left without them: the edit asked for something that
+        // can't hold (before tags it couldn't tell which, and failed).
+        guard status == .success || status == .converged, conflicting.isEmpty else {
+            throw SketchSolverError.solveFailed(status: status == .success || status == .converged ? .failed : status,
+                                                dof: Int(dof), conflicting: conflicting)
         }
 
         var solvedPoints: [SketchPointID: Point2] = [:]
@@ -307,6 +341,9 @@ public enum SketchSolver {
             }
         }
 
-        return SolvedSketch(points: solvedPoints, radii: radii, arcAngles: arcAngles, dof: Int(dof), status: status)
+        var solved = SolvedSketch(points: solvedPoints, radii: radii, arcAngles: arcAngles, dof: Int(dof), status: status)
+        solved.conflicting = conflicting
+        solved.redundant = redundant
+        return solved
     }
 }

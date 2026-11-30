@@ -118,6 +118,23 @@ static const double kAngularDeflection = 0.08;
 #include <mutex>
 #include <Extrema_ExtPC.hxx>
 #include <ChFi3d.hxx>
+#include <BOPAlgo_Alerts.hxx>
+#include <sstream>
+#include <string>
+#include <BRepTools.hxx>
+#include <set>
+#include <ChFiDS_ErrorStatus.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <TDocStd_Document.hxx>
+#include <TDataStd_Name.hxx>
+#include <TCollection_ExtendedString.hxx>
+#include <Quantity_Color.hxx>
+#include <STEPCAFControl_Writer.hxx>
+#include <Interface_Static.hxx>
+#include <DESTEP_Parameters.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
@@ -348,6 +365,30 @@ void appendHint(KResult& result, const std::string& hint) {
 /// `result`'s already-set base error message. Never definitive -- OCCT gives
 /// no root cause for IsDone() == false, so both checks below are guesses the
 /// user can disregard.
+/// What OCCT says went wrong in a fillet: which contours (runs of edges)
+/// failed and how, and corners it couldn't close.
+std::string filletFailureReport(const BRepFilletAPI_MakeFillet& fillet) {
+    std::string out;
+    int edgesFailed = 0;
+    std::set<std::string> reasons;
+    for (int i = 1; i <= fillet.NbFaultyContours(); ++i) {
+        const int contour = fillet.FaultyContour(i);
+        edgesFailed += fillet.NbEdges(contour);
+        switch (fillet.StripeStatus(contour)) {
+        case ChFiDS_WalkingFailure: reasons.insert("the round couldn't be carried along an edge -- too big for a face it meets?"); break;
+        case ChFiDS_StartsolFailure: reasons.insert("the round couldn't be started on an edge -- too big for it?"); break;
+        case ChFiDS_TwistedSurface: reasons.insert("the round would twist on itself -- too big for a curve it follows?"); break;
+        default: reasons.insert("an edge couldn't be rounded"); break;
+        }
+    }
+    if (edgesFailed > 0) out += std::to_string(edgesFailed) + (edgesFailed == 1 ? " edge" : " edges") + " couldn't be rounded";
+    for (const std::string& r : reasons) out += (out.empty() ? "" : "; ") + r;
+    if (fillet.NbFaultyVertices() > 0) {
+        out += (out.empty() ? "" : "; ") + std::string("a corner where rounded edges meet couldn't be closed");
+    }
+    return out.empty() ? "it didn't complete" : out;
+}
+
 void appendFilletChamferDiagnosis(KResult& result, const TopoDS_Shape& shape,
                                    const std::vector<TopoDS_Edge>& allEdges,
                                    const std::vector<uint32_t>& requestedIndices,
@@ -427,6 +468,8 @@ KShape* k_make_box(double dx, double dy, double dz) {
         return new KShape{mkBox.Shape()};
     } catch (const Standard_Failure&) {
         return nullptr;
+    } catch (...) {
+        return nullptr;
     }
 }
 
@@ -446,6 +489,8 @@ KShape* k_make_cylinder(double baseX, double baseY, double baseZ,
         }
         return new KShape{mkCyl.Shape()};
     } catch (const Standard_Failure&) {
+        return nullptr;
+    } catch (...) {
         return nullptr;
     }
 }
@@ -491,6 +536,8 @@ KResult k_transform_shape(const KShape* shape, const double matrix[16], KShape**
                 matrix[8], matrix[9], matrix[10], matrix[11]);
         } catch (const Standard_Failure&) {
             rigid = false;
+        } catch (...) {
+            rigid = false;
         }
 
         if (rigid) {
@@ -530,12 +577,49 @@ KResult k_transform_shape(const KShape* shape, const double matrix[16], KShape**
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
 
-KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, double fuzzyValue,
-                   KShape** outShape, KIndexList* outSectionEdges) {
+namespace {
+
+/// Why a boolean failed, in words, from OCCT's report (HANDOFF 6.4.3: it
+/// said only "IsDone() == false").
+std::string booleanFailureReason(const BRepAlgoAPI_BooleanOperation& operation) {
+    struct Known { occ::handle<Standard_Type> type; const char* words; };
+    const Known known[] = {
+        {STANDARD_TYPE(BOPAlgo_AlertSelfInterferingShape), "a body crosses itself"},
+        {STANDARD_TYPE(BOPAlgo_AlertAcquiredSelfIntersection), "the result would cross itself"},
+        {STANDARD_TYPE(BOPAlgo_AlertIntersectionOfPairOfShapesFailed), "two of the faces couldn't be intersected"},
+        {STANDARD_TYPE(BOPAlgo_AlertIntersectionFailed), "the faces couldn't be intersected"},
+        {STANDARD_TYPE(BOPAlgo_AlertBuildingPCurveFailed), "an edge couldn't be placed on its face"},
+        {STANDARD_TYPE(BOPAlgo_AlertTooSmallEdge), "an edge is too small to work with"},
+        {STANDARD_TYPE(BOPAlgo_AlertNotSplittableEdge), "an edge couldn't be split"},
+        {STANDARD_TYPE(BOPAlgo_AlertSolidBuilderFailed), "the result couldn't be made solid"},
+        {STANDARD_TYPE(BOPAlgo_AlertShellSplitterFailed), "the result's shell couldn't be split"},
+        {STANDARD_TYPE(BOPAlgo_AlertBuilderFailed), "the result couldn't be built"},
+        {STANDARD_TYPE(BOPAlgo_AlertNullInputShapes), "a body is empty"},
+        {STANDARD_TYPE(BOPAlgo_AlertEmptyShape), "a body is empty"},
+        {STANDARD_TYPE(BOPAlgo_AlertUnsupportedType), "a body is of a kind it can't combine"},
+    };
+    for (const Known& k : known) {
+        if (operation.HasError(k.type)) return k.words;
+    }
+    std::ostringstream dump;
+    operation.DumpErrors(dump);
+    std::string text = dump.str();
+    return text.empty() ? "it didn't complete" : text;
+}
+
+/// `op` on `target` with every one of `tools` at once -- one boolean, one
+/// unify, one check, whatever the count (HANDOFF 6.4.2: a pattern of N ran
+/// N-1 booleans, each with its own unify and check).
+KResult runBoolean(const KShape* target, const KShape* const* tools, uint32_t toolCount, KBooleanOp op,
+                   double fuzzyValue, bool explainNearTouching, KShape** outShape, KIndexList* outSectionEdges) {
     KResult result{};
     result.ok = false;
     result.errorMessage[0] = '\0';
@@ -544,10 +628,15 @@ KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, doubl
         outSectionEdges->indices = nullptr;
         outSectionEdges->count = 0;
     }
-
-    if (target == nullptr || tool == nullptr) {
+    if (target == nullptr || toolCount == 0) {
         setError(result, "k_boolean: shape is null");
         return result;
+    }
+    for (uint32_t i = 0; i < toolCount; ++i) {
+        if (tools[i] == nullptr) {
+            setError(result, "k_boolean: shape is null");
+            return result;
+        }
     }
 
     try {
@@ -571,10 +660,10 @@ KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, doubl
         // before the first Build().
         NCollection_List<TopoDS_Shape> arguments;
         arguments.Append(target->shape);
-        NCollection_List<TopoDS_Shape> tools;
-        tools.Append(tool->shape);
+        NCollection_List<TopoDS_Shape> toolList;
+        for (uint32_t i = 0; i < toolCount; ++i) toolList.Append(tools[i]->shape);
         operation->SetArguments(arguments);
-        operation->SetTools(tools);
+        operation->SetTools(toolList);
         if (fuzzyValue > 0) {
             operation->SetFuzzyValue(fuzzyValue);
         }
@@ -590,17 +679,22 @@ KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, doubl
         operation->SetNonDestructive(true);
         operation->Build();
 
-        if (!operation->IsDone()) {
-            setError(result, "boolean operation did not complete (IsDone() == false)");
+        if (!operation->IsDone() || operation->HasErrors()) {
+            const std::string reason = "the boolean failed: " + booleanFailureReason(*operation);
+            setError(result, reason.c_str());
             // SS8.1: "faces are nearly touching" -- a hedge, not a diagnosis;
             // near-but-nonzero separation between the operands is the
-            // textbook near-tangent-face failure mode.
-            BRepExtrema_DistShapeShape distance(target->shape, tool->shape);
-            if (distance.IsDone() && distance.NbSolution() > 0) {
-                double minDistance = distance.Value();
+            // textbook near-tangent-face failure mode. Only on the ladder's
+            // last rung (HANDOFF 6.4.3): it was computed on every retry.
+            if (explainNearTouching) {
                 static constexpr double kNearTangentThreshold = 0.01; // mm
-                if (minDistance > 0 && minDistance < kNearTangentThreshold) {
-                    appendHint(result, "faces are nearly touching");
+                for (uint32_t i = 0; i < toolCount; ++i) {
+                    BRepExtrema_DistShapeShape distance(target->shape, tools[i]->shape);
+                    if (distance.IsDone() && distance.NbSolution() > 0 && distance.Value() > 0
+                        && distance.Value() < kNearTangentThreshold) {
+                        appendHint(result, "faces are nearly touching");
+                        break;
+                    }
                 }
             }
             return result;
@@ -668,8 +762,23 @@ KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, doubl
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        setError(result, "k_boolean: unexpected exception");
     }
     return result;
+}
+
+} // namespace
+
+KResult k_boolean(const KShape* target, const KShape* tool, KBooleanOp op, double fuzzyValue, bool explainNearTouching,
+                   KShape** outShape, KIndexList* outSectionEdges) {
+    const KShape* tools[] = {tool};
+    return runBoolean(target, tools, 1, op, fuzzyValue, explainNearTouching, outShape, outSectionEdges);
+}
+
+KResult k_boolean_many(const KShape* target, const KShape* const* tools, uint32_t toolCount, KBooleanOp op,
+                       double fuzzyValue, bool explainNearTouching, KShape** outShape) {
+    return runBoolean(target, tools, toolCount, op, fuzzyValue, explainNearTouching, outShape, nullptr);
 }
 
 uint32_t k_edge_count(const KShape* shape) {
@@ -770,6 +879,10 @@ KResult k_classify_edge_convexity(const KShape* shape, KIndexList* outConvex, KI
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -818,6 +931,10 @@ KResult k_edges_parallel_to(const KShape* shape, double dx, double dy, double dz
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1006,6 +1123,10 @@ KResult k_tangent_chain_from(const KShape* shape, uint32_t seedIndex,
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1040,7 +1161,9 @@ KResult k_fillet_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_
         mkFillet.Build();
 
         if (!mkFillet.IsDone()) {
-            setError(result, "fillet did not complete (IsDone() == false)");
+            // OCCT's own account first (HANDOFF 6.4.7), then the hints.
+            const std::string why = "the fillet failed: " + filletFailureReport(mkFillet);
+            setError(result, why.c_str());
             appendFilletChamferDiagnosis(result, shape->shape, edges, requestedIndices, radius);
             return result;
         }
@@ -1057,6 +1180,10 @@ KResult k_fillet_edges(const KShape* shape, const uint32_t* edgeIndices, uint32_
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1131,6 +1258,10 @@ KResult k_chamfer_edges(const KShape* shape, const uint32_t* edgeIndices, uint32
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1161,6 +1292,8 @@ double k_max_tolerance(const KShape* shape) {
         return maxTolerance;
     } catch (const Standard_Failure&) {
         return 0.0;
+    } catch (...) {
+        return 0.0;
     }
 }
 
@@ -1190,6 +1323,10 @@ KResult k_fix_shape(const KShape* shape, KShape** outShape) {
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1221,10 +1358,15 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
 
     try {
         TopoDS_Shape s = shape->shape;
-        BRepMesh_IncrementalMesh mesher(s, deflection, false, kAngularDeflection, true);
-        if (!mesher.IsDone()) {
-            setError(result, "tessellation did not complete (IsDone() == false)");
-            return result;
+        // Meshed once (HANDOFF 6.4.6): k_tessellate and k_edge_polylines are
+        // called on the same copy, and the second mesher pass re-checked the
+        // whole mesh (~12 ms) to change nothing.
+        if (!BRepTools::Triangulation(s, deflection)) {
+            BRepMesh_IncrementalMesh mesher(s, deflection, false, kAngularDeflection, true);
+            if (!mesher.IsDone()) {
+                setError(result, "tessellation did not complete (IsDone() == false)");
+                return result;
+            }
         }
 
         const std::vector<TopoDS_Face>& faces = shape->topology().faces;
@@ -1293,6 +1435,10 @@ KResult k_tessellate(const KShape* shape, double deflection, KMeshOut* out) {
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1331,10 +1477,15 @@ KResult k_edge_polylines(const KShape* shape, double deflection, KEdgePolylinesO
 
     try {
         TopoDS_Shape s = shape->shape;
-        BRepMesh_IncrementalMesh mesher(s, deflection, false, kAngularDeflection, true);
-        if (!mesher.IsDone()) {
-            setError(result, "tessellation did not complete (IsDone() == false)");
-            return result;
+        // Meshed once (HANDOFF 6.4.6): k_tessellate and k_edge_polylines are
+        // called on the same copy, and the second mesher pass re-checked the
+        // whole mesh (~12 ms) to change nothing.
+        if (!BRepTools::Triangulation(s, deflection)) {
+            BRepMesh_IncrementalMesh mesher(s, deflection, false, kAngularDeflection, true);
+            if (!mesher.IsDone()) {
+                setError(result, "tessellation did not complete (IsDone() == false)");
+                return result;
+            }
         }
 
         const std::vector<TopoDS_Edge>& edges = shape->topology().edges;
@@ -1438,6 +1589,10 @@ KResult k_edge_polylines(const KShape* shape, double deflection, KEdgePolylinesO
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1553,6 +1708,10 @@ KResult k_make_face_from_profile(const KProfileSegment* segments, uint32_t count
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1636,6 +1795,10 @@ KResult k_make_faces_from_curves(const KCurveSegment* segments, const uint32_t* 
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1666,16 +1829,19 @@ KResult k_extrude_face(const KShape* face, double dx, double dy, double dz, KSha
         }
 
         TopoDS_Shape extruded = mkPrism.Shape();
-        BRepCheck_Analyzer analyzer(extruded);
-        if (!analyzer.IsValid()) {
-            setError(result, "extrude result failed BRepCheck_Analyzer validation");
-            return result;
-        }
+        // No BRepCheck (HANDOFF 6.4.9): a valid face swept along a straight
+        // line is valid by construction, and the check cost as much as the
+        // sweep. (A revolve keeps its check: a profile crossing its axis
+        // makes a solid that isn't.)
 
         *outShape = new KShape{extruded};
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1720,6 +1886,10 @@ KResult k_revolve_face(const KShape* face,
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1754,6 +1924,10 @@ KResult k_face_plane(const KShape* shape, uint32_t faceIndex, KFacePlane* outPla
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1815,6 +1989,10 @@ KResult k_planar_face_at_point(const KShape* shape, double px, double py, double
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1839,6 +2017,10 @@ KResult k_extract_face(const KShape* shape, uint32_t faceIndex, KShape** outFace
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1939,6 +2121,10 @@ KResult k_shell(const KShape* shape, const uint32_t* openFaces, uint32_t openCou
         setError(result, lastError);
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -1977,6 +2163,10 @@ KResult k_face_normal_at(const KShape* shape, uint32_t faceIndex, double px, dou
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2018,6 +2208,10 @@ KResult k_thicken_face(const KShape* shape, uint32_t faceIndex, double distance,
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2118,6 +2312,10 @@ KResult k_face_centroid(const KShape* shape, uint32_t faceIndex, double outPoint
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2131,6 +2329,8 @@ double k_volume(const KShape* shape) {
         BRepGProp::VolumeProperties(shape->shape, props);
         return props.Mass();
     } catch (const Standard_Failure&) {
+        return 0;
+    } catch (...) {
         return 0;
     }
 }
@@ -2157,6 +2357,10 @@ KResult k_bounding_box(const KShape* shape, double outBox[6]) {
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2176,6 +2380,10 @@ KResult k_copy_shape(const KShape* shape, KShape** outShape) {
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2198,6 +2406,10 @@ KResult k_make_compound(const KShape* const* shapes, uint32_t count, KShape** ou
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2242,6 +2454,10 @@ KResult k_edge_axis(const KShape* shape, uint32_t edgeIndex, double outOrigin[3]
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2278,6 +2494,10 @@ KResult k_face_axis(const KShape* shape, uint32_t faceIndex, double outOrigin[3]
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2460,6 +2680,10 @@ KResult k_replace_face_tools(const KShape* shape, uint32_t faceIndex,
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2486,7 +2710,16 @@ KResult k_section_faces(const KShape* shape, double ox, double oy, double oz, do
             near = gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
         }
         TopoDS_Face cutter = bigPlanarFace(gp_Pln(o, gp_Dir(nx, ny, nz)), near, half);
-        BRepAlgoAPI_Common common(shape->shape, cutter);
+        // Every core, and the input left alone (HANDOFF 6.4.9; cf. k_boolean).
+        BRepAlgoAPI_Common common;
+        NCollection_List<TopoDS_Shape> sectionArguments, sectionTools;
+        sectionArguments.Append(shape->shape);
+        sectionTools.Append(cutter);
+        common.SetArguments(sectionArguments);
+        common.SetTools(sectionTools);
+        common.SetRunParallel(true);
+        common.SetNonDestructive(true);
+        common.Build();
         if (!common.IsDone()) {
             setError(result, "sectioning the body did not complete");
             return result;
@@ -2498,6 +2731,10 @@ KResult k_section_faces(const KShape* shape, double ox, double oy, double oz, do
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2527,6 +2764,67 @@ KResult k_export_step(const KShape* shape, const char* path) {
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
+    }
+    return result;
+}
+
+KResult k_export_step_parts(const KShape* const* shapes, const char* const* names, uint32_t count,
+                            double red, double green, double blue, const char* path) {
+    KResult result{};
+    result.ok = false;
+    result.errorMessage[0] = '\0';
+    if (count == 0) {
+        setError(result, "k_export_step_parts: nothing to export");
+        return result;
+    }
+    try {
+        // HANDOFF 6.4.8: through an XCAF document, so each body is a named
+        // part with a colour -- STEPControl_Writer wrote one anonymous shape
+        // in AP214 (whatever the header said), and a slicer or another CAD
+        // app showed "Unnamed".
+        occ::handle<XCAFApp_Application> app = XCAFApp_Application::GetApplication();
+        occ::handle<TDocStd_Document> doc;
+        app->NewDocument("MDTV-XCAF", doc);
+        occ::handle<XCAFDoc_ShapeTool> shapeTool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+        occ::handle<XCAFDoc_ColorTool> colorTool = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+        const Quantity_Color colour(red, green, blue, Quantity_TOC_sRGB);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (shapes[i] == nullptr) continue;
+            TDF_Label label = shapeTool->AddShape(shapes[i]->shape, false);
+            if (names != nullptr && names[i] != nullptr) {
+                TDataStd_Name::Set(label, TCollection_ExtendedString(names[i], true));
+            }
+            colorTool->SetColor(label, colour, XCAFDoc_ColorGen);
+        }
+        // OCCT 8 takes these from parameters, not the global settings (which
+        // the writer's own set-up resets to AP214IS).
+        STEPCAFControl_Writer writer;
+        writer.SetNameMode(true);
+        writer.SetColorMode(true);
+        DESTEP_Parameters parameters;
+        parameters.InitFromStatic();
+        parameters.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+        parameters.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
+        if (!writer.Transfer(doc, parameters, STEPControl_AsIs)) {
+            setError(result, "STEP export: the parts couldn't be written");
+            app->Close(doc);
+            return result;
+        }
+        IFSelect_ReturnStatus status = writer.Write(path);
+        app->Close(doc);
+        if (status != IFSelect_RetDone) {
+            setError(result, "STEP export: the file couldn't be written");
+            return result;
+        }
+        result.ok = true;
+    } catch (const Standard_Failure& e) {
+        setErrorFromException(result, e);
+    } catch (...) {
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
@@ -2559,6 +2857,10 @@ KResult k_export_stl(const KShape* shape, double deflection, const char* path) {
         result.ok = true;
     } catch (const Standard_Failure& e) {
         setErrorFromException(result, e);
+    } catch (...) {
+        // Not only OCCT's own: std::bad_alloc and the like must not
+        // unwind into Swift (HANDOFF 6.4.5).
+        setError(result, "unexpected exception in the geometry kernel");
     }
     return result;
 }
