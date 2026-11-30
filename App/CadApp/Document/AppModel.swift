@@ -505,8 +505,43 @@ final class AppModel: ObservableObject {
             guard tool != interaction.drawTool else { return }
             // An arc waiting for its third point belongs to the pen that began it.
             pendingArc = nil
+            if newValue != .none, newValue != lastArmedTool {
+                previousArmedTool = lastArmedTool
+                lastArmedTool = newValue
+            }
             interaction.send(.armSketchTool(tool))
         }
+    }
+    /// The last two pens armed, newest first (HANDOFF 6.7: Pencil double-tap swaps them).
+    private(set) var lastArmedTool: ToolMode = .none
+    private(set) var previousArmedTool: ToolMode = .none
+
+    /// The Pencil's double-tap (Apple Pencil 2's tap on its flat side): in a
+    /// sketch, back to the pen used before this one -- draw a line, switch to
+    /// Trim, double-tap for Line again (HANDOFF 6.7). With no second pen yet,
+    /// Line.
+    func pencilDoubleTapped() {
+        guard activeSketchIsPresent else { return }
+        let target: ToolMode = toolMode == lastArmedTool && lastArmedTool != .none
+            ? (previousArmedTool == .none ? .line : previousArmedTool)
+            : (lastArmedTool == .none ? .line : lastArmedTool)
+        guard target != toolMode else { return }
+        toolMode = target
+        selection.clear()
+    }
+
+    /// Where the Pencil was held still to open the Smart menu (HANDOFF 6.7),
+    /// view coordinates -- the menu opens there; nil puts it back at its edge.
+    @Published var smartMenuAnchor: CGPoint?
+
+    /// The Pencil held still on the canvas: what's under it is selected (a
+    /// tap that would take it out leaves it in), and the Smart menu opens at
+    /// the tip -- the stand-in for Pencil Pro's squeeze on Apple Pencil 2.
+    func pencilHeld(_ tap: CanvasTap, at location: CGPoint) {
+        let before = selection
+        handleTap(tap)
+        if selection.count < before.count { selection = before }
+        smartMenuAnchor = selection.isEmpty ? nil : location
     }
     @Published var sketchErrorMessage: String?
     /// The constraints the last refused edit fought (HANDOFF 6.6.2): their

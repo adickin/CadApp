@@ -88,7 +88,13 @@ struct SmartMenu: View {
     }
 
     private var position: CGPoint {
-        CGPoint(x: free.midX, y: atTop ? free.minY + Self.height / 2 : free.maxY - Self.height / 2 - 4)
+        // Held open with the Pencil (HANDOFF 6.7): just above the tip, inside the canvas.
+        if let tip = model.smartMenuAnchor {
+            let half = menuWidth / 2
+            return CGPoint(x: min(max(tip.x, free.minX + half), max(free.minX + half, free.maxX - half)),
+                           y: min(max(tip.y - 50, free.minY + Self.height / 2), free.maxY - Self.height / 2))
+        }
+        return CGPoint(x: free.midX, y: atTop ? free.minY + Self.height / 2 : free.maxY - Self.height / 2 - 4)
     }
 }
 

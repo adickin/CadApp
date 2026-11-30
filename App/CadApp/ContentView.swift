@@ -167,6 +167,8 @@ struct ContentView: View {
             selectionHighlight: model.selectionHighlight,
             onTap: { hideKeyboard(); openRailGroup = nil; model.handleTap($0) },
             onPencilSeen: { model.notePencilSeen() },
+            onPencilHold: { model.pencilHeld($0, at: $1) },
+            onPencilDoubleTap: { model.pencilDoubleTapped() },
             onCameraDistanceChanged: { model.updateAdaptiveTessellation(cameraDistance: $0) },
             onSketchTouchBegan: { hideKeyboard(); openRailGroup = nil; model.sketchTouchBegan($0, grabbedTarget: $1) },
             onSketchTouchMoved: { model.sketchTouchMoved($0) },

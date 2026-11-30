@@ -66,6 +66,9 @@ struct MetalView: UIViewRepresentable {
     /// The first time a Pencil touches the canvas (the automatic preset
     /// switches to Touch + Pen).
     var onPencilSeen: (() -> Void)?
+    /// The Pencil held still on the canvas (HANDOFF 6.7), and its double-tap.
+    var onPencilHold: ((CanvasTap, CGPoint) -> Void)?
+    var onPencilDoubleTap: (() -> Void)?
     var onCameraDistanceChanged: ((Float) -> Void)?
     var onSketchTouchBegan: ((Point2, SketchGrabTarget?) -> Void)?
     var onSketchTouchMoved: ((Point2) -> Void)?
@@ -228,6 +231,11 @@ struct MetalView: UIViewRepresentable {
             target: context.coordinator, action: #selector(Coordinator.handleHover(_:)))
         view.addGestureRecognizer(hover)
 
+        // Apple Pencil 2's double-tap (HANDOFF 6.7): swap to the last pen.
+        let pencil = UIPencilInteraction()
+        pencil.delegate = context.coordinator
+        view.addInteraction(pencil)
+
         return view
     }
 
@@ -269,6 +277,8 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.boxCandidates = boxCandidates
         context.coordinator.onBoxSelect = onBoxSelect
         context.coordinator.onPencilSeen = onPencilSeen
+        context.coordinator.onPencilHold = onPencilHold
+        context.coordinator.onPencilDoubleTap = onPencilDoubleTap
         context.coordinator.inputPreset = inputPreset
         context.coordinator.renderer?.onGridStepChanged = onGridStepChanged
         context.coordinator.renderer?.sketchDatum = sketchDatum
@@ -366,7 +376,7 @@ struct MetalView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
         var renderer: Renderer?
         weak var view: MTKView?
         var orbitRecognizer: UIPanGestureRecognizer?
@@ -382,6 +392,30 @@ struct MetalView: UIViewRepresentable {
 
         var onTap: ((CanvasTap) -> Void)?
         var onPencilSeen: (() -> Void)?
+        var onPencilHold: ((CanvasTap, CGPoint) -> Void)?
+        var onPencilDoubleTap: (() -> Void)?
+        /// When a Pencil hold last fired: its touch's lift isn't also a tap.
+        var lastPencilHold: CFTimeInterval = 0
+
+        /// HANDOFF 6.7: honours the system setting -- only "Switch between
+        /// current tool and last used" swaps pens (the others are for other apps' tools).
+        func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+            guard UIPencilInteraction.preferredTapAction == .switchPrevious else { return }
+            onPencilDoubleTap?()
+        }
+
+        /// How long the Pencil must rest, and how far it may wander, to be a hold.
+        static let pencilHoldDuration: TimeInterval = 0.5
+        static let pencilHoldAllowance: CGFloat = 6
+
+        /// The Pencil held still at `location`: what a tap there reports,
+        /// handed to the hold instead.
+        func pencilHeld(at location: CGPoint) {
+            guard let tap = canvasTap(at: location, pointer: .pencil, double: false) else { return }
+            lastPencilHold = CACurrentMediaTime()
+            onPencilHold?(tap, location)
+            view?.setNeedsDisplay()
+        }
         var inputPreset: InputPreset = .fingerOnly
         /// Pointer kind of the touch a tap recognizer last accepted.
         private var lastTapPointer: PointerKind = .finger
@@ -572,6 +606,8 @@ struct MetalView: UIViewRepresentable {
         /// A single tap the recognizer accepted (the app tests' taps come in here too).
         func recognizedTap(at location: CGPoint, pointer: PointerKind) {
             guard CACurrentMediaTime() - lastDoubleTap > 0.3 else { return }
+            // The lift of a Pencil hold isn't a tap too (it'd take the item back out).
+            guard pointer != .pencil || CACurrentMediaTime() - lastPencilHold > 1.5 else { return }
             recentTaps = (recentTaps + [(location, CACurrentMediaTime())]).suffix(2)
             tap(at: location, pointer: pointer, double: false)
         }
@@ -610,7 +646,14 @@ struct MetalView: UIViewRepresentable {
         /// -- the pick, and the point on the open sketch's plane -- with the
         /// intent the preset gives the tap; the App layer does the rest.
         func tap(at location: CGPoint, pointer: PointerKind, double: Bool) {
-            guard let view, let renderer else { return }
+            guard let tap = canvasTap(at: location, pointer: pointer, double: double) else { return }
+            onTap?(tap)
+            view?.setNeedsDisplay()
+        }
+
+        /// What a tap at `location` would report.
+        func canvasTap(at location: CGPoint, pointer: PointerKind, double: Bool) -> CanvasTap? {
+            guard let view, let renderer else { return nil }
             var local: Point2?
             if sketchDatum != nil {
                 local = sketchPoint(at: location, in: view)
@@ -626,9 +669,8 @@ struct MetalView: UIViewRepresentable {
             // it meant to, so an edge that close beats the face it borders.
             let touchedEdge = renderer.pickEdge(near: location, radius: pointer == .pencil ? Self.pencilEdgeReach : Self.fingerEdgeReach,
                                                 viewSize: view.bounds.size)
-            onTap?(CanvasTap(pick: pick, sketchPoint: local, intent: intent, ray: ray, nearbyEdge: nearbyEdge,
-                             touchedEdge: touchedEdge))
-            view.setNeedsDisplay()
+            return CanvasTap(pick: pick, sketchPoint: local, intent: intent, ray: ray, nearbyEdge: nearbyEdge,
+                             touchedEdge: touchedEdge)
         }
 
         // MARK: Box select (ROADMAP.md Phase U10 ⚠)
@@ -913,6 +955,37 @@ struct MetalView: UIViewRepresentable {
 final class SketchCapableMTKView: MTKView {
     weak var coordinator: MetalView.Coordinator?
     private var activeSketchTouch: UITouch?
+    /// A Pencil touch that may become a hold (HANDOFF 6.7), where it landed,
+    /// and the timer that decides.
+    private var holdTouch: UITouch?
+    private var holdStart: CGPoint = .zero
+    private var holdTimer: DispatchWorkItem?
+    /// Set once a hold fires: the rest of that touch does nothing.
+    private var holdFired = false
+
+    private func cancelHold() {
+        holdTimer?.cancel()
+        holdTimer = nil
+        holdTouch = nil
+    }
+
+    private func startHold(_ touch: UITouch) {
+        cancelHold()
+        holdFired = false
+        holdTouch = touch
+        holdStart = touch.location(in: self)
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self, let coordinator = self.coordinator, self.holdTouch != nil else { return }
+            self.holdFired = true
+            self.holdTimer = nil
+            // A stroke or box it began is dropped: it was a hold all along.
+            if self.activeSketchTouch != nil { coordinator.sketchTouchCancelled(); self.activeSketchTouch = nil }
+            if self.boxTouch != nil { coordinator.boxCancelled(); self.boxTouch = nil; self.boxStartPoint = nil }
+            coordinator.pencilHeld(at: self.holdStart)
+        }
+        holdTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + MetalView.Coordinator.pencilHoldDuration, execute: timer)
+    }
     /// A Pencil dragging out a box (ROADMAP.md Phase U10 ⚠).
     private var boxTouch: UITouch?
     private var boxMoved = false
@@ -931,6 +1004,7 @@ final class SketchCapableMTKView: MTKView {
             let count = event?.allTouches?.count ?? touches.count
             if let pencilTouch = touches.first(where: { $0.type == .pencil }) {
                 coordinator.onPencilSeen?()
+                startHold(pencilTouch)
                 if coordinator.rawStreamClaims(pencilTouch, touchCount: 1, in: self) {
                     activeSketchTouch = pencilTouch
                 } else if boxTouch == nil, coordinator.pencilBoxSelects(pencilTouch, in: self) {
@@ -948,6 +1022,11 @@ final class SketchCapableMTKView: MTKView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
+        if let holdTouch, touches.contains(holdTouch) {
+            let p = holdTouch.location(in: self)
+            if hypot(p.x - holdStart.x, p.y - holdStart.y) > MetalView.Coordinator.pencilHoldAllowance { cancelHold() }
+        }
+        if holdFired { return }
         if let boxTouch, touches.contains(boxTouch), let coordinator, let start = boxStartPoint {
             let p = boxTouch.location(in: self)
             if !boxMoved {
@@ -964,6 +1043,8 @@ final class SketchCapableMTKView: MTKView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
+        if let holdTouch, touches.contains(holdTouch) { cancelHold() }
+        if holdFired { holdFired = false; activeSketchTouch = nil; return }
         if let boxTouch, touches.contains(boxTouch) {
             if boxMoved { coordinator?.boxEnded(at: boxTouch.location(in: self)) }
             self.boxTouch = nil
@@ -976,6 +1057,8 @@ final class SketchCapableMTKView: MTKView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
+        if let holdTouch, touches.contains(holdTouch) { cancelHold() }
+        holdFired = false
         if let boxTouch, touches.contains(boxTouch) {
             coordinator?.boxCancelled()
             self.boxTouch = nil

@@ -250,6 +250,7 @@ extension AppModel {
 
     /// A tap on the canvas (or a tap passed through a handle, Phase 6l).
     func handleTap(_ tap: CanvasTap) {
+        smartMenuAnchor = nil // a plain tap: the menu goes back to its edge
         if activeSketchIsPresent {
             if tap.intent == .select, let point = tap.sketchPoint { sketchTapped(point) }
             return

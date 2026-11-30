@@ -5,6 +5,20 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Pencil (HANDOFF 6.7)
+
+### Added
+- **Hold the Pencil still to open the Smart menu at the tip** (0.5 s, within
+  6 pt): what's under it is selected -- a hold never takes something back
+  out -- and the menu opens just above the tip; a plain tap puts it back at
+  its edge. A stroke or box the touch had begun is dropped. The stand-in
+  for Pencil Pro's squeeze on Apple Pencil 2 (Adam's iPad).
+- **Pencil double-tap swaps to the last pen** in a sketch (Line ⇄ Trim),
+  when the system's Pencil setting is "Switch between current tool and last
+  used".
+- Not yet tried on the iPad: the hold's timing and allowance, and whether
+  "Pencil draws, fingers navigate" feels right, want a session with Adam.
+
 ## [Unreleased] — Features (HANDOFF 6.6)
 
 ### Added
