@@ -131,7 +131,12 @@ public enum ToolHelp {
         case .tangent:
             return Entry(summary: "Make a line or circle just touch a circle.", steps: ["Select the two, then this."])
         case .coincident:
-            return Entry(summary: "Join two points.", steps: ["Select two points, then this."])
+            return Entry(summary: "Join two points, or put a point on a line or circle.",
+                         steps: ["Select two points, or a point and a line or circle (a face's edges are there on a face sketch), then this."])
+        case .collinear:
+            return Entry(summary: "Put a line on another line -- say, exactly on a face's edge.",
+                         steps: ["Tap the line to move, then the line to put it on (a face's edges are there on a face sketch).",
+                                 "Tap Collinear in the menu. A rectangle's side brings the rectangle with it."])
         case .centre:
             return Entry(summary: "Centre one thing on another -- and keep it there.",
                          steps: ["Tap the thing to move: inside a shape, a line, a circle, text or a point.",

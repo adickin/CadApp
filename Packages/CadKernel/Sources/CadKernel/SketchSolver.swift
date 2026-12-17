@@ -273,6 +273,13 @@ public enum SketchSolver {
                 try check(k_sketch_add_constraint_points_vertical(sys, try resolvePointRef(a), try resolvePointRef(b)))
             case .alignedHorizontally(let a, let b):
                 try check(k_sketch_add_constraint_points_horizontal(sys, try resolvePointRef(a), try resolvePointRef(b)))
+            case .collinear(let a, let b):
+                guard case .line(let p1, let p2)? = sketch.entities[a] else {
+                    throw SketchSolverError.bridgeFailure("collinear constraint needs two lines")
+                }
+                let on = try lineIndex(b)
+                try check(k_sketch_add_constraint_point_on(sys, try resolvePointRef(.point(p1)), K_ON_LINE, on))
+                try check(k_sketch_add_constraint_point_on(sys, try resolvePointRef(.point(p2)), K_ON_LINE, on))
             case .symmetric(let a, let b, let center):
                 try check(k_sketch_add_constraint_symmetric(sys, try resolvePointRef(a), try resolvePointRef(b),
                                                            try resolvePointRef(center)))
@@ -303,8 +310,16 @@ public enum SketchSolver {
             _ = tags.withUnsafeMutableBufferPointer { read(sys, $0.baseAddress, count) }
             return Set(tags.compactMap { tag in tag >= 1 && Int(tag) <= ordered.count ? ordered[Int(tag) - 1].key : nil })
         }
-        let conflicting = constraints(k_sketch_conflicting)
+        var conflicting = constraints(k_sketch_conflicting)
         let redundant = constraints(k_sketch_redundant)
+        // "Converged" is planegcs's least-squares best, not a solution: it
+        // can leave a constraint unmet and move "fixed" points to get there
+        // (two held edges made collinear moved the box's edges). What it
+        // left unmet conflicts.
+        if status == .converged, conflicting.isEmpty {
+            let maxTag = Int32(ordered.count)
+            conflicting = constraints { sys, out, capacity in k_sketch_unmet(sys, maxTag, 1e-6, out, capacity) }
+        }
 
         // Conflicting constraints are a failed solve even when planegcs
         // solved what's left without them: the edit asked for something that

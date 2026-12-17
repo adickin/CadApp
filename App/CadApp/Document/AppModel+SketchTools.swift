@@ -354,6 +354,7 @@ extension AppModel {
         case .symmetric: return "Centred"
         case .alignedVertically: return "Lined up vertically"
         case .alignedHorizontally: return "Lined up horizontally"
+        case .collinear: return "Collinear"
         }
     }
 

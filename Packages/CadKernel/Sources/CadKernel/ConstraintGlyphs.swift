@@ -28,6 +28,8 @@ public enum ConstraintGlyphs {
         /// Lined up with another point (round 6): one above the other, or side by side.
         case alignedVertically = "⇅"
         case alignedHorizontally = "⇄"
+        /// On one line with another.
+        case collinear = "⫽"
     }
 
     public struct Glyph: Equatable, Sendable {
@@ -67,6 +69,7 @@ public enum ConstraintGlyphs {
         case .symmetric: return .centred
         case .alignedVertically: return .alignedVertically
         case .alignedHorizontally: return .alignedHorizontally
+        case .collinear: return .collinear
         case .distance, .angle, .radius, .pointLineDistance:
             return nil
         }
@@ -183,7 +186,7 @@ public enum ConstraintGlyphs {
                 for e in [a, b] where !sketch.construction.contains(e) && markedEqual.insert(e).inserted {
                     if let p = beside(e) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
                 }
-            case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b):
+            case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b), .collinear(let a, let b):
                 for e in [a, b] where !sketch.construction.contains(e) {
                     if let p = beside(e) { result.append(Glyph(constraint: id, symbol: symbol, location: p)) }
                 }

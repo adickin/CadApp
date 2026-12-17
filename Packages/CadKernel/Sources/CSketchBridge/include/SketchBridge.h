@@ -178,6 +178,10 @@ void k_sketch_set_tag(KSketchSystem* sys, int tag);
 /// `capacity` into `outTags`; returns how many there are.
 uint32_t k_sketch_conflicting(KSketchSystem* sys, int* outTags, uint32_t capacity);
 uint32_t k_sketch_redundant(KSketchSystem* sys, int* outTags, uint32_t capacity);
+/// Tags 1...maxTag whose constraints the applied solution leaves off by more
+/// than `tolerance` -- after a "Converged" solve (the error minimised, not
+/// zeroed), the constraints that don't hold.
+uint32_t k_sketch_unmet(KSketchSystem* sys, int maxTag, double tolerance, int* outTags, uint32_t capacity);
 
 /// Reads back a point's current (post-solve, or initial pre-solve) position.
 KSketchResult k_sketch_point_position(KSketchSystem* sys, KPointRef point, double* outX, double* outY);

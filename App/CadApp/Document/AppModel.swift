@@ -3592,8 +3592,13 @@ final class AppModel: ObservableObject {
         case .equal:
             for other in lines.dropFirst() { sketch.addConstraint(.equalLength(lines[0], other)) }
             for other in round.dropFirst() { sketch.addConstraint(.equalRadius(round[0], other)) }
+        case .collinear where lines.count == 2:
+            guard SketchCollinear.apply(lines[0], lines[1], in: &sketch, solved: solvedSketch) else { return }
         case .coincident where points.count == 2:
             sketch.addConstraint(.coincident(.point(points[0]), .point(points[1])))
+        case .coincident where points.count == 1 && lines.count + round.count == 1:
+            // A point on a line (unbounded) or circle -- a corner on a face's edge.
+            sketch.addConstraint(.pointOnEntity(.point(points[0]), (lines + round)[0]))
         case .concentric where round.count == 2:
             guard let a = center(round[0]), let b = center(round[1]) else { return }
             sketch.addConstraint(.coincident(.point(a), .point(b)))

@@ -498,6 +498,20 @@ uint32_t k_sketch_redundant(KSketchSystem* sys, int* outTags, uint32_t capacity)
     return static_cast<uint32_t>(tags.size());
 }
 
+uint32_t k_sketch_unmet(KSketchSystem* sys, int maxTag, double tolerance, int* outTags, uint32_t capacity) {
+    uint32_t count = 0;
+    try {
+        for (int tag = 1; tag <= maxTag; ++tag) {
+            double error = sys->sys.calculateConstraintErrorByTag(tag);
+            if (std::isfinite(error) && error <= tolerance) continue;
+            if (count < capacity && outTags) outTags[count] = tag;
+            ++count;
+        }
+    } catch (...) {
+    }
+    return count;
+}
+
 KSketchResult k_sketch_point_position(KSketchSystem* sys, KPointRef pointRef, double* outX, double* outY) {
     GCS::Point p;
     if (!resolvePoint(sys, pointRef, p) || p.x == nullptr || p.y == nullptr) {

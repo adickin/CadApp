@@ -155,6 +155,11 @@ public enum SketchConstraint: Codable, Hashable, Sendable {
     case alignedVertically(SketchPointRef, SketchPointRef)
     /// Two points side by side -- the same y, on one horizontal line.
     case alignedHorizontally(SketchPointRef, SketchPointRef)
+    /// Two lines on one (unbounded) line -- Adam: "if I sketch on the top
+    /// face of a box, I can't align using a constraint to say this line
+    /// should be exactly where the edge of the box is." Solved as both ends
+    /// of the first held on the second.
+    case collinear(SketchEntityID, SketchEntityID)
 }
 
 /// A fuzzy reference to a planar face of an evaluated body -- which node
@@ -456,7 +461,8 @@ extension SketchConstraint {
         case .fixed:
             return []
         case .parallel(let a, let b), .perpendicular(let a, let b), .tangent(let a, let b),
-             .equalLength(let a, let b), .equalRadius(let a, let b), .angle(let a, let b, _):
+             .equalLength(let a, let b), .equalRadius(let a, let b), .angle(let a, let b, _),
+             .collinear(let a, let b):
             return [a, b]
         }
     }

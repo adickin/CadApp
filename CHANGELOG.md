@@ -5,6 +5,36 @@ follows [Keep a Changelog](https://keepachangelog.com/); grouped by roadmap
 phase (see `ROADMAP.md`) rather than by release, since this project doesn't
 have releases yet.
 
+## [Unreleased] — Lines onto a face's edges
+
+Adam: "draw a box. then i want a groove in the box from top to bottom. if I
+sketch on the top face of a the box, I cant align using a constraint to say
+this line should be exactly where the edge of the box is."
+
+### Added
+- **Collinear**: two lines selected offer it in the Smart menu. The first line
+  tapped goes onto the second's line; if the first is held in place (a face's
+  edge, brought into every face sketch), the second comes to it instead. A
+  rectangle's side brings the whole rectangle across, so it slides rather
+  than stretches. A shape already tied elsewhere (its other end on the other
+  edge) stays put, and the solve stretches it between the two.
+- **Coincident takes a point and a line or circle**: puts the point on it,
+  such as a circle's centre on an edge. It used to take only two points.
+
+### Fixed
+- **A sketch solve that only "Converged" is checked.** planegcs's least-squares
+  best can leave a constraint unmet by moving "fixed" points. Two held
+  edges made collinear moved the box's edges, about one run in four
+  depending on the order of the ids. The constraints it leaves unmet now count as
+  conflicting, and the edit is refused.
+
+### Tests
+- Kernel `SketchCollinearTests` (8). The conflict test failed 2 of 12
+  orderings on the old solver.
+- App `SketchOnModelTests`: the groove, with both ends of a rectangle on the top
+  face's edges and then cut through; the volume shows nothing is left at
+  either end. A circle's centre onto an edge.
+
 ## [Unreleased] — Pencil (HANDOFF 6.7)
 
 ### Added

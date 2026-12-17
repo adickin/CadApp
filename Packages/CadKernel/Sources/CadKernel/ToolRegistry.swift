@@ -42,6 +42,8 @@ public enum ToolID: String, CaseIterable, Codable, Hashable, Sendable {
     // In a sketch: act on the selection
     case extrude, revolve, dimension
     case horizontal, vertical, parallel, perpendicular, equal, tangent, coincident, concentric
+    // In a sketch: one line on another -- on a face sketch, on the face's edge
+    case collinear
     // In a sketch: centre a shape on a circle's centre or a point (U13 round 4)
     case centre
     // In a sketch: line two things up, middle to middle (U13 round 6)
@@ -306,8 +308,16 @@ public enum ToolRegistry {
         ToolSpec(id: .lineUpHorizontal, title: "Line Up Horizontally", icon: "align.vertical.center", context: .sketch, group: nil,
                  accepts: twoThings, priority: 60, isDefault: false, isModal: false,
                  aliases: ["align", "horizontal", "level", "side by side", "centre vertically", "center vertically"]),
+        // Adam: "I can't align using a constraint to say this line should
+        // be exactly where the edge of the box is." Two lines on one line,
+        // and (Coincident) a point on a line or circle.
+        ToolSpec(id: .collinear, title: "Collinear", icon: "line.diagonal", context: .sketch, group: nil,
+                 accepts: [p([.line: .exactly(2)])], priority: 69, isDefault: false, isModal: false,
+                 aliases: ["on line", "on edge", "same line", "in line", "align", "edge"]),
         ToolSpec(id: .coincident, title: "Coincident", icon: "smallcircle.filled.circle", context: .sketch, group: nil,
-                 accepts: [p([.point: .exactly(2)])], priority: 62, isDefault: false, isModal: false),
+                 accepts: [p([.point: .exactly(2)]), p([.point: .exactly(1), .line: .exactly(1)]),
+                           p([.point: .exactly(1), .circle: .exactly(1)])], priority: 62, isDefault: false, isModal: false,
+                 aliases: ["on line", "on edge", "on curve", "join"]),
         ToolSpec(id: .concentric, title: "Concentric", icon: "circle.circle", context: .sketch, group: nil,
                  accepts: [p([.circle: .exactly(2)])], priority: 62, isDefault: false, isModal: false),
         ToolSpec(id: .deleteSketchItems, title: "Delete", icon: "trash", context: .sketch, group: nil,

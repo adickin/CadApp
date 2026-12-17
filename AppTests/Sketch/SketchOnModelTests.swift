@@ -150,6 +150,79 @@ final class SketchOnModelTests: XCTestCase {
         XCTAssertEqual(app.failures, [])
     }
 
+    /// Adam: "draw a box. then i want a groove in the box from top to bottom.
+    /// if I sketch on the top face of the box, I cant align using a
+    /// constraint to say this line should be exactly where the edge of the
+    /// box is." A rectangle across the top face, each end put on the face's
+    /// edge with Collinear (two lines used to offer only Parallel,
+    /// Perpendicular, Equal and Line Up), then cut through: a groove.
+    func testARectanglesEndsGoExactlyOnTheFacesEdges() async throws {
+        try await sketchOnTheBoxTop()
+        try await draw(.rectangle, app.screen(12, 4, 20), app.screen(28, 26, 20))
+        let datum = try XCTUnwrap(app.model.activeSketchTrueDatum)
+        func world(_ p: SketchPointID) -> Point3? { app.model.solvedSketch?.points[p].map(datum.worldPoint(from:)) }
+        func side(atY y: Double) -> SketchEntityID? {
+            app.model.activeSketch?.entities.first { id, entity in
+                guard case .line(let a, let b) = entity, !(app.model.activeSketch?.construction.contains(id) ?? true),
+                      let pa = world(a), let pb = world(b) else { return false }
+                return abs(pa.y - y) < 0.5 && abs(pb.y - y) < 0.5 && abs(pa.x - pb.x) > 1
+            }?.key
+        }
+        let ends = [(end: try XCTUnwrap(side(atY: 4), "the near end"), edge: 0.0),
+                    (end: try XCTUnwrap(side(atY: 26), "the far end"), edge: 30.0)]
+        for (end, edge) in ends {
+            guard case .line(let p, let q)? = app.model.activeSketch?.entities[end],
+                  let mp = world(p), let mq = world(q) else { return XCTFail() }
+            try await app.tap(app.screen((mp.x + mq.x) / 2, mp.y, 20)) // the rectangle's end, wherever it is now
+            try await app.tap(app.screen(4, edge, 20))  // the face's edge, clear of the rectangle
+            XCTAssertEqual(app.model.selection.entities.count, 2, "the end and the edge: \(app.selected ?? "")")
+            XCTAssertEqual(app.model.selection.entities.first, end)
+            XCTAssertTrue(app.offered.contains(.collinear), "two lines offer Collinear")
+            app.model.invokeSketchTool(.collinear)
+            try await app.settle()
+            guard case .line(let a, let b)? = app.model.activeSketch?.entities[end],
+                  let pa = world(a), let pb = world(b) else { return XCTFail("the end is gone") }
+            XCTAssertEqual(pa.y, edge, accuracy: 1e-6, "exactly on the edge")
+            XCTAssertEqual(pb.y, edge, accuracy: 1e-6)
+            try await app.clear()
+        }
+        XCTAssertEqual(app.constraintTitles.filter { $0 == "Collinear" }.count, 2)
+        XCTAssertNotNil(side(atY: 0), "the near end stayed on its edge"); XCTAssertNotNil(side(atY: 30))
+        guard case .line(let a, let b)? = app.model.activeSketch?.entities[try XCTUnwrap(side(atY: 0))],
+              let pa = world(a), let pb = world(b) else { return XCTFail() }
+        let width = abs(pa.x - pb.x)
+        XCTAssertEqual(width, 16, accuracy: 0.5, "the groove kept its width")
+
+        try await app.tap(app.screen(20, 15, 20)) // inside the rectangle
+        XCTAssertNotNil(app.model.selectedRegion, "selected: \(app.selected ?? "nothing")")
+        app.model.cutThroughSelectedRegion()
+        try await app.settle()
+        XCTAssertTrue(app.history.contains("Boolean subtract"))
+        XCTAssertEqual(app.failures, [])
+        let body = try XCTUnwrap(app.model.bodies.first)
+        let volume = try XCTUnwrap(app.model.evaluatedShapes[body.head]?.massProperties()).volume
+        XCTAssertEqual(volume, 40 * 30 * 20 - width * 30 * 20, accuracy: 1,
+                       "a groove the whole way across: nothing left at either end")
+    }
+
+    /// A point onto a line: Coincident takes a point and a line (or circle).
+    func testAPointGoesOntoTheFacesEdge() async throws {
+        try await sketchOnTheBoxTop()
+        try await draw(.circle, app.screen(20, 6, 20), app.screen(24, 6, 20))
+        let datum = try XCTUnwrap(app.model.activeSketchTrueDatum)
+        try await app.tap(app.screen(20, 6, 20)) // the circle's centre
+        try await app.tap(app.screen(6, 0, 20))  // the face's edge
+        XCTAssertEqual(app.model.selection.points.count, 1, "the centre: \(app.selected ?? "")")
+        XCTAssertEqual(app.model.selection.entities.count, 1, "and the edge")
+        XCTAssertTrue(app.offered.contains(.coincident))
+        let centre = try XCTUnwrap(app.model.selection.points.first)
+        app.model.invokeSketchTool(.coincident)
+        try await app.settle()
+        let at = try XCTUnwrap(app.model.solvedSketch?.points[centre].map(datum.worldPoint(from:)))
+        XCTAssertEqual(at.y, 0, accuracy: 1e-6, "the centre is on the edge")
+        XCTAssertEqual(app.constraintTitles.filter { $0 != "Fixed" }, ["On curve"], "(the edges are held: Fixed)")
+    }
+
     /// Adam: "a cylinder, a rectangle centred on top, text above it -- how do
     /// I cut the rectangle as a hole through it?" Cut Through, one tap.
     func testCutARectangleThroughACylinderWithTextBeside() async throws {
